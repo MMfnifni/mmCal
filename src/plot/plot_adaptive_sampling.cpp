@@ -1,12 +1,16 @@
 #include "plot_adaptive_sampling.hpp"
 
+#include "approximation/certified_constants.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rounding_mode.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -34,6 +38,249 @@ using numeric::RoundingMode;
     return BigFloat::fromDyadic(
         BigInt{significand}, exponent - mantissaBits,
         precisionBits, RoundingMode::NearestEven);
+}
+
+[[nodiscard]] BigFloat absolute(BigFloat value) {
+    return value.isNegative() ? -value : value;
+}
+
+[[nodiscard]] BigFloat phasePeriod(
+    mathematics::AngleSemantics angles,
+    std::size_t precisionBits) {
+    BigFloat period;
+    switch (angles.defaultUnit()) {
+    case mathematics::AngleUnit::Degree:
+        period = BigFloat::fromBigInt(
+            BigInt{360}, precisionBits, RoundingMode::NearestEven);
+        break;
+    case mathematics::AngleUnit::Gradian:
+        period = BigFloat::fromBigInt(
+            BigInt{400}, precisionBits, RoundingMode::NearestEven);
+        break;
+    case mathematics::AngleUnit::Radian:
+    default: {
+        const auto pi = approximation::enclosePi(precisionBits).interval;
+        const BigFloat piMid = midpoint(pi.lower(), pi.upper(), precisionBits);
+        const BigFloat two = BigFloat::fromBigInt(
+            BigInt{2}, precisionBits, RoundingMode::NearestEven);
+        period = numeric::multiply(
+            piMid, two, precisionBits, RoundingMode::NearestEven);
+        break;
+    }
+    }
+    return period;
+}
+
+struct PhaseRefinementAssessment final {
+    bool needsRefinement = false;
+    bool unresolvedAtTerminalResolution = false;
+    bool discardMiddleWhenResolved = false;
+};
+
+class PhaseRefinementEvaluator final {
+public:
+    PhaseRefinementEvaluator(
+        std::span<const PlotProgram> programs,
+        std::size_t precisionBits,
+        mathematics::AngleSemantics angles,
+        double maximumAdvanceTurns,
+        bool enableScreenSpaceLod,
+        double lodStartTurnsPerMm,
+        double maximumAdvanceTurnsAtLod,
+        double maximumResolvedTurnsPerMm,
+        double unresolvedTurnsPerMm,
+        AdaptiveSamplingStatistics& statistics)
+        : precisionBits_(precisionBits),
+          period_(phasePeriod(angles, precisionBits)),
+          maximumAdvance_(numeric::multiply(
+              period_, layoutRatio(maximumAdvanceTurns, precisionBits),
+              precisionBits, RoundingMode::NearestEven)),
+          maximumAdvanceAtLod_(numeric::multiply(
+              period_, layoutRatio(maximumAdvanceTurnsAtLod, precisionBits),
+              precisionBits, RoundingMode::NearestEven)),
+          enableScreenSpaceLod_(enableScreenSpaceLod),
+          lodStartTurnsPerMm_(lodStartTurnsPerMm),
+          maximumResolvedTurnsPerMm_(maximumResolvedTurnsPerMm),
+          unresolvedTurnsPerMm_(unresolvedTurnsPerMm),
+          statistics_(statistics) {
+        executors_.reserve(programs.size());
+        for (const auto& program : programs)
+            executors_.push_back(std::make_unique<BigFloatPlotExecutor>(
+                program, precisionBits, angles));
+    }
+
+    [[nodiscard]] bool empty() const noexcept { return executors_.empty(); }
+
+    [[nodiscard]] bool screenSpaceLodActive(
+        const BigFloat& left,
+        const BigFloat& right,
+        const std::optional<double>& spanMm) {
+        if (!enableScreenSpaceLod_ || !spanMm || !(*spanMm > 0.0)
+            || !std::isfinite(*spanMm))
+            return false;
+        const BigFloat middle = midpoint(left, right, precisionBits_);
+        if (middle == left || middle == right)
+            return false;
+        const auto& leftValues = valuesAt(left);
+        const auto& middleValues = valuesAt(middle);
+        const auto& rightValues = valuesAt(right);
+        const BigFloat turns = layoutRatio(lodStartTurnsPerMm_ * *spanMm, precisionBits_);
+        const BigFloat densityLimit = numeric::multiply(
+            period_, turns, precisionBits_, RoundingMode::NearestEven);
+        for (std::size_t i = 0; i < executors_.size(); ++i) {
+            if (!leftValues[i] || !middleValues[i] || !rightValues[i])
+                continue;
+            const BigFloat leftAdvance = absolute(numeric::subtract(
+                *middleValues[i], *leftValues[i],
+                precisionBits_, RoundingMode::NearestEven));
+            const BigFloat rightAdvance = absolute(numeric::subtract(
+                *rightValues[i], *middleValues[i],
+                precisionBits_, RoundingMode::NearestEven));
+            const BigFloat travel = numeric::add(
+                leftAdvance, rightAdvance, precisionBits_, RoundingMode::NearestEven);
+            if (travel > densityLimit)
+                return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] PhaseRefinementAssessment assess(
+        const BigFloat& left,
+        const BigFloat& middle,
+        const BigFloat& right,
+        const std::optional<double>& spanMm) {
+        PhaseRefinementAssessment assessment;
+        const auto& leftValues = valuesAt(left);
+        const auto& middleValues = valuesAt(middle);
+        const auto& rightValues = valuesAt(right);
+        for (std::size_t i = 0; i < executors_.size(); ++i) {
+            if (!leftValues[i] || !middleValues[i] || !rightValues[i])
+                continue;
+            const BigFloat leftAdvance = absolute(numeric::subtract(
+                *middleValues[i], *leftValues[i],
+                precisionBits_, RoundingMode::NearestEven));
+            const BigFloat rightAdvance = absolute(numeric::subtract(
+                *rightValues[i], *middleValues[i],
+                precisionBits_, RoundingMode::NearestEven));
+            const BigFloat travel = numeric::add(
+                leftAdvance, rightAdvance, precisionBits_, RoundingMode::NearestEven);
+
+            bool screenSpaceLod = false;
+            bool densityTooLarge = false;
+            bool unresolvedDensity = false;
+            if (spanMm && *spanMm > 0.0 && std::isfinite(*spanMm)) {
+                const auto densityLimit = [&](double turnsPerMm) {
+                    const BigFloat turns = layoutRatio(
+                        turnsPerMm * *spanMm, precisionBits_);
+                    return numeric::multiply(
+                        period_, turns, precisionBits_, RoundingMode::NearestEven);
+                };
+                screenSpaceLod = enableScreenSpaceLod_
+                    && travel > densityLimit(lodStartTurnsPerMm_);
+                densityTooLarge = travel > densityLimit(maximumResolvedTurnsPerMm_);
+                unresolvedDensity = travel > densityLimit(unresolvedTurnsPerMm_);
+            }
+
+            const bool normalAdvanceTooLarge = leftAdvance > maximumAdvance_
+                || rightAdvance > maximumAdvance_;
+            // 通常samplingはmidpointをvertexとして保持するためhalf-spanを1/8 turnへ制限する。
+            // screen-space LOD時はmidpointをchord probeとしてだけ使い，視覚誤差が小さければ捨てる。
+            // その場合は最終endpoint間のtravel自体を1/4 turn以下へ制限する。
+            const bool advanceTooLarge = screenSpaceLod
+                ? travel > maximumAdvanceAtLod_
+                : normalAdvanceTooLarge;
+            if (screenSpaceLod)
+                assessment.discardMiddleWhenResolved = true;
+
+            if (advanceTooLarge || densityTooLarge)
+                assessment.needsRefinement = true;
+            if (unresolvedDensity)
+                assessment.unresolvedAtTerminalResolution = true;
+            if (assessment.needsRefinement && assessment.unresolvedAtTerminalResolution)
+                break;
+        }
+        if (assessment.needsRefinement)
+            ++statistics_.phaseRefinementTriggers;
+        return assessment;
+    }
+
+private:
+    using PhaseValues = std::vector<std::optional<BigFloat>>;
+
+    [[nodiscard]] const PhaseValues& valuesAt(const BigFloat& parameter) {
+        if (const auto found = cache_.find(parameter); found != cache_.end())
+            return found->second;
+
+        PhaseValues values;
+        values.reserve(executors_.size());
+        for (auto& executor : executors_) {
+            ++statistics_.phaseEvaluations;
+            const auto result = executor->evaluate(parameter);
+            if (result.finite())
+                values.emplace_back(result.value);
+            else
+                values.emplace_back(std::nullopt);
+        }
+        return cache_.emplace(parameter, std::move(values)).first->second;
+    }
+
+    std::size_t precisionBits_ = 0;
+    BigFloat period_;
+    BigFloat maximumAdvance_;
+    BigFloat maximumAdvanceAtLod_;
+    bool enableScreenSpaceLod_ = false;
+    double lodStartTurnsPerMm_ = 0.0;
+    double maximumResolvedTurnsPerMm_ = 0.0;
+    double unresolvedTurnsPerMm_ = 0.0;
+    AdaptiveSamplingStatistics& statistics_;
+    std::vector<std::unique_ptr<BigFloatPlotExecutor>> executors_;
+    std::map<BigFloat, PhaseValues> cache_;
+};
+
+void appendUnresolvedSpan(
+    std::vector<AdaptiveUnresolvedSpan>& spans,
+    std::size_t segmentIndex,
+    const BigFloat& left,
+    const BigFloat& right,
+    AdaptiveSamplingStatistics& statistics) {
+    AdaptiveUnresolvedSpan span;
+    span.segmentIndex = segmentIndex;
+    span.lowerParameter = left < right ? left : right;
+    span.upperParameter = left < right ? right : left;
+    span.reason = AdaptiveUnresolvedReason::OscillationResolutionLimit;
+
+    if (!spans.empty()) {
+        auto& last = spans.back();
+        if (last.segmentIndex == span.segmentIndex
+            && !(span.lowerParameter > last.upperParameter)) {
+            if (span.upperParameter > last.upperParameter)
+                last.upperParameter = span.upperParameter;
+            return;
+        }
+    }
+    spans.push_back(std::move(span));
+    ++statistics.unresolvedOscillationSpans;
+}
+
+void extendUnresolvedToOpenBoundaries(
+    std::vector<AdaptiveUnresolvedSpan>& spans,
+    std::size_t segmentIndex,
+    const SampledCurveSegment& source,
+    const std::vector<CurveSample2D>& seeds) {
+    if (seeds.empty())
+        return;
+    for (auto& span : spans) {
+        if (span.segmentIndex != segmentIndex)
+            continue;
+        if (source.sourceInterval.lowerInclusion == PlotEndpointInclusion::Open
+            && source.lowerBoundaryParameter
+            && span.lowerParameter == seeds.front().parameter)
+            span.lowerParameter = *source.lowerBoundaryParameter;
+        if (source.sourceInterval.upperInclusion == PlotEndpointInclusion::Open
+            && source.upperBoundaryParameter
+            && span.upperParameter == seeds.back().parameter)
+            span.upperParameter = *source.upperBoundaryParameter;
+    }
 }
 
 // adaptive chord coreはparameterとgeometry x/yを分離して扱う。
@@ -135,6 +382,17 @@ private:
     return std::hypot(point.xMm - px, point.yMm - py);
 }
 
+[[nodiscard]] std::optional<double> graphSpanMm(
+    const CurveSample2D& left,
+    const CurveSample2D& right,
+    const PlotViewTransform& transform) {
+    const auto leftMm = transform.mapX(left.x);
+    const auto rightMm = transform.mapX(right.x);
+    if (!leftMm || !rightMm)
+        return std::nullopt;
+    return std::abs(*rightMm - *leftMm);
+}
+
 struct RefineContext final {
     Curve2DEvaluator& evaluator;
     const PlotViewTransform& transform;
@@ -142,8 +400,29 @@ struct RefineContext final {
     AdaptiveSamplingStatistics& statistics;
     std::size_t precisionBits = 0;
     std::size_t totalSamples = 0;
+    std::size_t segmentIndex = 0;
+    PhaseRefinementEvaluator* phaseRefinement = nullptr;
+    std::vector<AdaptiveUnresolvedSpan>* unresolvedSpans = nullptr;
     bool resourceLimit = false;
 };
+
+[[nodiscard]] bool needsForcedRefinement(
+    const CurveSample2D& left,
+    const CurveSample2D& right,
+    const std::optional<double>& spanMm,
+    const RefineContext& context) {
+    if (!spanMm)
+        return false;
+    for (const auto& span : context.options.forcedRefinementSpans) {
+        if (span.segmentIndex != context.segmentIndex || !(span.maximumSpanMm > 0.0))
+            continue;
+        if (right.parameter < span.lowerParameter || span.upperParameter < left.parameter)
+            continue;
+        if (*spanMm > span.maximumSpanMm)
+            return true;
+    }
+    return false;
+}
 
 void insertOpenBoundaryApproachSample(
     std::vector<PlotSample>& samples,
@@ -209,10 +488,6 @@ void refinePair(
     std::vector<CurveSample2D>& output) {
     if (context.resourceLimit)
         return;
-    if (depth >= context.options.maxRecursion) {
-        ++context.statistics.recursionLimitHits;
-        return;
-    }
     if (context.totalSamples >= context.options.maxTotalSamples) {
         context.resourceLimit = true;
         return;
@@ -226,8 +501,6 @@ void refinePair(
         rightView = context.transform.map(right.x, right.y);
     const auto refinementSpan = context.evaluator.refinementSpanMm(
         left, right, context.transform);
-    if (refinementSpan && *refinementSpan <= context.options.minimumSpanMm)
-        return;
 
     BigFloat parameter = midpoint(left.parameter, right.parameter, context.precisionBits);
     if (parameter == left.parameter || parameter == right.parameter)
@@ -235,7 +508,39 @@ void refinePair(
     CurveSample2D middle = context.evaluator.evaluate(
         std::move(parameter), PlotPointTag::Adaptive);
 
-    bool needsRefinement = !middle.finite() || !left.finite() || !right.finite();
+    PhaseRefinementAssessment phaseAssessment;
+    if (context.phaseRefinement) {
+        phaseAssessment = context.phaseRefinement->assess(
+            left.parameter, middle.parameter, right.parameter, refinementSpan);
+    }
+
+    const bool terminalByPhysicalSpan = refinementSpan
+        && *refinementSpan <= context.options.minimumSpanMm;
+    const bool terminalByRecursion = depth >= context.options.maxRecursion;
+    if ((terminalByPhysicalSpan || terminalByRecursion)
+        && phaseAssessment.unresolvedAtTerminalResolution
+        && context.unresolvedSpans) {
+        // 解像限界は意味情報として記録するが，描画sample自体は破棄しない。
+        // 高周波領域を空白にすると振動そのものが見えなくなるため，
+        // 旧来どおりterminalまで得られたpolylineを保持し，frontend/backendは
+        // unresolvedIntervalsを必要に応じて注記・可視化できる。
+        appendUnresolvedSpan(
+            *context.unresolvedSpans, context.segmentIndex,
+            left.parameter, right.parameter, context.statistics);
+        if (terminalByRecursion)
+            ++context.statistics.recursionLimitHits;
+        return;
+    }
+    if (terminalByPhysicalSpan)
+        return;
+    if (terminalByRecursion) {
+        ++context.statistics.recursionLimitHits;
+        return;
+    }
+
+    bool needsRefinement = !middle.finite() || !left.finite() || !right.finite()
+        || phaseAssessment.needsRefinement
+        || needsForcedRefinement(left, right, refinementSpan, context);
     if (!needsRefinement && leftView && rightView) {
         const auto middleView = context.transform.map(middle.x, middle.y);
         needsRefinement = middleView
@@ -243,8 +548,13 @@ void refinePair(
                 > context.options.chordToleranceMm;
     }
 
-    // 中点はchord判定のため既に評価済み。誤差内でも捨てずにvertexとして保持すれば，
-    // coarse密度を半分へ下げても最終表示密度を維持でき，高価な特殊函数の重複評価を減らせる。
+    if (!needsRefinement && phaseAssessment.discardMiddleWhenResolved) {
+        ++context.statistics.phaseLodRelaxations;
+        return;
+    }
+
+    // 通常はchord probeの中点もvertexとして保持し，coarse meshを過度に疎にしない。
+    // screen-space phase LODでは上で視覚誤差を確認済みの中点だけを捨てる。
     ++context.totalSamples;
     ++context.statistics.insertedSamples;
     if (!needsRefinement) {
@@ -515,6 +825,8 @@ void markOrInsertYAxis(
 void insertXAxisRoots(
     std::vector<CurveSample2D>& samples,
     PlotGraphEvaluator& evaluator,
+    const PlotViewTransform& transform,
+    PhaseRefinementEvaluator* phaseRefinement,
     std::size_t precisionBits,
     const AdaptiveSamplingOptions& options,
     AdaptiveSamplingStatistics& statistics,
@@ -546,6 +858,19 @@ void insertXAxisRoots(
         CurveSample2D right = samples[i];
         CurveSample2D best = left;
         for (std::size_t iter = 0; iter < options.rootRefinementIterations; ++iter) {
+            // Plot anchorは最終canvas上でsub-pixelなら十分である。固定32回を常に回すと，
+            // 大域表示の周期函数で数百個のrootが支配的な計算量になる。
+            if (iter != 0) {
+                const auto spanMm = graphSpanMm(left, right, transform);
+                double toleranceMm = options.landmarkToleranceMm;
+                if (phaseRefinement
+                    && phaseRefinement->screenSpaceLodActive(
+                        left.parameter, right.parameter, spanMm))
+                    toleranceMm = std::max(
+                        toleranceMm, options.phaseLodLandmarkToleranceMm);
+                if (spanMm && *spanMm <= toleranceMm)
+                    break;
+            }
             BigFloat parameter = midpoint(left.parameter, right.parameter, precisionBits);
             if (parameter == left.parameter || parameter == right.parameter)
                 break;
@@ -579,6 +904,8 @@ void insertXAxisRoots(
 void refineLocalExtrema(
     std::vector<CurveSample2D>& samples,
     PlotGraphEvaluator& evaluator,
+    const PlotViewTransform& transform,
+    PhaseRefinementEvaluator* phaseRefinement,
     std::size_t precisionBits,
     const AdaptiveSamplingOptions& options,
     AdaptiveSamplingStatistics& statistics,
@@ -621,6 +948,15 @@ void refineLocalExtrema(
         };
 
         for (std::size_t iter = 0; iter < options.extremumRefinementIterations; ++iter) {
+            const auto spanMm = graphSpanMm(left, right, transform);
+            double toleranceMm = options.landmarkToleranceMm;
+            if (phaseRefinement
+                && phaseRefinement->screenSpaceLodActive(
+                    left.parameter, right.parameter, spanMm))
+                toleranceMm = std::max(
+                    toleranceMm, options.phaseLodLandmarkToleranceMm);
+            if (spanMm && *spanMm <= toleranceMm)
+                break;
             if (totalSamples + 2 > options.maxTotalSamples) {
                 resourceLimit = true;
                 return;
@@ -688,28 +1024,59 @@ AdaptiveSamplingResult refinePlotSamples(
     const SampledCurve& coarse,
     const PlotViewTransform& transform,
     mathematics::AngleSemantics angles,
-    const AdaptiveSamplingOptions& options) {
+    const AdaptiveSamplingOptions& options,
+    std::span<const PlotProgram> phasePrograms) {
     if (coarse.precisionBits < 8 || options.maxRecursion == 0
         || options.maxTotalSamples == 0 || !(options.chordToleranceMm > 0.0)
         || !(options.minimumSpanMm > 0.0)
-        || !(options.openBoundaryApproachMm > 0.0))
+        || !(options.openBoundaryApproachMm > 0.0)
+        || !(options.landmarkToleranceMm > 0.0)
+        || !(options.phaseLodLandmarkToleranceMm >= options.landmarkToleranceMm)
+        || (!phasePrograms.empty()
+            && (!(options.maximumPhaseAdvanceTurns > 0.0)
+                || (options.enableScreenSpacePhaseLod
+                    && (!(options.phaseLodStartTurnsPerMm > 0.0)
+                        || !(options.maximumPhaseAdvanceTurnsAtLod
+                            >= options.maximumPhaseAdvanceTurns)))
+                || !(options.maximumResolvedPhaseTurnsPerMm > 0.0)
+                || !(options.unresolvedPhaseTurnsPerMm
+                    > options.maximumResolvedPhaseTurnsPerMm))))
         return {};
 
     BigFloatPlotExecutor executor{program, coarse.precisionBits, angles};
     AdaptiveSamplingStatistics statistics;
     PlotGraphEvaluator evaluator{executor, statistics};
+    std::optional<PhaseRefinementEvaluator> phaseRefinement;
+    try {
+        if (!phasePrograms.empty())
+            phaseRefinement.emplace(
+                phasePrograms, coarse.precisionBits, angles,
+                options.maximumPhaseAdvanceTurns,
+                options.enableScreenSpacePhaseLod,
+                options.phaseLodStartTurnsPerMm,
+                options.maximumPhaseAdvanceTurnsAtLod,
+                options.maximumResolvedPhaseTurnsPerMm,
+                options.unresolvedPhaseTurnsPerMm,
+                statistics);
+    }
+    catch (...) {
+        return AdaptiveSamplingResult{
+            AdaptiveSamplingStatus::ProgramInitializationFailed, std::nullopt, statistics, {}};
+    }
     SampledCurve refined;
     refined.precisionBits = coarse.precisionBits;
     refined.segments.reserve(coarse.segments.size());
+    std::vector<AdaptiveUnresolvedSpan> unresolvedSpans;
 
     std::size_t totalSamples = 0;
     for (const auto& segment : coarse.segments)
         totalSamples += segment.samples.size();
     if (totalSamples > options.maxTotalSamples)
-        return AdaptiveSamplingResult{AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics};
+        return AdaptiveSamplingResult{AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics, {}};
 
     bool resourceLimit = false;
-    for (const auto& source : coarse.segments) {
+    for (std::size_t segmentIndex = 0; segmentIndex < coarse.segments.size(); ++segmentIndex) {
+        const auto& source = coarse.segments[segmentIndex];
         SampledCurveSegment target = source;
         target.samples.clear();
         if (source.samples.empty()) {
@@ -719,14 +1086,19 @@ AdaptiveSamplingResult refinePlotSamples(
 
         std::vector<CurveSample2D> seeds = source.samples;
         if (source.geometryKind == PlotSegmentGeometryKind::Polyline) {
+            // 通常は証明済みasymptote/有限極限だけopen boundaryへ近づく。
+            // ただしsin/cosの位相を追跡している場合は，sin[1/x]等でcoarse sampleが
+            // boundary手前に止まるとphase refinement自体が始められないため，
+            // 物理解像度の内側へprobeを一つ置いてそこまでを位相基準で細分化する。
+            const bool phaseBoundaryProbe = phaseRefinement && !phaseRefinement->empty();
             if (source.sourceInterval.lowerInclusion == PlotEndpointInclusion::Open
-                && source.approachLowerBoundary)
+                && (source.approachLowerBoundary || phaseBoundaryProbe))
                 insertOpenBoundaryApproachSample(
                     seeds, true, source.lowerBoundaryParameter, evaluator, transform, options,
                     statistics, totalSamples, resourceLimit);
             if (!resourceLimit
                 && source.sourceInterval.upperInclusion == PlotEndpointInclusion::Open
-                && source.approachUpperBoundary)
+                && (source.approachUpperBoundary || phaseBoundaryProbe))
                 insertOpenBoundaryApproachSample(
                     seeds, false, source.upperBoundaryParameter, evaluator, transform, options,
                     statistics, totalSamples, resourceLimit);
@@ -748,7 +1120,9 @@ AdaptiveSamplingResult refinePlotSamples(
                 continue;
             RefineContext context{
                 evaluator, transform, options, statistics,
-                coarse.precisionBits, totalSamples, false};
+                coarse.precisionBits, totalSamples, segmentIndex,
+                phaseRefinement ? &*phaseRefinement : nullptr,
+                &unresolvedSpans, false};
             refinePair(seeds[i], seeds[i + 1], 0, context, target.samples);
             totalSamples = context.totalSamples;
             if (context.resourceLimit) {
@@ -759,19 +1133,26 @@ AdaptiveSamplingResult refinePlotSamples(
         if (!resourceLimit)
             target.samples.push_back(seeds.back());
 
+        if (!resourceLimit && !unresolvedSpans.empty()) {
+            extendUnresolvedToOpenBoundaries(
+                unresolvedSpans, segmentIndex, source, seeds);
+        }
+
         if (!resourceLimit && options.preserveAxisIntersections) {
             markOrInsertYAxis(
                 target.samples, evaluator, coarse.precisionBits, statistics,
                 options.maxTotalSamples, totalSamples, resourceLimit);
             if (!resourceLimit)
                 insertXAxisRoots(
-                    target.samples, evaluator, coarse.precisionBits, options,
-                    statistics, totalSamples, resourceLimit);
+                    target.samples, evaluator, transform,
+                    phaseRefinement ? &*phaseRefinement : nullptr,
+                    coarse.precisionBits, options, statistics, totalSamples, resourceLimit);
         }
         if (!resourceLimit && options.preserveLocalExtrema)
             refineLocalExtrema(
-                target.samples, evaluator, coarse.precisionBits, options,
-                statistics, totalSamples, resourceLimit);
+                target.samples, evaluator, transform,
+                phaseRefinement ? &*phaseRefinement : nullptr,
+                coarse.precisionBits, options, statistics, totalSamples, resourceLimit);
 
         refined.segments.push_back(std::move(target));
         if (resourceLimit)
@@ -780,9 +1161,10 @@ AdaptiveSamplingResult refinePlotSamples(
 
     if (resourceLimit)
         return AdaptiveSamplingResult{
-            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics};
+            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics, {}};
     return AdaptiveSamplingResult{
-        AdaptiveSamplingStatus::Success, std::move(refined), statistics};
+        AdaptiveSamplingStatus::Success, std::move(refined), statistics,
+        std::move(unresolvedSpans)};
 }
 
 AdaptiveSamplingResult refineParametricPlotSamples(
@@ -806,7 +1188,7 @@ AdaptiveSamplingResult refineParametricPlotSamples(
     }
     catch (...) {
         return AdaptiveSamplingResult{
-            AdaptiveSamplingStatus::ProgramInitializationFailed, std::nullopt, {}};
+            AdaptiveSamplingStatus::ProgramInitializationFailed, std::nullopt, {}, {}};
     }
 
     AdaptiveSamplingStatistics statistics;
@@ -820,7 +1202,7 @@ AdaptiveSamplingResult refineParametricPlotSamples(
         totalSamples += segment.samples.size();
     if (totalSamples > options.maxTotalSamples)
         return AdaptiveSamplingResult{
-            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics};
+            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics, {}};
 
     bool resourceLimit = false;
     for (const auto& source : coarse.segments) {
@@ -838,7 +1220,7 @@ AdaptiveSamplingResult refineParametricPlotSamples(
                 continue;
             RefineContext context{
                 evaluator, transform, options, statistics,
-                coarse.precisionBits, totalSamples, false};
+                coarse.precisionBits, totalSamples, 0, nullptr, nullptr, false};
             refinePair(source.samples[i], source.samples[i + 1], 0, context, target.samples);
             totalSamples = context.totalSamples;
             if (context.resourceLimit) {
@@ -875,9 +1257,9 @@ AdaptiveSamplingResult refineParametricPlotSamples(
 
     if (resourceLimit)
         return AdaptiveSamplingResult{
-            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics};
+            AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics, {}};
     return AdaptiveSamplingResult{
-        AdaptiveSamplingStatus::Success, std::move(refined), statistics};
+        AdaptiveSamplingStatus::Success, std::move(refined), statistics, {}};
 }
 
 } // namespace mmcal::plot

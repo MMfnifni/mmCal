@@ -21,6 +21,7 @@
 #include "symbolic/substitution.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -399,6 +400,61 @@ struct StepDiscontinuity final {
     return std::nullopt;
 }
 
+
+struct CertifiedTurnBounds final {
+    Rational lower;
+    Rational upper;
+    std::optional<Rational> exact;
+};
+
+// Angle constantをturnへ写す。Piの有理倍ならexact turnを返し，一般の有限値は
+// certified enclosureを外向きにturnへ変換する。GUIのdecimal viewportでも
+// 周期境界を安全に列挙するため，近似値そのものは境界判定に使わない。
+[[nodiscard]] std::optional<CertifiedTurnBounds> certifiedTurnBounds(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (const auto exact = mathematics::extractExactAngle(
+            expression, builtins, mathematics, angles))
+        return CertifiedTurnBounds{exact->turns, exact->turns, exact->turns};
+
+    const auto valueBounds = certifiedConstantBounds(expression, builtins, mathematics, angles);
+    if (!valueBounds)
+        return std::nullopt;
+
+    switch (angles.defaultUnit()) {
+    case mathematics::AngleUnit::Degree:
+        return CertifiedTurnBounds{
+            valueBounds->first / Rational{BigInt{360}},
+            valueBounds->second / Rational{BigInt{360}}, std::nullopt};
+    case mathematics::AngleUnit::Gradian:
+        return CertifiedTurnBounds{
+            valueBounds->first / Rational{BigInt{400}},
+            valueBounds->second / Rational{BigInt{400}}, std::nullopt};
+    case mathematics::AngleUnit::Radian: {
+        const auto* pi = mathematics.findConstant(mathematics::ConstantId::Pi);
+        if (!pi)
+            return std::nullopt;
+        const auto piBounds = certifiedConstantBounds(
+            Expr{pi->symbol}, builtins, mathematics, angles);
+        if (!piBounds || !(Rational{} < piBounds->first))
+            return std::nullopt;
+        const Rational denominatorLow = piBounds->first * Rational{BigInt{2}};
+        const Rational denominatorHigh = piBounds->second * Rational{BigInt{2}};
+        const std::array<Rational, 4> quotients{
+            valueBounds->first / denominatorLow,
+            valueBounds->first / denominatorHigh,
+            valueBounds->second / denominatorLow,
+            valueBounds->second / denominatorHigh};
+        const auto [minimum, maximum] = std::minmax_element(
+            quotients.begin(), quotients.end());
+        return CertifiedTurnBounds{*minimum, *maximum, std::nullopt};
+    }
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] bool strictlyInsideRequestedRange(
     const Expr& point,
     const PlotRequest& request,
@@ -500,6 +556,354 @@ struct StepDiscontinuity final {
             roots.push_back(std::move(root));
     }
     return roots;
+}
+
+
+[[nodiscard]] std::optional<int> realSignAtPoint(
+    const Expr& expression,
+    const Expr& point,
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    auto value = simplifiedAtPoint(
+        expression, request.variable, point,
+        builtins, mathematics, angles, assumptions);
+    if (!value)
+        return std::nullopt;
+    if (const auto exact = expression::exact::realRational(*value)) {
+        if (exact->isZero())
+            return 0;
+        return exact->numerator().isNegative() ? -1 : 1;
+    }
+
+    if (const auto bounds = certifiedConstantBounds(*value, builtins, mathematics, angles)) {
+        const Rational zero{};
+        if (bounds->first > zero)
+            return 1;
+        if (bounds->second < zero)
+            return -1;
+        if (bounds->first.isZero() && bounds->second.isZero())
+            return 0;
+    }
+
+    const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+    const auto facts = knowledge.facts(*value);
+    switch (facts.sign) {
+    case mathematics::RealSign::Positive: return 1;
+    case mathematics::RealSign::Negative: return -1;
+    case mathematics::RealSign::Zero: return 0;
+    default: return std::nullopt;
+    }
+}
+
+struct PeriodicIntegerExponentPoint final {
+    Expr position;
+    int value = 0;
+};
+
+// sin/cosの値が整数になる点はそれぞれ {-1,0,1} の有限周期列だけである。
+// principal Powerの負底で実値へ戻る孤立点を，有限viewport内でexactに列挙する。
+[[nodiscard]] std::optional<std::vector<PeriodicIntegerExponentPoint>>
+collectAffineSinCosIntegerExponentPoints(
+    const Expr& exponent,
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    if (!exponent.isCall() || exponent.asCall().arguments.size() != 1)
+        return std::nullopt;
+    const auto* trig = builtins.find(exponent.asCall().head);
+    if (!trig || (trig->id != BuiltinId::Sin && trig->id != BuiltinId::Cos))
+        return std::nullopt;
+
+    const Expr& phase = exponent.asCall().arguments.front();
+    const auto affine = symbolic::toExpressionPolynomial(
+        phase, request.variable, builtins, mathematics, angles);
+    if (!affine || affine->degree() != 1)
+        return std::nullopt;
+    const auto slope = expression::exact::realRational(affine->coefficient(1));
+    if (!slope || slope->isZero())
+        return std::nullopt;
+
+    auto endpointTurns = [&](const Expr& endpoint) -> std::optional<CertifiedTurnBounds> {
+        Expr value = symbolic::substituteSymbol(phase, request.variable, endpoint);
+        value = solver::simplifyForSolve(
+            std::move(value), builtins, mathematics, angles, assumptions);
+        return certifiedTurnBounds(value, builtins, mathematics, angles);
+    };
+    const auto first = endpointTurns(request.lower);
+    const auto second = endpointTurns(request.upper);
+    if (!first || !second)
+        return std::nullopt;
+
+    const Rational lowerTurns = std::min(first->lower, second->lower);
+    const Rational upperTurns = std::max(first->upper, second->upper);
+    struct Sequence final {
+        Rational base;
+        Rational spacing;
+        int value;
+    };
+    const Rational half{BigInt{1}, BigInt{2}};
+    const Rational quarter{BigInt{1}, BigInt{4}};
+    const Rational threeQuarters{BigInt{3}, BigInt{4}};
+    const std::array<Sequence, 3> sequences = trig->id == BuiltinId::Sin
+        ? std::array<Sequence, 3>{Sequence{Rational{}, half, 0},
+              Sequence{quarter, Rational{BigInt{1}}, 1},
+              Sequence{threeQuarters, Rational{BigInt{1}}, -1}}
+        : std::array<Sequence, 3>{Sequence{quarter, half, 0},
+              Sequence{Rational{}, Rational{BigInt{1}}, 1},
+              Sequence{half, Rational{BigInt{1}}, -1}};
+
+    std::vector<PeriodicIntegerExponentPoint> result;
+    for (const auto& sequence : sequences) {
+        const BigInt firstK = ceilRational((lowerTurns - sequence.base) / sequence.spacing);
+        const BigInt lastK = floorRational((upperTurns - sequence.base) / sequence.spacing);
+        for (BigInt k = firstK; k <= lastK; k += BigInt{1}) {
+            if (result.size() >= maxSymbolicLandmarks)
+                return std::nullopt;
+            const Rational turns = sequence.base + sequence.spacing * Rational{k};
+            Expr target = angleFromTurns(turns, builtins, mathematics, angles);
+            Expr position = Expr::call(
+                builtins.symbol(BuiltinId::Subtract),
+                std::vector<Expr>{std::move(target), affine->coefficient(0)});
+            position = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(position), builtins);
+            position = solver::simplifyForSolve(
+                std::move(position), builtins, mathematics, angles, assumptions);
+
+            const auto toLower = compareExact(
+                position, request.lower, builtins, mathematics, angles, assumptions);
+            const auto toUpper = compareExact(
+                position, request.upper, builtins, mathematics, angles, assumptions);
+            if (!toLower || !toUpper)
+                return std::nullopt;
+            if (*toLower < 0 || *toUpper > 0)
+                continue;
+            result.push_back(PeriodicIntegerExponentPoint{
+                std::move(position), sequence.value});
+        }
+    }
+
+    std::stable_sort(result.begin(), result.end(), [&](const auto& lhs, const auto& rhs) {
+        const auto comparison = compareExact(
+            lhs.position, rhs.position, builtins, mathematics, angles, assumptions);
+        return comparison && *comparison < 0;
+    });
+    for (std::size_t i = 1; i < result.size(); ++i) {
+        const auto comparison = compareExact(
+            result[i - 1].position, result[i].position,
+            builtins, mathematics, angles, assumptions);
+        if (!comparison)
+            return std::nullopt;
+        if (*comparison == 0)
+            return std::nullopt; // sequence同士が重なる想定外のangle semanticsは保守的に拒否。
+    }
+    return result;
+}
+
+// baseが一変数多項式，exponentがaffine sin/cosであるprincipal Powerをexactに分割する。
+// 実domainは base>0，base=0かつexponent>0，base<0かつexponentが整数の和集合。
+[[nodiscard]] std::optional<PlotAnalysis> analyzePolynomialBasePeriodicExponentPower(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    if (!builtins.isCallTo(request.expression, BuiltinId::Power)
+        || request.expression.asCall().arguments.size() != 2)
+        return std::nullopt;
+
+    const Expr& base = request.expression.asCall().arguments[0];
+    const Expr& exponent = request.expression.asCall().arguments[1];
+    const auto basePolynomial = symbolic::toExpressionPolynomial(
+        base, request.variable, builtins, mathematics, angles);
+    if (!basePolynomial)
+        return std::nullopt;
+    const auto integerPoints = collectAffineSinCosIntegerExponentPoints(
+        exponent, request, builtins, mathematics, angles, assumptions);
+    if (!integerPoints)
+        return std::nullopt;
+
+    auto roots = finitePolynomialLevelRoots(
+        base, integerExpr(0), request,
+        builtins, mathematics, angles, assumptions, true);
+    if (!roots)
+        return std::nullopt;
+    std::stable_sort(roots->begin(), roots->end(), [&](const Expr& lhs, const Expr& rhs) {
+        const auto comparison = compareExact(
+            lhs, rhs, builtins, mathematics, angles, assumptions);
+        return comparison && *comparison < 0;
+    });
+    for (std::size_t i = 1; i < roots->size(); ++i) {
+        const auto comparison = compareExact(
+            (*roots)[i - 1], (*roots)[i], builtins, mathematics, angles, assumptions);
+        if (!comparison || *comparison >= 0)
+            return std::nullopt;
+    }
+
+    struct RootInfo final {
+        Expr position;
+        int exponentSign = 0;
+    };
+    std::vector<RootInfo> rootInfo;
+    rootInfo.reserve(roots->size());
+    for (const Expr& root : *roots) {
+        const auto exponentSign = realSignAtPoint(
+            exponent, root, request, builtins, mathematics, angles, assumptions);
+        if (!exponentSign)
+            return std::nullopt;
+        rootInfo.push_back(RootInfo{root, *exponentSign});
+    }
+
+    std::vector<Expr> boundaries;
+    boundaries.reserve(roots->size() + 2);
+    boundaries.push_back(request.lower);
+    for (const Expr& root : *roots) {
+        const auto lower = compareExact(
+            root, request.lower, builtins, mathematics, angles, assumptions);
+        const auto upper = compareExact(
+            root, request.upper, builtins, mathematics, angles, assumptions);
+        if (!lower || !upper)
+            return std::nullopt;
+        if (*lower > 0 && *upper < 0)
+            boundaries.push_back(root);
+    }
+    boundaries.push_back(request.upper);
+
+    struct Span final {
+        Expr lower;
+        Expr upper;
+        int baseSign = 0;
+    };
+    std::vector<Span> spans;
+    spans.reserve(boundaries.size() > 0 ? boundaries.size() - 1 : 0);
+    for (std::size_t i = 1; i < boundaries.size(); ++i) {
+        const auto order = compareExact(
+            boundaries[i - 1], boundaries[i],
+            builtins, mathematics, angles, assumptions);
+        if (!order)
+            return std::nullopt;
+        if (*order == 0)
+            continue;
+        Expr midpoint = Expr::call(
+            builtins.symbol(BuiltinId::Add),
+            std::vector<Expr>{boundaries[i - 1], boundaries[i]});
+        midpoint = mathematics::scaleExactExpression(
+            Rational{BigInt{1}, BigInt{2}}, std::move(midpoint), builtins);
+        midpoint = solver::simplifyForSolve(
+            std::move(midpoint), builtins, mathematics, angles, assumptions);
+        const auto sign = realSignAtPoint(
+            base, midpoint, request, builtins, mathematics, angles, assumptions);
+        if (!sign || *sign == 0)
+            return std::nullopt;
+        spans.push_back(Span{boundaries[i - 1], boundaries[i], *sign});
+    }
+
+    auto rootSignAt = [&](const Expr& point, bool& found) -> std::optional<int> {
+        found = false;
+        for (const auto& info : rootInfo) {
+            const auto comparison = compareExact(
+                info.position, point, builtins, mathematics, angles, assumptions);
+            if (!comparison)
+                return std::nullopt;
+            if (*comparison == 0) {
+                found = true;
+                return info.exponentSign;
+            }
+        }
+        return 0;
+    };
+
+    PlotAnalysis analysis;
+    analysis.domain.coverage = PlotDomainCoverage::Complete;
+    for (const auto& span : spans) {
+        if (span.baseSign <= 0)
+            continue;
+        PlotEndpointInclusion lowerInclusion = PlotEndpointInclusion::Closed;
+        PlotEndpointInclusion upperInclusion = PlotEndpointInclusion::Closed;
+        bool lowerIsRoot = false;
+        const auto lowerRootSign = rootSignAt(span.lower, lowerIsRoot);
+        if (!lowerRootSign)
+            return std::nullopt;
+        if (lowerIsRoot)
+            lowerInclusion = *lowerRootSign > 0
+                ? PlotEndpointInclusion::Closed : PlotEndpointInclusion::Open;
+
+        bool upperIsRoot = false;
+        const auto upperRootSign = rootSignAt(span.upper, upperIsRoot);
+        if (!upperRootSign)
+            return std::nullopt;
+        if (upperIsRoot)
+            upperInclusion = *upperRootSign > 0
+                ? PlotEndpointInclusion::Closed : PlotEndpointInclusion::Open;
+        analysis.domain.intervals.push_back(PlotInterval{
+            span.lower, lowerInclusion, span.upper, upperInclusion});
+    }
+
+    // request端がbase=0の場合も0^positiveだけを残す。
+    for (const auto& info : rootInfo) {
+        bool adjacentPositive = false;
+        for (const auto& span : spans) {
+            if (span.baseSign <= 0)
+                continue;
+            if (span.lower == info.position || span.upper == info.position) {
+                adjacentPositive = true;
+                break;
+            }
+        }
+        if (info.exponentSign > 0 && !adjacentPositive) {
+            analysis.domain.intervals.push_back(PlotInterval{
+                info.position, PlotEndpointInclusion::Closed,
+                info.position, PlotEndpointInclusion::Closed});
+        }
+        if (info.exponentSign <= 0) {
+            addLandmark(analysis, info.position, PlotLandmarkKind::DomainBoundary);
+            addLandmark(analysis, info.position, PlotLandmarkKind::UndefinedPoint);
+            if (info.exponentSign < 0) {
+                addLandmark(analysis, info.position, PlotLandmarkKind::Pole);
+                addLandmark(analysis, info.position, PlotLandmarkKind::VerticalAsymptote);
+            }
+        }
+    }
+
+    // 負底ではprincipal Powerが実へ戻るのは整数指数点だけ。sin/cosでは有限列挙できる。
+    for (const auto& point : *integerPoints) {
+        const auto sign = realSignAtPoint(
+            base, point.position, request, builtins, mathematics, angles, assumptions);
+        if (!sign)
+            return std::nullopt;
+        if (*sign < 0) {
+            analysis.domain.intervals.push_back(PlotInterval{
+                point.position, PlotEndpointInclusion::Closed,
+                point.position, PlotEndpointInclusion::Closed});
+        }
+        else if (*sign == 0 && point.value > 0) {
+            bool represented = false;
+            for (const auto& interval : analysis.domain.intervals) {
+                if (interval.lower == point.position || interval.upper == point.position) {
+                    represented = true;
+                    break;
+                }
+            }
+            if (!represented) {
+                analysis.domain.intervals.push_back(PlotInterval{
+                    point.position, PlotEndpointInclusion::Closed,
+                    point.position, PlotEndpointInclusion::Closed});
+            }
+        }
+    }
+
+    std::stable_sort(
+        analysis.domain.intervals.begin(), analysis.domain.intervals.end(),
+        [&](const PlotInterval& lhs, const PlotInterval& rhs) {
+            const auto comparison = compareExact(
+                lhs.lower, rhs.lower, builtins, mathematics, angles, assumptions);
+            return comparison && *comparison < 0;
+        });
+    return analysis;
 }
 
 [[nodiscard]] std::optional<int> derivativeDirectionAt(
@@ -1141,6 +1545,52 @@ struct PeriodicConstraintBoundary final {
     return false;
 }
 
+
+[[nodiscard]] std::optional<bool> constraintAcceptsCertifiedValue(
+    PeriodicRealConstraint constraint,
+    const Expr& periodicValue,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (constraint == PeriodicRealConstraint::Defined)
+        return true;
+
+    const auto bounds = certifiedConstantBounds(periodicValue, builtins, mathematics, angles);
+    if (!bounds)
+        return std::nullopt;
+    const Rational zero{};
+    const Rational one{BigInt{1}};
+    const Rational minusOne{BigInt{-1}};
+    const Rational& lower = bounds->first;
+    const Rational& upper = bounds->second;
+
+    switch (constraint) {
+    case PeriodicRealConstraint::NonNegative:
+        if (lower >= zero) return true;
+        if (upper < zero) return false;
+        break;
+    case PeriodicRealConstraint::Positive:
+        if (lower > zero) return true;
+        if (upper <= zero) return false;
+        break;
+    case PeriodicRealConstraint::NonZero:
+        if (lower > zero || upper < zero) return true;
+        if (lower.isZero() && upper.isZero()) return false;
+        break;
+    case PeriodicRealConstraint::UnitClosed:
+        if (lower >= minusOne && upper <= one) return true;
+        if (lower > one || upper < minusOne) return false;
+        break;
+    case PeriodicRealConstraint::UnitOpen:
+        if (lower > minusOne && upper < one) return true;
+        if (lower >= one || upper <= minusOne) return false;
+        break;
+    case PeriodicRealConstraint::Defined:
+        return true;
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] PlotEndpointInclusion boundaryInclusion(
     PeriodicRealConstraint constraint,
     PeriodicBoundaryKind kind) noexcept {
@@ -1278,15 +1728,15 @@ struct PeriodicConstraintBoundary final {
     if (!slope || slope->isZero())
         return std::nullopt;
 
-    auto endpointAngle = [&](const Expr& endpoint) {
+    auto endpointTurns = [&](const Expr& endpoint) -> std::optional<CertifiedTurnBounds> {
         Expr value = symbolic::substituteSymbol(phase, request.variable, endpoint);
         value = solver::simplifyForSolve(
             std::move(value), builtins, mathematics, angles, assumptions);
-        return mathematics::extractExactAngle(value, builtins, mathematics, angles);
+        return certifiedTurnBounds(value, builtins, mathematics, angles);
     };
-    const auto firstAngle = endpointAngle(request.lower);
-    const auto secondAngle = endpointAngle(request.upper);
-    if (!firstAngle || !secondAngle)
+    const auto firstEndpoint = endpointTurns(request.lower);
+    const auto secondEndpoint = endpointTurns(request.upper);
+    if (!firstEndpoint || !secondEndpoint)
         return std::nullopt;
 
     if ((constraint == PeriodicRealConstraint::Defined
@@ -1300,20 +1750,32 @@ struct PeriodicConstraintBoundary final {
         return result;
     }
 
+    const bool exactEndpoints = firstEndpoint->exact && secondEndpoint->exact;
     auto positionFromTurn = [&](const Rational& turns) {
-        const Rational deltaTurns = turns - firstAngle->turns;
-        Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
-        delta = mathematics::scaleExactExpression(
-            Rational{BigInt{1}} / *slope, std::move(delta), builtins);
-        Expr position = Expr::call(
-            builtins.symbol(BuiltinId::Add),
-            std::vector<Expr>{request.lower, std::move(delta)});
+        Expr position = integerExpr(0);
+        if (exactEndpoints) {
+            const Rational deltaTurns = turns - *firstEndpoint->exact;
+            Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
+            delta = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(delta), builtins);
+            position = Expr::call(
+                builtins.symbol(BuiltinId::Add),
+                std::vector<Expr>{request.lower, std::move(delta)});
+        }
+        else {
+            Expr target = angleFromTurns(turns, builtins, mathematics, angles);
+            position = Expr::call(
+                builtins.symbol(BuiltinId::Subtract),
+                std::vector<Expr>{std::move(target), affine->coefficient(0)});
+            position = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(position), builtins);
+        }
         return solver::simplifyForSolve(
             std::move(position), builtins, mathematics, angles, assumptions);
     };
 
-    const Rational lowerTurns = std::min(firstAngle->turns, secondAngle->turns);
-    const Rational upperTurns = std::max(firstAngle->turns, secondAngle->turns);
+    const Rational lowerTurns = std::min(firstEndpoint->lower, secondEndpoint->lower);
+    const Rational upperTurns = std::max(firstEndpoint->upper, secondEndpoint->upper);
     std::vector<PeriodicConstraintBoundary> boundaries;
 
     auto addSequence = [&](Rational base, Rational spacing, PeriodicBoundaryKind kind) {
@@ -1392,6 +1854,25 @@ struct PeriodicConstraintBoundary final {
         }
     }
 
+    if (!exactEndpoints) {
+        std::vector<PeriodicConstraintBoundary> filtered;
+        filtered.reserve(boundaries.size());
+        for (auto& boundary : boundaries) {
+            const auto toLower = compareExact(
+                boundary.position, request.lower,
+                builtins, mathematics, angles, assumptions);
+            const auto toUpper = compareExact(
+                boundary.position, request.upper,
+                builtins, mathematics, angles, assumptions);
+            if (!toLower || !toUpper)
+                return std::nullopt;
+            if (*toLower < 0 || *toUpper > 0)
+                continue;
+            filtered.push_back(std::move(boundary));
+        }
+        boundaries = std::move(filtered);
+    }
+
     std::sort(boundaries.begin(), boundaries.end(), [](const auto& lhs, const auto& rhs) {
         return lhs.turns < rhs.turns;
     });
@@ -1399,24 +1880,39 @@ struct PeriodicConstraintBoundary final {
         std::reverse(boundaries.begin(), boundaries.end());
 
     struct Node final {
-        Rational turns;
+        std::optional<Rational> turns;
         Expr position;
         std::optional<PeriodicBoundaryKind> kind;
     };
     std::vector<Node> nodes;
-    nodes.push_back(Node{firstAngle->turns, request.lower, std::nullopt});
+    nodes.push_back(Node{firstEndpoint->exact, request.lower, std::nullopt});
     for (const auto& boundary : boundaries) {
-        if (boundary.turns == firstAngle->turns) {
+        const auto toLower = compareExact(
+            boundary.position, request.lower,
+            builtins, mathematics, angles, assumptions);
+        const auto toUpper = compareExact(
+            boundary.position, request.upper,
+            builtins, mathematics, angles, assumptions);
+        if (!toLower || !toUpper)
+            return std::nullopt;
+        if (*toLower == 0) {
+            nodes.front().turns = boundary.turns;
             nodes.front().kind = boundary.kind;
             continue;
         }
-        if (boundary.turns == secondAngle->turns)
+        if (*toUpper == 0)
             continue;
         nodes.push_back(Node{boundary.turns, boundary.position, boundary.kind});
     }
-    nodes.push_back(Node{secondAngle->turns, request.upper, std::nullopt});
+    nodes.push_back(Node{secondEndpoint->exact, request.upper, std::nullopt});
     for (const auto& boundary : boundaries) {
-        if (boundary.turns == secondAngle->turns) {
+        const auto comparison = compareExact(
+            boundary.position, request.upper,
+            builtins, mathematics, angles, assumptions);
+        if (!comparison)
+            return std::nullopt;
+        if (*comparison == 0) {
+            nodes.back().turns = boundary.turns;
             nodes.back().kind = boundary.kind;
             break;
         }
@@ -1425,9 +1921,31 @@ struct PeriodicConstraintBoundary final {
     PlotAnalysis result;
     result.domain.coverage = PlotDomainCoverage::Complete;
     for (std::size_t i = 0; i + 1 < nodes.size(); ++i) {
-        const Rational midpointTurns = (nodes[i].turns + nodes[i + 1].turns)
-            / Rational{BigInt{2}};
-        if (!constraintAcceptsMidpoint(constraint, trig->id, midpointTurns))
+        bool accepted = false;
+        if (nodes[i].turns && nodes[i + 1].turns) {
+            const Rational midpointTurns = (*nodes[i].turns + *nodes[i + 1].turns)
+                / Rational{BigInt{2}};
+            accepted = constraintAcceptsMidpoint(constraint, trig->id, midpointTurns);
+        }
+        else {
+            Expr witness = Expr::call(
+                builtins.symbol(BuiltinId::Add),
+                std::vector<Expr>{nodes[i].position, nodes[i + 1].position});
+            witness = mathematics::scaleExactExpression(
+                Rational{BigInt{1}, BigInt{2}}, std::move(witness), builtins);
+            witness = solver::simplifyForSolve(
+                std::move(witness), builtins, mathematics, angles, assumptions);
+            Expr periodicValue = symbolic::substituteSymbol(
+                *periodic, request.variable, witness);
+            periodicValue = solver::simplifyForSolve(
+                std::move(periodicValue), builtins, mathematics, angles, assumptions);
+            const auto certifiedAccepted = constraintAcceptsCertifiedValue(
+                constraint, periodicValue, builtins, mathematics, angles);
+            if (!certifiedAccepted)
+                return std::nullopt;
+            accepted = *certifiedAccepted;
+        }
+        if (!accepted)
             continue;
 
         const PlotEndpointInclusion lowerInclusion = nodes[i].kind
@@ -1829,21 +2347,23 @@ struct PeriodicUndefinedPoint final {
     if (!slope || slope->isZero())
         return std::nullopt;
 
-    // request端点をargument-spaceへ写し，exact angleとして証明できる場合だけ
-    // 周期poleを有限列挙する。証明できない場合はcomplete domainを捏造しない。
-    auto endpointAngle = [&](const Expr& endpoint) {
+    // request端点をargument-spaceへ写す。Piの有理倍ならexact turn，
+    // 一般の有限数値端点ならcertified turn boundsを共通helperから得る。
+    auto endpointTurns = [&](const Expr& endpoint) -> std::optional<CertifiedTurnBounds> {
         Expr value = symbolic::substituteSymbol(periodicArgument, request.variable, endpoint);
         value = solver::simplifyForSolve(
             std::move(value), builtins, mathematics, angles, assumptions);
-        return mathematics::extractExactAngle(value, builtins, mathematics, angles);
+        return certifiedTurnBounds(value, builtins, mathematics, angles);
     };
-    const auto firstAngle = endpointAngle(request.lower);
-    const auto secondAngle = endpointAngle(request.upper);
-    if (!firstAngle || !secondAngle)
+
+    const auto firstEndpoint = endpointTurns(request.lower);
+    const auto secondEndpoint = endpointTurns(request.upper);
+    if (!firstEndpoint || !secondEndpoint)
         return std::nullopt;
 
-    const Rational lowerTurns = std::min(firstAngle->turns, secondAngle->turns);
-    const Rational upperTurns = std::max(firstAngle->turns, secondAngle->turns);
+    const bool exactEndpoints = firstEndpoint->exact && secondEndpoint->exact;
+    const Rational lowerTurns = std::min(firstEndpoint->lower, secondEndpoint->lower);
+    const Rational upperTurns = std::max(firstEndpoint->upper, secondEndpoint->upper);
     const Rational lowerKValue = (lowerTurns - poleBaseTurns) * Rational{BigInt{2}};
     const Rational upperKValue = (upperTurns - poleBaseTurns) * Rational{BigInt{2}};
     const BigInt firstK = ceilRational(lowerKValue);
@@ -1859,29 +2379,68 @@ struct PeriodicUndefinedPoint final {
             return std::nullopt;
         const Rational turns = poleBaseTurns + Rational{k, BigInt{2}};
 
-        // affineの定数項やPi式のcanonical形に依存せず，request.lowerを基準に
-        // argument-spaceのturn差をx-spaceへexactに逆写像する。
-        const Rational deltaTurns = turns - firstAngle->turns;
-        Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
-        delta = mathematics::scaleExactExpression(
-            Rational{BigInt{1}} / *slope, std::move(delta), builtins);
-        Expr position = Expr::call(
-            builtins.symbol(BuiltinId::Add),
-            std::vector<Expr>{request.lower, std::move(delta)});
+        Expr position = integerExpr(0);
+        if (exactEndpoints) {
+            // 既存exact-angle経路はcanonical形を変えない。
+            const Rational deltaTurns = turns - *firstEndpoint->exact;
+            Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
+            delta = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(delta), builtins);
+            position = Expr::call(
+                builtins.symbol(BuiltinId::Add),
+                std::vector<Expr>{request.lower, std::move(delta)});
+        }
+        else {
+            // phase(x)=slope*x+interceptをexactに逆写像する。数値viewport端を
+            // 基準にしないため，pole自体はPiを含むexact expressionのまま保持される。
+            Expr target = angleFromTurns(turns, builtins, mathematics, angles);
+            position = Expr::call(
+                builtins.symbol(BuiltinId::Subtract),
+                std::vector<Expr>{std::move(target), affine->coefficient(0)});
+            position = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(position), builtins);
+        }
         position = solver::simplifyForSolve(
             std::move(position), builtins, mathematics, angles, assumptions);
+
+        if (!exactEndpoints) {
+            // certified turn boundsは外側へ丸めた候補を含み得る。x-spaceへ戻した後に
+            // request範囲内かを再証明し，証明不能ならcomplete domainを主張しない。
+            const auto toLower = compareExact(
+                position, request.lower, builtins, mathematics, angles, assumptions);
+            const auto toUpper = compareExact(
+                position, request.upper, builtins, mathematics, angles, assumptions);
+            if (!toLower || !toUpper)
+                return std::nullopt;
+            if (*toLower < 0 || *toUpper > 0)
+                continue;
+        }
         poles.push_back(PeriodicPole{turns, std::move(position)});
     }
     if (slope->numerator().isNegative())
         std::reverse(poles.begin(), poles.end());
 
-    // poleの順序はargument-spaceのexact turnから既に確定している。
-    // Piを含むx座標を一般KnowledgeContextで再比較するとUnknownへ落ち得るため，
-    // endpoint判定もturnのRational equalityだけで行う。
-    const bool lowerIsPole = !poles.empty()
-        && poles.front().turns == firstAngle->turns;
-    const bool upperIsPole = !poles.empty()
-        && poles.back().turns == secondAngle->turns;
+    bool lowerIsPole = false;
+    bool upperIsPole = false;
+    if (!poles.empty()) {
+        if (exactEndpoints) {
+            // exact-angle経路ではturn equalityが最も強いendpoint判定になる。
+            lowerIsPole = poles.front().turns == *firstEndpoint->exact;
+            upperIsPole = poles.back().turns == *secondEndpoint->exact;
+        }
+        else {
+            const auto lowerComparison = compareExact(
+                poles.front().position, request.lower,
+                builtins, mathematics, angles, assumptions);
+            const auto upperComparison = compareExact(
+                poles.back().position, request.upper,
+                builtins, mathematics, angles, assumptions);
+            if (!lowerComparison || !upperComparison)
+                return std::nullopt;
+            lowerIsPole = *lowerComparison == 0;
+            upperIsPole = *upperComparison == 0;
+        }
+    }
 
     PlotAnalysis result;
     result.domain.coverage = PlotDomainCoverage::Complete;
@@ -1965,6 +2524,10 @@ PlotAnalysis analyzePlotRequest(
         RelationKind::GreaterEqual, Expr{request.variable}, request.lower));
     realAssumptions.add(mathematics::relation(
         RelationKind::LessEqual, Expr{request.variable}, request.upper));
+
+    if (auto power = analyzePolynomialBasePeriodicExponentPower(
+            request, builtins, mathematics, angles, realAssumptions))
+        return *power;
 
     if (auto constrained = analyzeAffinePeriodicRealConstraint(
             request, builtins, mathematics, angles, realAssumptions))

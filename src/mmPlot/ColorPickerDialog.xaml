@@ -1,0 +1,62 @@
+<Window x:Class="mmPlot.ColorPickerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{DynamicResource ObjectColor}" SizeToContent="WidthAndHeight"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="10" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="12" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <UniformGrid Rows="2" Columns="8">
+            <Button Width="30" Height="30" Margin="2" Tag="#FF4A86E8" Background="#FF4A86E8" Click="PaletteButton_Click" ToolTip="#4A86E8" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF6AA84F" Background="#FF6AA84F" Click="PaletteButton_Click" ToolTip="#6AA84F" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FFE69138" Background="#FFE69138" Click="PaletteButton_Click" ToolTip="#E69138" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FFCC0000" Background="#FFCC0000" Click="PaletteButton_Click" ToolTip="#CC0000" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF674EA7" Background="#FF674EA7" Click="PaletteButton_Click" ToolTip="#674EA7" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF45818E" Background="#FF45818E" Click="PaletteButton_Click" ToolTip="#45818E" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FFA64D79" Background="#FFA64D79" Click="PaletteButton_Click" ToolTip="#A64D79" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF666666" Background="#FF666666" Click="PaletteButton_Click" ToolTip="#666666" />
+
+            <Button Width="30" Height="30" Margin="2" Tag="#FF3C78D8" Background="#FF3C78D8" Click="PaletteButton_Click" ToolTip="#3C78D8" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF38761D" Background="#FF38761D" Click="PaletteButton_Click" ToolTip="#38761D" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FFB45F06" Background="#FFB45F06" Click="PaletteButton_Click" ToolTip="#B45F06" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF990000" Background="#FF990000" Click="PaletteButton_Click" ToolTip="#990000" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF351C75" Background="#FF351C75" Click="PaletteButton_Click" ToolTip="#351C75" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF134F5C" Background="#FF134F5C" Click="PaletteButton_Click" ToolTip="#134F5C" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF741B47" Background="#FF741B47" Click="PaletteButton_Click" ToolTip="#741B47" />
+            <Button Width="30" Height="30" Margin="2" Tag="#FF000000" Background="#FF000000" Click="PaletteButton_Click" ToolTip="#000000" />
+        </UniformGrid>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="120" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="54" />
+            </Grid.ColumnDefinitions>
+            <TextBlock VerticalAlignment="Center" Text="ARGB" />
+            <TextBox Grid.Column="2" x:Name="HexBox" VerticalContentAlignment="Center"
+                     TextChanged="HexBox_TextChanged" MaxLength="9" />
+            <Border Grid.Column="4" x:Name="PreviewBorder" Height="26" BorderBrush="#777" BorderThickness="1" CornerRadius="2" />
+        </Grid>
+
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="ValidationText" Foreground="Firebrick" VerticalAlignment="Center" Margin="0,0,12,0" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="OK" Width="76" Margin="0,0,8,0" IsDefault="True" Click="OkButton_Click" />
+                <Button Content="{DynamicResource Cancel}" Width="76" IsCancel="True" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

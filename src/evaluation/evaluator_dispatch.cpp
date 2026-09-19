@@ -574,12 +574,12 @@ plotRangePair(const expression::Expr& expression) {
             if (!value.isNumber() || !value.asNumber().asReal().isInteger())
                 error::throwCalcError(
                     error::CalcErrorType::Type,
-                    "PlotPoints expects an integer from 100 through 1024");
+                    "PlotPoints expects an integer from 50 through 1024");
             const auto parsed = numeric::tryToUint64(value.asNumber().asReal().asInteger());
-            if (!parsed || *parsed < 100 || *parsed > 1024)
+            if (!parsed || *parsed < 50 || *parsed > 1024)
                 error::throwCalcError(
                     error::CalcErrorType::Domain,
-                    "PlotPoints expects an integer from 100 through 1024");
+                    "PlotPoints expects an integer from 50 through 1024");
             options.plotPoints = static_cast<std::size_t>(*parsed);
         }
         else

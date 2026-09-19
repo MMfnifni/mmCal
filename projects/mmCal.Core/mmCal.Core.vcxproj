@@ -148,6 +148,7 @@
     <ClInclude Include="..\..\src\syntax\parser.hpp" />
     <ClInclude Include="..\..\src\syntax\lowerer.hpp" />
     <ClInclude Include="..\..\src\kernel\kernel_session.hpp" />
+    <ClInclude Include="..\..\src\geometry\geometry_session.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_id.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_table.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_registry.hpp" />
@@ -326,6 +327,7 @@
     <ClCompile Include="..\..\src\syntax\parser.cpp" />
     <ClCompile Include="..\..\src\syntax\lowerer.cpp" />
     <ClCompile Include="..\..\src\kernel\kernel_session.cpp" />
+    <ClCompile Include="..\..\src\geometry\geometry_session.cpp" />
     <ClCompile Include="..\..\src\symbols\symbol_table.cpp" />
     <ClCompile Include="..\..\src\symbols\symbol_registry.cpp" />
     <ClCompile Include="..\..\src\approximation\approximation_context.cpp" />

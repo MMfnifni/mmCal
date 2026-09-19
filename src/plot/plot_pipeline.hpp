@@ -14,6 +14,7 @@
 #include "plot_view_transform.hpp"
 
 #include "graphics/graphics_scene.hpp"
+#include "evaluation/evaluation_budget.hpp"
 #include "mathematics/assumption_set.hpp"
 
 #include <cstddef>
@@ -32,6 +33,12 @@ struct PlotPipelineOptions final {
     PlotAxisLayoutOptions axisLayout;
     PlotGraphicsLoweringOptions graphicsLowering;
     PlotViewportMm viewport;
+    // GUIのParametricPlotではparameter domainと現在の2D viewportは独立である。
+    // 指定時はAutomatic range推定結果をsampling transformには使わず，この範囲を
+    // chord/error metricの物理尺度として用いる。公開ParametricPlotのAutomatic range semanticsは不変。
+    std::optional<CurveViewRange2D> parametricViewRangeOverride;
+    // Frontendの協調cancel。各Plot工程の境界で確認し，長時間処理にはprocess killを最終安全弁とする。
+    const evaluation::EvaluationCancellationToken* cancellation = nullptr;
     // toNormal等，exact primitive自体ではなく最終sample座標列が必要なconsumer向け。
     // 通常描画ではfalseのままにし，Line/Bezier/Ellipse/Arcのexact fast pathを保持する。
     bool forceSampledGeometry = false;
@@ -52,7 +59,27 @@ enum class PlotPipelineStatus {
     AxisLayoutFailed,
     GraphicsLoweringFailed,
     SvgRenderFailed,
-    DomainIntersectionFailed
+    DomainIntersectionFailed,
+    Cancelled
+};
+
+struct PlotGeometryPipelineOutput final {
+    std::vector<PlotAnalysis> analyses;
+    std::vector<PlotProgram> programs;
+    std::vector<SampledCurve> curves;
+    PlotRangeEstimate range;
+    PlotViewTransform transform;
+    PlotScene plotScene;
+};
+
+struct PlotGeometryPipelineResult final {
+    PlotPipelineStatus status = PlotPipelineStatus::EmptyRequest;
+    std::size_t failedCurveIndex = std::numeric_limits<std::size_t>::max();
+    std::optional<PlotGeometryPipelineOutput> output;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return status == PlotPipelineStatus::Success && output.has_value();
+    }
 };
 
 struct PlotPipelineOutput final {
@@ -123,6 +150,35 @@ struct PlotSvgPipelineResult final {
         return status == PlotPipelineStatus::Success && output.has_value() && svg.has_value();
     }
 };
+
+// GUI等が数学座標geometryを直接消費するための入口。軸・tick・style・
+// GraphicsSceneへのloweringは行わず，PlotSceneまでで停止する。
+[[nodiscard]] PlotGeometryPipelineResult buildPlotGeometryPipeline(
+    const std::vector<PlotRequest>& requests,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions = {},
+    const PlotPipelineOptions& options = {});
+
+[[nodiscard]] PlotGeometryPipelineResult buildPlotGeometryPipeline(
+    const PlotRequestSet& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions = {},
+    const PlotPipelineOptions& options = {});
+
+[[nodiscard]] PlotGeometryPipelineResult buildPlotGeometryPipeline(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions = {},
+    const PlotPipelineOptions& options = {});
 
 // Plotの内部工程を一つに束ねる。各段の数学的責務は既存層へ委譲し，
 // この層自身ではdomain推測や追加simplificationを行わない。

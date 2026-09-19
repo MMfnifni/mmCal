@@ -32,6 +32,8 @@
 #include "numeric/rational_tests.hpp"
 #include "numeric/real_number_tests.hpp"
 #include "kernel/kernel_session_tests.hpp"
+#include "geometry/geometry_session_tests.hpp"
+#include "engine/circle_constraint_solver_tests.hpp"
 #include "mathematics/math_registry_tests.hpp"
 #include "mathematics/definedness_tests.hpp"
 #include "mathematics/value_facts_tests.hpp"
@@ -135,6 +137,8 @@ int main(int argc, char* argv[]) {
         run("Parser", [&] { mmcal::tests::runParserTests(tests); });
         run("Lowerer", [&] { mmcal::tests::runLowererTests(tests); });
         run("KernelSession", [&] { mmcal::tests::runKernelSessionTests(tests); });
+        run("GeometrySession", [&] { mmcal::tests::runGeometrySessionTests(tests); });
+        run("CircleConstraintSolver", [&] { mmcal::tests::runCircleConstraintSolverTests(tests); });
         return tests.result();
     }
     catch (const std::exception& error) {

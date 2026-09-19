@@ -12,6 +12,7 @@ option(MMCAL_PARALLEL_COMPILE "Enable compiler-side parallel compilation where s
 
 file(GLOB_RECURSE MMCAL_CORE_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 list(REMOVE_ITEM MMCAL_CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/main.cpp")
+list(FILTER MMCAL_CORE_SOURCES EXCLUDE REGEX "/src/engine/")
 
 add_library(mmCal.Core STATIC ${MMCAL_CORE_SOURCES})
 target_include_directories(mmCal.Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -19,6 +20,11 @@ target_include_directories(mmCal.Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_executable(mmCal src/cli/main.cpp)
 target_link_libraries(mmCal PRIVATE mmCal.Core)
 target_include_directories(mmCal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+file(GLOB MMCAL_ENGINE_SOURCES CONFIGURE_DEPENDS "src/engine/*.cpp")
+add_executable(mmCal.Engine ${MMCAL_ENGINE_SOURCES})
+target_link_libraries(mmCal.Engine PRIVATE mmCal.Core)
+target_include_directories(mmCal.Engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 add_executable(mmCal.Benchmarks EXCLUDE_FROM_ALL
     benchmarks/benchmark_main.cpp
@@ -32,12 +38,13 @@ target_include_directories(mmCal.Benchmarks PRIVATE
 
 file(GLOB_RECURSE MMCAL_TEST_SOURCES CONFIGURE_DEPENDS "tests/*.cpp")
 add_executable(mmCal.Tests ${MMCAL_TEST_SOURCES})
+target_sources(mmCal.Tests PRIVATE src/engine/circle_constraint_solver.cpp)
 target_link_libraries(mmCal.Tests PRIVATE mmCal.Core)
 target_include_directories(mmCal.Tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 
-set(MMCAL_TARGETS mmCal.Core mmCal mmCal.Tests mmCal.Benchmarks)
+set(MMCAL_TARGETS mmCal.Core mmCal mmCal.Engine mmCal.Tests mmCal.Benchmarks)
 
 if(MSVC)
     foreach(target IN LISTS MMCAL_TARGETS)
@@ -49,7 +56,7 @@ if(MSVC)
 
     # CAS評価は式木を再帰的に辿るため，MSVC既定の1 MiB stackでは深い正当入力でも不足し得る。
     # reserveだけを16 MiBへ広げ，commitはOS既定の増分commitへ任せる。
-    foreach(target IN ITEMS mmCal mmCal.Tests mmCal.Benchmarks)
+    foreach(target IN ITEMS mmCal mmCal.Engine mmCal.Tests mmCal.Benchmarks)
         target_link_options(${target} PRIVATE /STACK:16777216)
     endforeach()
 else()

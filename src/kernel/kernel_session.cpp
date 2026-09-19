@@ -55,6 +55,20 @@ KernelSession::KernelSession()
           mathRegistry_,
           angleSemantics_) {}
 
+expression::Expr KernelSession::parseExpression(std::string_view sourceText) {
+    // Engine等の非REPL consumer向け。履歴・定義・入力番号を変更せず，
+    // CLIと同じLexer/Parser/Lowerer設定でExprだけを構築する。
+    syntax::ParseBudget parseBudget;
+    auto source = std::make_shared<const std::string>(sourceText);
+    syntax::Lexer lexer{*source, &parseBudget};
+    syntax::Parser parser{
+        source,
+        lexer.tokenize(),
+        makeParserOptions(symbolRegistry_, registry_, userFunctions_),
+        &parseBudget};
+    return lowerer_.lower(parser.parse());
+}
+
 expression::Expr KernelSession::evaluate(std::string_view sourceText) {
     return evaluateImpl(sourceText, nullptr);
 }
@@ -246,6 +260,10 @@ const mathematics::MathRegistry& KernelSession::mathRegistry() const noexcept {
 
 mathematics::AngleUnit KernelSession::defaultAngleUnit() const noexcept {
     return angleSemantics_.defaultUnit();
+}
+
+const mathematics::AngleSemantics& KernelSession::angleSemantics() const noexcept {
+    return angleSemantics_;
 }
 
 void KernelSession::setDefaultAngleUnit(mathematics::AngleUnit unit) noexcept {

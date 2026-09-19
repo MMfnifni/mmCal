@@ -6,8 +6,10 @@
 #include "numeric/rounding_mode.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -103,6 +105,60 @@ struct SampleFraction final {
     return index == 0
         ? SampleFraction{1, insetDenominator}
         : SampleFraction{insetDenominator - 1, insetDenominator};
+}
+
+
+[[nodiscard]] double finiteBigFloatToDouble(const BigFloat& value) {
+    if (value.isZero())
+        return 0.0;
+    long double significand = 0.0L;
+    try {
+        significand = std::stold(value.significand().toString());
+    }
+    catch (...) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const auto exponent = value.exponent();
+    if (exponent < static_cast<BigFloat::exponent_type>(std::numeric_limits<int>::min()))
+        return 0.0;
+    if (exponent > static_cast<BigFloat::exponent_type>(std::numeric_limits<int>::max()))
+        return std::numeric_limits<double>::quiet_NaN();
+    return static_cast<double>(std::ldexp(significand, static_cast<int>(exponent)));
+}
+
+// samplesPerInterval historically acted as a full density for every disconnected domain piece.
+// That makes periodic branch cuts O(pieceCount * density): tan[x]^(-1/2) over a wide viewport
+// receives hundreds of redundant coarse samples before adaptive refinement even starts.
+// Interpret the same value as the nominal density across the requested x span for generic
+// curves, and distribute it by each proven interval's physical parameter span. A small floor
+// preserves enough seeds for curvature/discontinuity detection; adaptive sampling supplies the rest.
+[[nodiscard]] std::size_t distributedGenericSampleCount(
+    const BigFloat& lower,
+    const BigFloat& upper,
+    const BigFloat& requestedLower,
+    const BigFloat& requestedUpper,
+    std::size_t nominalCount,
+    std::size_t precisionBits) {
+    constexpr std::size_t minimumCount = 5;
+    if (nominalCount <= minimumCount)
+        return nominalCount;
+
+    const BigFloat totalSpan = numeric::subtract(
+        requestedUpper, requestedLower, precisionBits, RoundingMode::NearestEven);
+    const BigFloat intervalSpan = numeric::subtract(
+        upper, lower, precisionBits, RoundingMode::NearestEven);
+    if (totalSpan.isZero() || intervalSpan.isZero())
+        return minimumCount;
+
+    const BigFloat ratio = numeric::divide(
+        intervalSpan, totalSpan, precisionBits, RoundingMode::NearestEven);
+    const double fraction = finiteBigFloatToDouble(ratio);
+    if (!(fraction > 0.0) || !std::isfinite(fraction))
+        return nominalCount;
+
+    const double interior = static_cast<double>(nominalCount - 1) * std::min(1.0, fraction);
+    const auto count = static_cast<std::size_t>(std::ceil(interior)) + 1;
+    return std::clamp(count, minimumCount, nominalCount);
 }
 
 [[nodiscard]] BigFloat interpolate(
@@ -537,8 +593,11 @@ PlotSamplingResult coarseSamplePlot(
         }
 
         const std::size_t count = [&] {
-            if (segmentGeometry == PlotSegmentGeometryKind::Polyline
-                || segmentGeometry == PlotSegmentGeometryKind::QuadraticBezier
+            if (segmentGeometry == PlotSegmentGeometryKind::Polyline)
+                return distributedGenericSampleCount(
+                    *lower, *upper, *requestedLower, *requestedUpper,
+                    options.samplesPerInterval, options.precisionBits);
+            if (segmentGeometry == PlotSegmentGeometryKind::QuadraticBezier
                 || segmentGeometry == PlotSegmentGeometryKind::CubicBezier)
                 return options.samplesPerInterval;
             return std::size_t{2};

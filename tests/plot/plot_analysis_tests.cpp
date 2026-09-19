@@ -245,6 +245,11 @@ void runPlotAnalysisTests(TestRunner& tests) {
             "PlotAnalysis: tan periodic singularities are proven poles");
     }
 
+    const auto numericTangent = analyze("tan[x]", "-10", "10");
+    tests.expect(numericTangent.domain.coverage == PlotDomainCoverage::Complete
+            && numericTangent.domain.intervals.size() == 7,
+        "PlotAnalysis: tan enumerates periodic poles inside finite numeric viewport bounds");
+
 
     const auto affineTangent = analyze("tan[2x+Pi/4]", "-Pi", "Pi");
     tests.expect(affineTangent.domain.coverage == PlotDomainCoverage::Complete

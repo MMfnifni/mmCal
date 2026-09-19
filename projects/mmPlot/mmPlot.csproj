@@ -1,0 +1,86 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>mmPlot</AssemblyName>
+    <RootNamespace>mmPlot</RootNamespace>
+    <Platforms>x64;x86</Platforms>
+    <PlatformTarget Condition="'$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(Platform)' == 'x86'">x86</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))\</RepoRoot>
+    <OutputPath>$(BaseOutputPath)$(Platform)\$(Configuration)\</OutputPath>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)$(Platform)\$(Configuration)\</IntermediateOutputPath>
+    <PublishDir>$(RepoRoot)build\mmplot\$(Platform)\$(Configuration)\publish\</PublishDir>
+
+    <!-- Publish mode is selected by the publish profile.
+         Do not force SelfContained or single-file compression here: framework-dependent
+         and standalone single-file profiles intentionally coexist. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
+
+    <!-- Project metadata stays under projects/mmPlot; implementation lives with the other sources. -->
+    <MmPlotSourceRoot>$(RepoRoot)src\mmPlot</MmPlotSourceRoot>
+
+    <!-- Do not let stale files left under projects/mmPlot participate in the build after migration. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+
+    <!-- 移行前の bin/obj が残っていても SDK の既定 glob に拾わせない。 -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <MmCalEnginePlatform Condition="'$(Platform)' == 'x86'">Win32</MmCalEnginePlatform>
+    <MmCalEnginePlatform Condition="'$(Platform)' != 'x86'">x64</MmCalEnginePlatform>
+    <PublishRuntimeIdentifier Condition="'$(Platform)' == 'x86'">win-x86</PublishRuntimeIdentifier>
+    <PublishRuntimeIdentifier Condition="'$(Platform)' != 'x86'">win-x64</PublishRuntimeIdentifier>
+    <MmCalEnginePath>$(RepoRoot)build\$(MmCalEnginePlatform)\$(Configuration)\mmCal.Engine.exe</MmCalEnginePath>
+    <MmPlotIconPath>$(RepoRoot)res\icon\mmPlot.ico</MmPlotIconPath>
+    <ApplicationIcon>$(MmPlotIconPath)</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- External source files are linked back into the project with their source-tree hierarchy. -->
+    <Compile Include="$(MmPlotSourceRoot)\**\*.cs">
+      <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </Compile>
+
+    <ApplicationDefinition Include="$(MmPlotSourceRoot)\App.xaml">
+      <Link>App.xaml</Link>
+    </ApplicationDefinition>
+
+    <Page Include="$(MmPlotSourceRoot)\**\*.xaml"
+          Exclude="$(MmPlotSourceRoot)\App.xaml">
+      <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </Page>
+
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- mmPlot communicates with mmCal.Engine out-of-process.  It embeds the finished
+         executable; it does not reference the C++ project as a managed dependency. -->
+    <EmbeddedResource Include="$(MmCalEnginePath)" LogicalName="mmPlot.Engine.mmCal.Engine.exe" />
+  </ItemGroup>
+
+  <!-- A Visual Studio publish profile can ask full MSBuild to build the native engine
+       first.  dotnet publish deliberately skips this target; publish-mmPlot.cmd builds
+       the engine with Visual Studio MSBuild before invoking the .NET SDK. -->
+  <Target Name="BuildMmCalEngineForVisualStudioPublish"
+          BeforeTargets="EnsureMmPlotBuildInputs"
+          Condition="'$(BuildEngineBeforePublish)' == 'true' and '$(MSBuildRuntimeType)' == 'Full' and '$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\mmCal.Engine\mmCal.Engine.vcxproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(MmCalEnginePlatform);SolutionDir=$(MSBuildProjectDirectory)\..\..\" />
+  </Target>
+
+  <Target Name="EnsureMmPlotBuildInputs" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('$(MmCalEnginePath)')"
+           Text="mmCal.Engine was not built at $(MmCalEnginePath). Build the solution first, use the mmPlot publish profile in Visual Studio, or run publish-mmPlot.cmd." />
+    <Error Condition="!Exists('$(MmPlotIconPath)')" Text="mmPlot icon was not found at $(MmPlotIconPath)." />
+  </Target>
+</Project>

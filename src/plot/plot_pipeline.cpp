@@ -10,6 +10,7 @@
 #include "simplification/simplifier.hpp"
 #include "simplification/simplification_context.hpp"
 #include "symbolic/limit.hpp"
+#include "symbolic/polynomial.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rounding_mode.hpp"
 
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace mmcal::plot {
@@ -29,6 +31,19 @@ namespace {
     result.status = status;
     result.failedCurveIndex = curveIndex;
     return result;
+}
+
+[[nodiscard]] PlotGeometryPipelineResult geometryFailure(
+    PlotPipelineStatus status,
+    std::size_t curveIndex = std::numeric_limits<std::size_t>::max()) {
+    PlotGeometryPipelineResult result;
+    result.status = status;
+    result.failedCurveIndex = curveIndex;
+    return result;
+}
+
+[[nodiscard]] bool cancelled(const PlotPipelineOptions& options) noexcept {
+    return options.cancellation && options.cancellation->cancellationRequested();
 }
 
 
@@ -94,6 +109,102 @@ namespace {
     // 同率に広げ，指定密度そのものがResourceLimitになることを避ける。
     result.maxTotalSamples = scaledSamplingCount(
         base.maxTotalSamples, *requestOptions.plotPoints, 1);
+    return result;
+}
+
+[[nodiscard]] bool screenSpacePhaseLodEligible(
+    const expression::Expr& expression,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    std::size_t depth = 0) {
+    constexpr std::size_t maxDepth = 64;
+    if (depth >= maxDepth || !symbolic::containsSymbol(expression, variable)
+        || !expression.isCall())
+        return false;
+
+    const auto& call = expression.asCall();
+    const auto* definition = builtins.find(call.head);
+    if (!definition)
+        return false;
+    if ((definition->id == evaluation::BuiltinId::Sin
+            || definition->id == evaluation::BuiltinId::Cos)
+        && call.arguments.size() == 1)
+        return symbolic::containsSymbol(call.arguments.front(), variable);
+
+    if (definition->id == evaluation::BuiltinId::Negate && call.arguments.size() == 1)
+        return screenSpacePhaseLodEligible(
+            call.arguments.front(), variable, builtins, depth + 1);
+
+    if (definition->id == evaluation::BuiltinId::Divide && call.arguments.size() == 2) {
+        return symbolic::containsSymbol(call.arguments[0], variable)
+            && !symbolic::containsSymbol(call.arguments[1], variable)
+            && screenSpacePhaseLodEligible(
+                call.arguments[0], variable, builtins, depth + 1);
+    }
+
+    if (definition->id != evaluation::BuiltinId::Add
+        && definition->id != evaluation::BuiltinId::Subtract
+        && definition->id != evaluation::BuiltinId::Multiply)
+        return false;
+
+    const expression::Expr* dependent = nullptr;
+    for (const auto& argument : call.arguments) {
+        if (!symbolic::containsSymbol(argument, variable))
+            continue;
+        if (dependent)
+            return false;
+        dependent = &argument;
+    }
+    return dependent
+        && screenSpacePhaseLodEligible(*dependent, variable, builtins, depth + 1);
+}
+
+void collectTrigPhaseExpressions(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    std::vector<const expression::Expr*>& phases,
+    std::unordered_set<const void*>& seen,
+    std::size_t depth = 0) {
+    constexpr std::size_t maxDepth = 128;
+    constexpr std::size_t maxPhases = 8;
+    if (depth >= maxDepth || phases.size() >= maxPhases || !expression.isCall())
+        return;
+
+    const auto& call = expression.asCall();
+    const auto* definition = builtins.find(call.head);
+    if (definition && call.arguments.size() == 1
+        && (definition->id == evaluation::BuiltinId::Sin
+            || definition->id == evaluation::BuiltinId::Cos)) {
+        const auto& phase = call.arguments.front();
+        if (seen.insert(phase.identity()).second)
+            phases.push_back(&phase);
+    }
+
+    for (const auto& argument : call.arguments) {
+        if (phases.size() >= maxPhases)
+            break;
+        collectTrigPhaseExpressions(argument, builtins, phases, seen, depth + 1);
+    }
+}
+
+[[nodiscard]] std::vector<PlotProgram> compileTrigPhasePrograms(
+    const expression::Expr& expression,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics) {
+    std::vector<const expression::Expr*> candidates;
+    std::unordered_set<const void*> seen;
+    collectTrigPhaseExpressions(expression, builtins, candidates, seen);
+
+    std::vector<PlotProgram> result;
+    result.reserve(candidates.size());
+    for (const auto* phase : candidates) {
+        const auto compiled = compilePlotProgram(*phase, variable, builtins, mathematics);
+        if (!compiled || compiled.program->resultRegister >= compiled.program->variableDependent.size()
+            || !compiled.program->variableDependent[compiled.program->resultRegister])
+            continue;
+        result.push_back(*compiled.program);
+    }
     return result;
 }
 
@@ -230,7 +341,7 @@ void annotateFiniteOpenEndpointLimits(
 
 } // namespace
 
-PlotPipelineResult buildPlotPipeline(
+PlotGeometryPipelineResult buildPlotGeometryPipeline(
     const std::vector<PlotRequest>& requests,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
@@ -239,27 +350,35 @@ PlotPipelineResult buildPlotPipeline(
     const mathematics::AssumptionSet& assumptions,
     const PlotPipelineOptions& options) {
     if (requests.empty())
-        return failure(PlotPipelineStatus::EmptyRequest);
+        return geometryFailure(PlotPipelineStatus::EmptyRequest);
+    if (cancelled(options))
+        return geometryFailure(PlotPipelineStatus::Cancelled);
 
     const auto requestOptions = mergedPlotRequestOptions(requests);
     if (!requestOptions)
-        return failure(PlotPipelineStatus::InvalidOptions);
+        return geometryFailure(PlotPipelineStatus::InvalidOptions);
 
     std::vector<PlotAnalysis> analyses;
     std::vector<PlotProgram> programs;
+    std::vector<std::vector<PlotProgram>> phasePrograms;
     std::vector<SampledCurve> coarseCurves;
+    std::vector<PlotCoarseInspection> coarseInspections;
     std::vector<PlotRangeEstimate> ranges;
     analyses.reserve(requests.size());
     programs.reserve(requests.size());
+    phasePrograms.reserve(requests.size());
     coarseCurves.reserve(requests.size());
+    coarseInspections.reserve(requests.size());
     ranges.reserve(requests.size());
 
     for (std::size_t curveIndex = 0; curveIndex < requests.size(); ++curveIndex) {
+        if (cancelled(options))
+            return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         const auto& curveRequest = requests[curveIndex];
         analyses.push_back(analyzePlotRequest(
             curveRequest, builtins, mathematics, angles, infinitySymbol, assumptions));
         if (analyses.back().samplingSafety != PlotSamplingSafety::Safe)
-            return failure(PlotPipelineStatus::UnsafeDiscontinuity, curveIndex);
+            return geometryFailure(PlotPipelineStatus::UnsafeDiscontinuity, curveIndex);
 
         expression::Expr evaluationExpression = curveRequest.expression;
         if (analyses.back().domain.coverage == PlotDomainCoverage::Complete) {
@@ -277,8 +396,10 @@ PlotPipelineResult buildPlotPipeline(
         const auto compiled = compilePlotProgram(
             evaluationExpression, curveRequest.variable, builtins, mathematics);
         if (!compiled)
-            return failure(PlotPipelineStatus::CompileFailed, curveIndex);
+            return geometryFailure(PlotPipelineStatus::CompileFailed, curveIndex);
         programs.push_back(*compiled.program);
+        phasePrograms.push_back(compileTrigPhasePrograms(
+            evaluationExpression, curveRequest.variable, builtins, mathematics));
 
         const bool densityApplies = options.forceSampledGeometry
             || programs.back().geometryKind == PlotCurveGeometryKind::Generic;
@@ -288,18 +409,21 @@ PlotPipelineResult buildPlotPipeline(
         const auto sampled = coarseSamplePlot(
             curveRequest, analyses.back(), programs.back(), builtins, mathematics,
             angles, coarseOptions);
+        if (cancelled(options))
+            return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         if (!sampled)
-            return failure(PlotPipelineStatus::SamplingFailed, curveIndex);
+            return geometryFailure(PlotPipelineStatus::SamplingFailed, curveIndex);
         coarseCurves.push_back(*sampled.curve);
         annotateFiniteOpenEndpointLimits(
             curveRequest, analyses.back(), coarseCurves.back(), builtins, mathematics, angles,
             infinitySymbol, assumptions);
 
         const auto inspection = inspectCoarseSamples(analyses.back(), coarseCurves.back());
+        coarseInspections.push_back(inspection);
         const auto range = estimatePlotRange(
             analyses.back(), coarseCurves.back(), inspection, options.rangeEstimator);
         if (!range)
-            return failure(PlotPipelineStatus::RangeEstimationFailed, curveIndex);
+            return geometryFailure(PlotPipelineStatus::RangeEstimationFailed, curveIndex);
         ranges.push_back(*range);
     }
 
@@ -307,7 +431,7 @@ PlotPipelineResult buildPlotPipeline(
     const auto combinedRange = combinePlotRangeEstimates(
         ranges, precisionBits, options.rangeEstimator);
     if (!combinedRange)
-        return failure(PlotPipelineStatus::RangeEstimationFailed);
+        return geometryFailure(PlotPipelineStatus::RangeEstimationFailed);
 
     PlotRangeEstimate effectiveRange = *combinedRange;
     if (requestOptions->plotRange) {
@@ -318,7 +442,7 @@ PlotPipelineResult buildPlotPipeline(
             requestOptions->plotRange->maximum, requests.front(), builtins, mathematics, angles,
             precisionBits);
         if (!minimum || !maximum || !(*minimum < *maximum))
-            return failure(PlotPipelineStatus::InvalidOptions);
+            return geometryFailure(PlotPipelineStatus::InvalidOptions);
         // 明示PlotRangeにはAutomaticのpaddingを加えない。observed/data rangeは監査用に保持し，
         // viewportだけを指定された数学座標へ固定する。
         effectiveRange.viewMinimum = *minimum;
@@ -331,49 +455,154 @@ PlotPipelineResult buildPlotPipeline(
             *requestOptions->aspectRatio, requests.front(), builtins, mathematics, angles,
             precisionBits);
         if (!ratioValue)
-            return failure(PlotPipelineStatus::InvalidOptions);
+            return geometryFailure(PlotPipelineStatus::InvalidOptions);
         const double ratio = bigFloatToDouble(*ratioValue);
         if (!(ratio > 0.0) || !std::isfinite(ratio))
-            return failure(PlotPipelineStatus::InvalidOptions);
+            return geometryFailure(PlotPipelineStatus::InvalidOptions);
         // AspectRatioはheight/width。既定幅150 mmを保ち，高さだけを比率に合わせる。
         // 1 -> 1:1，0.5 -> 1:2。未指定時だけ従来の150x100 mm (2:3) を保つ。
         viewport.heightMm = viewport.widthMm * ratio;
         if (!(viewport.heightMm > 0.0) || !std::isfinite(viewport.heightMm))
-            return failure(PlotPipelineStatus::InvalidOptions);
+            return geometryFailure(PlotPipelineStatus::InvalidOptions);
     }
 
     const auto transform = makePlotViewTransform(
         requests, effectiveRange, builtins, mathematics, angles,
         precisionBits, viewport);
     if (!transform)
-        return failure(PlotPipelineStatus::ViewTransformFailed);
+        return geometryFailure(PlotPipelineStatus::ViewTransformFailed);
 
     std::vector<SampledCurve> refinedCurves;
+    std::vector<std::vector<AdaptiveUnresolvedSpan>> unresolvedByCurve;
     refinedCurves.reserve(coarseCurves.size());
+    unresolvedByCurve.reserve(coarseCurves.size());
     for (std::size_t curveIndex = 0; curveIndex < coarseCurves.size(); ++curveIndex) {
+        if (cancelled(options))
+            return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         const bool densityApplies = options.forceSampledGeometry
             || programs[curveIndex].geometryKind == PlotCurveGeometryKind::Generic;
-        const auto adaptiveOptions = adaptiveDensityOptions(
+        auto adaptiveOptions = adaptiveDensityOptions(
             options.adaptiveSampling, requests[curveIndex].options, densityApplies);
+        // 位相だけを粗くするLODは，単一sin/cos波形の定数scale/offsetに限定する。
+        // sin[x]cos[x]等の高調波合成へ1/4 turnを適用すると節点aliasを作り得るため，
+        // 複合trig式は従来の1/8 turn規則を維持する。
+        adaptiveOptions.enableScreenSpacePhaseLod = screenSpacePhaseLodEligible(
+            requests[curveIndex].expression, requests[curveIndex].variable, builtins);
+        // 単一sin/cos波形はphase evaluator自身が位相進みとscreen-space LODを
+        // 一貫して判定できる。coarse inspectionのOscillatory spanをさらにforced refinementへ
+        // 入れると，viewportを少し広げた時だけ粗meshの位相差が閾値を越え，
+        // 画面上では小さくなった波形なのにsample数が逆に増える不連続が起きる。
+        // simple phase LOD対象ではこの二重判定を避ける。複合trig等は従来どおり
+        // suspicious spanを保守的に強制refineする。
+        const bool phaseLodOwnsOscillationRefinement = adaptiveOptions.enableScreenSpacePhaseLod;
+        for (const auto& span : coarseInspections[curveIndex].suspiciousSpans) {
+            if ((phaseLodOwnsOscillationRefinement && span.kind == PlotSuspicionKind::Oscillatory)
+                || span.kind != PlotSuspicionKind::Oscillatory
+                || span.segmentIndex >= coarseCurves[curveIndex].segments.size())
+                continue;
+            const auto& samples = coarseCurves[curveIndex].segments[span.segmentIndex].samples;
+            if (samples.empty() || span.firstSampleIndex >= samples.size()
+                || span.lastSampleIndex >= samples.size())
+                continue;
+            adaptiveOptions.forcedRefinementSpans.push_back(AdaptiveForcedRefinementSpan{
+                span.segmentIndex,
+                samples[span.firstSampleIndex].parameter,
+                samples[span.lastSampleIndex].parameter,
+                0.75});
+        }
         const auto refined = refinePlotSamples(
             programs[curveIndex], coarseCurves[curveIndex], *transform,
-            angles, adaptiveOptions);
+            angles, adaptiveOptions, phasePrograms[curveIndex]);
+        if (cancelled(options))
+            return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         if (!refined)
-            return failure(PlotPipelineStatus::AdaptiveSamplingFailed, curveIndex);
+            return geometryFailure(PlotPipelineStatus::AdaptiveSamplingFailed, curveIndex);
         refinedCurves.push_back(*refined.curve);
+        unresolvedByCurve.push_back(refined.unresolvedSpans);
     }
+
+    if (cancelled(options))
+        return geometryFailure(PlotPipelineStatus::Cancelled);
 
     if (refinedCurves.size() > 1) {
         const auto intersections = refineCurveIntersections(
             programs, refinedCurves, angles, options.intersections, &*transform);
         if (!intersections)
-            return failure(PlotPipelineStatus::IntersectionFailed);
+            return geometryFailure(PlotPipelineStatus::IntersectionFailed);
         refinedCurves = *intersections.curves;
     }
 
     const auto plotScene = buildPlotScene(refinedCurves);
     if (!plotScene)
-        return failure(PlotPipelineStatus::SceneBuildFailed);
+        return geometryFailure(PlotPipelineStatus::SceneBuildFailed);
+
+    PlotScene scene = *plotScene.scene;
+    for (std::size_t curveIndex = 0; curveIndex < unresolvedByCurve.size(); ++curveIndex) {
+        if (curveIndex >= scene.curves.size())
+            break;
+        for (const auto& span : unresolvedByCurve[curveIndex]) {
+            scene.unresolvedIntervals.push_back(PlotUnresolvedInterval{
+                scene.curves[curveIndex].id,
+                span.lowerParameter,
+                span.upperParameter,
+                PlotUnresolvedReason::OscillationResolutionLimit});
+        }
+    }
+
+    PlotGeometryPipelineResult result;
+    result.status = PlotPipelineStatus::Success;
+    result.output = PlotGeometryPipelineOutput{
+        std::move(analyses),
+        std::move(programs),
+        std::move(refinedCurves),
+        std::move(effectiveRange),
+        *transform,
+        std::move(scene)};
+    return result;
+}
+
+PlotGeometryPipelineResult buildPlotGeometryPipeline(
+    const PlotRequestSet& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions,
+    const PlotPipelineOptions& options) {
+    return buildPlotGeometryPipeline(
+        splitPlotRequests(request), builtins, mathematics, angles,
+        infinitySymbol, assumptions, options);
+}
+
+PlotGeometryPipelineResult buildPlotGeometryPipeline(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions,
+    const PlotPipelineOptions& options) {
+    return buildPlotGeometryPipeline(
+        std::vector<PlotRequest>{request}, builtins, mathematics, angles,
+        infinitySymbol, assumptions, options);
+}
+
+PlotPipelineResult buildPlotPipeline(
+    const std::vector<PlotRequest>& requests,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions,
+    const PlotPipelineOptions& options) {
+    auto geometry = buildPlotGeometryPipeline(
+        requests, builtins, mathematics, angles, infinitySymbol, assumptions, options);
+    if (!geometry)
+        return failure(geometry.status, geometry.failedCurveIndex);
+
+    const auto requestOptions = mergedPlotRequestOptions(requests);
+    if (!requestOptions)
+        return failure(PlotPipelineStatus::InvalidOptions);
 
     PlotAxisLayoutOptions axisLayoutOptions = options.axisLayout;
     PlotGraphicsLoweringOptions graphicsLoweringOptions = options.graphicsLowering;
@@ -383,25 +612,27 @@ PlotPipelineResult buildPlotPipeline(
         graphicsLoweringOptions.showMajorTickLabels = false;
     }
 
-    const auto axes = layoutPlotAxes(*transform, axisLayoutOptions);
+    const auto axes = layoutPlotAxes(geometry.output->transform, axisLayoutOptions);
     if (!axes)
         return failure(PlotPipelineStatus::AxisLayoutFailed);
 
     const auto graphicsScene = lowerPlotToGraphics(
-        *plotScene.scene, *axes.layout, *transform, graphicsLoweringOptions);
+        geometry.output->plotScene, *axes.layout, geometry.output->transform,
+        graphicsLoweringOptions);
     if (!graphicsScene)
         return failure(PlotPipelineStatus::GraphicsLoweringFailed);
 
+    auto& source = *geometry.output;
     PlotPipelineResult result;
     result.status = PlotPipelineStatus::Success;
     result.output = PlotPipelineOutput{
-        std::move(analyses),
-        std::move(programs),
-        std::move(refinedCurves),
-        std::move(effectiveRange),
-        *transform,
+        std::move(source.analyses),
+        std::move(source.programs),
+        std::move(source.curves),
+        std::move(source.range),
+        std::move(source.transform),
         *axes.layout,
-        *plotScene.scene,
+        std::move(source.plotScene),
         *graphicsScene.scene};
     return result;
 }
@@ -691,7 +922,11 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     const auto yRange = combineCurveRangeEstimates(yRanges, precisionBits, options.rangeEstimator);
     if (!xRange || !yRange)
         return parametricFailure(PlotPipelineStatus::RangeEstimationFailed);
-    CurveViewRange2D range{*xRange, *yRange};
+    const CurveViewRange2D automaticRange{*xRange, *yRange};
+    // Parametric GUIでは曲線のparameter domainと画面上の2D view rangeを分離する。
+    // Automatic rangeは従来どおり計算して解析結果として保持できる一方，override指定時は
+    // adaptive refinementの物理誤差尺度を現在viewportへ合わせる。
+    CurveViewRange2D range = options.parametricViewRangeOverride.value_or(automaticRange);
 
     PlotViewportMm viewport = options.viewport;
     if (requestOptions->aspectRatio) {

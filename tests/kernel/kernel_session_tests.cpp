@@ -396,7 +396,7 @@ void runKernelSessionTests(TestRunner& tests) {
                     "Plot[x,{x,-1,1},Ticks->1]").type()
                     == error::CalcErrorType::Type
                 && evaluateError(plotSession,
-                    "Plot[x,{x,-1,1},PlotPoints->99]").type()
+                    "Plot[x,{x,-1,1},PlotPoints->49]").type()
                     == error::CalcErrorType::Domain
                 && evaluateError(plotSession,
                     "Plot[x,{x,-1,1},PlotPoints->1025]").type()

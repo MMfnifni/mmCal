@@ -67,6 +67,9 @@
     <Filter Include="src\graphics">
       <UniqueIdentifier>{A9F8A4A3-7D31-4B60-A881-31D6C1F65A71}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\geometry">
+      <UniqueIdentifier>{4F4E5B58-61F9-4A42-B6BD-2AA544D3CE81}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\src\numeric\big_int.hpp">
@@ -185,6 +188,9 @@
     </ClInclude>
     <ClInclude Include="..\..\src\kernel\kernel_session.hpp">
       <Filter>src\kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\geometry\geometry_session.hpp">
+      <Filter>src\geometry</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\symbols\symbol_id.hpp">
       <Filter>src\symbols</Filter>
@@ -684,6 +690,9 @@
     </ClCompile>
     <ClCompile Include="..\..\src\kernel\kernel_session.cpp">
       <Filter>src\kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\geometry\geometry_session.cpp">
+      <Filter>src\geometry</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\symbols\symbol_table.cpp">
       <Filter>src\symbols</Filter>

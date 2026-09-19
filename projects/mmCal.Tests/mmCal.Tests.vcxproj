@@ -135,6 +135,9 @@
     <ClInclude Include="..\..\tests\syntax\parser_tests.hpp" />
     <ClInclude Include="..\..\tests\syntax\lowerer_tests.hpp" />
     <ClInclude Include="..\..\tests\kernel\kernel_session_tests.hpp" />
+    <ClInclude Include="..\..\tests\geometry\geometry_session_tests.hpp" />
+    <ClInclude Include="..\..\tests\engine\circle_constraint_solver_tests.hpp" />
+    <ClInclude Include="..\..\src\engine\circle_constraint_solver.hpp" />
     <ClInclude Include="..\..\tests\symbols\symbol_table_tests.hpp" />
     <ClInclude Include="..\..\tests\symbols\symbol_registry_tests.hpp" />
     <ClInclude Include="..\..\tests\approximation\approximation_tests.hpp" />
@@ -191,6 +194,9 @@
     <ClCompile Include="..\..\tests\syntax\parser_tests.cpp" />
     <ClCompile Include="..\..\tests\syntax\lowerer_tests.cpp" />
     <ClCompile Include="..\..\tests\kernel\kernel_session_tests.cpp" />
+    <ClCompile Include="..\..\tests\geometry\geometry_session_tests.cpp" />
+    <ClCompile Include="..\..\tests\engine\circle_constraint_solver_tests.cpp" />
+    <ClCompile Include="..\..\src\engine\circle_constraint_solver.cpp" />
     <ClCompile Include="..\..\tests\symbols\symbol_table_tests.cpp" />
     <ClCompile Include="..\..\tests\symbols\symbol_registry_tests.cpp" />
     <ClCompile Include="..\..\tests\approximation\approximation_tests.cpp" />

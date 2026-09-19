@@ -1,0 +1,108 @@
+<Window x:Class="mmPlot.ExportGraphicsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{DynamicResource ExportTitle}" Width="430" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="120" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{DynamicResource Format}" VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" x:Name="FormatCombo" SelectionChanged="FormatCombo_SelectionChanged">
+                <ComboBoxItem Content="SVG" Tag="Svg" IsSelected="True" />
+                <ComboBoxItem Content="EPS" Tag="Eps" />
+                <ComboBoxItem Content="PDF" Tag="Pdf" />
+                <ComboBoxItem Content="PNG" Tag="Png" />
+                <ComboBoxItem Content="WebP" Tag="Webp" />
+            </ComboBox>
+        </Grid>
+
+        <GroupBox Grid.Row="1" Header="{DynamicResource Canvas}" Margin="0,12,0,0">
+            <Grid Margin="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="70" />
+                    <ColumnDefinition Width="90" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="{DynamicResource Width}" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="WidthBox" Text="150" TextChanged="WidthBox_TextChanged" />
+                <TextBlock Grid.Column="2" Text="{DynamicResource Height}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                <TextBox Grid.Column="3" x:Name="HeightBox" IsReadOnly="True" Background="#F3F3F3" />
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Margin="0,6,0,0" Foreground="#666"
+                           Text="{DynamicResource CanvasHeightHint}" />
+            </Grid>
+        </GroupBox>
+
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{DynamicResource PlotPoints}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <Slider x:Name="ExportPlotPointsSlider" Minimum="50" Maximum="1000" Value="100"
+                        TickFrequency="50" IsSnapToTickEnabled="True" Width="180" Margin="0,0,8,0"
+                        ValueChanged="ExportPlotPointsSlider_ValueChanged"
+                        ToolTip="{DynamicResource ExportPlotPointsToolTip}" />
+                <TextBlock x:Name="ExportPlotPointsValueText" Text="100%" Width="52"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                <CheckBox x:Name="GridCheck" Content="{DynamicResource Grid}" IsChecked="True" Margin="0,0,18,0" />
+                <CheckBox x:Name="AxesCheck" Content="{DynamicResource Axes}" IsChecked="True" Margin="0,0,18,0" />
+                <CheckBox x:Name="BlackOnWhiteCheck" Content="{DynamicResource BlackOnWhite}" IsChecked="False" Margin="0,0,18,0"
+                          ToolTip="{DynamicResource BlackOnWhiteToolTip}" />
+                <CheckBox x:Name="AlphaCheck" Content="{DynamicResource Alpha}" IsChecked="False"
+                          ToolTip="{DynamicResource AlphaToolTip}" />
+            </StackPanel>
+        </StackPanel>
+
+        <GroupBox Grid.Row="3" x:Name="RasterGroup" Header="{DynamicResource Raster}" Margin="0,12,0,0" Visibility="Collapsed">
+            <Grid Margin="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="90" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="DPI" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="DpiBox" Text="254" TextChanged="DpiBox_TextChanged" />
+                <TextBlock Grid.Column="2" Text="{DynamicResource Antialias}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="3" x:Name="AntialiasCombo" SelectedIndex="1">
+                    <ComboBoxItem Content="1x" Tag="1" />
+                    <ComboBoxItem Content="2x" Tag="2" />
+                    <ComboBoxItem Content="4x" Tag="4" />
+                </ComboBox>
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="4" x:Name="PixelSizeText"
+                           Margin="0,8,0,0" Foreground="#666" />
+            </Grid>
+        </GroupBox>
+
+        <Grid Grid.Row="4" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="ValidationText" Foreground="#B00020" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Button Grid.Column="1" Content="{DynamicResource Cancel}" Width="82" IsCancel="True" />
+            <Button Grid.Column="3" Content="{DynamicResource ExportButton}" Width="92" IsDefault="True" Click="ExportButton_Click" />
+        </Grid>
+    </Grid>
+</Window>

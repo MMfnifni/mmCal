@@ -55,10 +55,24 @@ struct PlotSceneAnchor final {
     std::vector<PlotSceneAnchorVertexRef> vertices;
 };
 
+enum class PlotUnresolvedReason : std::uint8_t {
+    OscillationResolutionLimit = 1
+};
+
+// 有限の描画解像度では数学曲線を忠実に解像できない区間。
+// 描画sampleは保持し，この情報はfrontend/backendが注記・band表示等へ利用できる。
+struct PlotUnresolvedInterval final {
+    PlotSceneCurveId curveId = 0;
+    numeric::BigFloat xMinimum;
+    numeric::BigFloat xMaximum;
+    PlotUnresolvedReason reason = PlotUnresolvedReason::OscillationResolutionLimit;
+};
+
 // PlotSceneは数学曲線と意味点だけを保持する。軸・tick・style等は後段で拡張する。
 struct PlotScene final {
     std::vector<PlotSceneCurve> curves;
     std::vector<PlotSceneAnchor> anchors;
+    std::vector<PlotUnresolvedInterval> unresolvedIntervals;
 };
 
 enum class PlotSceneBuildStatus {

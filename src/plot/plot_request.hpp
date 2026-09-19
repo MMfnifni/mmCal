@@ -23,7 +23,7 @@ struct PlotRequestOptions final {
     std::optional<PlotRangeOption> plotRange;
     std::optional<expression::Expr> aspectRatio;
     std::optional<bool> ticks;
-    // 100を現行既定密度とする相対sampling倍率。公開範囲は100..1024。
+    // 100を現行既定密度とする相対sampling倍率。公開範囲は50..1024。
     std::optional<std::size_t> plotPoints;
 
     [[nodiscard]] bool operator==(const PlotRequestOptions&) const = default;

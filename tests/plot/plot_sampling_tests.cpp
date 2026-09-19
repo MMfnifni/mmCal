@@ -32,6 +32,7 @@
 #include "test_framework.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
@@ -855,6 +856,33 @@ void runPlotSamplingTests(TestRunner& tests) {
                     && reciprocalRootRangeContainsZero,
                 "PlotPipeline: tan[x]^(-1/2) approaches every open boundary physically and keeps zero-limit holes inside the automatic range");
 
+            const auto reciprocalRootTanNumericViewport = plot::buildPlotPipeline(
+                request(session, "tan[x]^(-1/2)", "-10", "10"),
+                session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol);
+            const bool reciprocalRootTanNumericViewportSplit = reciprocalRootTanNumericViewport
+                && reciprocalRootTanNumericViewport.output->curves.size() == 1
+                && reciprocalRootTanNumericViewport.output->curves.front().segments.size() == 7;
+            tests.expect(reciprocalRootTanNumericViewportSplit,
+                "PlotPipeline: tan[x]^(-1/2) certifies real sign intervals for numeric viewport endpoints");
+
+            const auto polynomialBasePeriodicExponent = plot::buildPlotPipeline(
+                request(session, "(x^2-1)^(sin[x])", "-15", "15"),
+                session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol);
+            bool polynomialBasePeriodicExponentComplete = polynomialBasePeriodicExponent
+                && polynomialBasePeriodicExponent.output->analyses.front().domain.coverage
+                    == plot::PlotDomainCoverage::Complete
+                && polynomialBasePeriodicExponent.output->curves.size() == 1
+                && polynomialBasePeriodicExponent.output->curves.front().segments.size() == 3;
+            if (polynomialBasePeriodicExponentComplete) {
+                const auto& segments = polynomialBasePeriodicExponent.output->curves.front().segments;
+                polynomialBasePeriodicExponentComplete = segments[1].samples.size() == 1
+                    && segments[1].samples.front().finite();
+            }
+            tests.expect(polynomialBasePeriodicExponentComplete,
+                "PlotPipeline: variable principal Power keeps positive-base branches and isolated integer-exponent real points");
+
             const auto absoluteTanPower = plot::buildPlotPipeline(
                 request(session, "abs[tan[x]]^(3/2)", "-Pi", "Pi"),
                 session.builtinRegistry(), session.mathRegistry(),
@@ -1622,7 +1650,7 @@ void runPlotSamplingTests(TestRunner& tests) {
     
         if (oscillatoryProgram) {
             const auto oscillatoryAnalysis = analyze(session, oscillatoryRequest);
-            plot::CoarseSamplingOptions oscillatoryCoarse{96, 17, 256};
+            plot::CoarseSamplingOptions oscillatoryCoarse{96, 33, 256};
             const auto sampled = plot::coarseSamplePlot(
                 oscillatoryRequest, oscillatoryAnalysis, *oscillatoryProgram.program,
                 session.builtinRegistry(), session.mathRegistry(),
@@ -1636,20 +1664,164 @@ void runPlotSamplingTests(TestRunner& tests) {
                     mathematics::defaultAngleSemantics(), 96,
                     plot::PlotViewportMm{160.0, 100.0}) : std::nullopt;
                 if (transform) {
-                    plot::AdaptiveSamplingOptions adaptiveOptions;
-                    adaptiveOptions.maxRecursion = 12;
-                    adaptiveOptions.maxTotalSamples = 4096;
-                    adaptiveOptions.minimumSpanMm = 0.15;
+                    plot::AdaptiveSamplingOptions baselineOptions;
+                    baselineOptions.maxRecursion = 12;
+                    baselineOptions.maxTotalSamples = 4096;
+                    baselineOptions.minimumSpanMm = 0.15;
+                    const auto baseline = plot::refinePlotSamples(
+                        *oscillatoryProgram.program, *sampled.curve, *transform,
+                        mathematics::defaultAngleSemantics(), baselineOptions);
+
+                    auto adaptiveOptions = baselineOptions;
+                    for (const auto& span : inspection.suspiciousSpans) {
+                        if (span.kind != plot::PlotSuspicionKind::Oscillatory
+                            || span.segmentIndex >= sampled.curve->segments.size())
+                            continue;
+                        const auto& samples = sampled.curve->segments[span.segmentIndex].samples;
+                        if (span.firstSampleIndex >= samples.size()
+                            || span.lastSampleIndex >= samples.size())
+                            continue;
+                        adaptiveOptions.forcedRefinementSpans.push_back(
+                            plot::AdaptiveForcedRefinementSpan{
+                                span.segmentIndex,
+                                samples[span.firstSampleIndex].parameter,
+                                samples[span.lastSampleIndex].parameter,
+                                0.75});
+                    }
                     const auto refined = plot::refinePlotSamples(
                         *oscillatoryProgram.program, *sampled.curve, *transform,
                         mathematics::defaultAngleSemantics(), adaptiveOptions);
+                    tests.expect(hasSuspicion(inspection, plot::PlotSuspicionKind::Oscillatory)
+                            && !adaptiveOptions.forcedRefinementSpans.empty(),
+                        "PlotAdaptive: coarse oscillation inspection supplies local anti-alias refinement spans");
                     tests.expect(refined && refined.curve->segments.size() == 2
                             && refined.statistics.insertedSamples > 0,
                         "PlotAdaptive: sin(1/x) refines without reconnecting across the puncture");
+                    tests.expect(!baseline || !refined
+                            || refined.statistics.insertedSamples > baseline.statistics.insertedSamples,
+                        "PlotAdaptive: oscillatory spans receive extra anti-alias refinement beyond chord error alone");
                     tests.expect(!refined || refined.curve->segments[0].samples.size()
                             + refined.curve->segments[1].samples.size() <= adaptiveOptions.maxTotalSamples,
                         "PlotAdaptive: infinitely rapid oscillation remains bounded by mm-layout/resource limits");
+
+                    const auto phaseRequest = request(session, "1/x", "-1", "1");
+                    const auto phaseProgram = compile(session, phaseRequest);
+                    if (phaseProgram) {
+                        const std::array<plot::PlotProgram, 1> phases{*phaseProgram.program};
+                        const auto phaseAware = plot::refinePlotSamples(
+                            *oscillatoryProgram.program, *sampled.curve, *transform,
+                            mathematics::defaultAngleSemantics(), adaptiveOptions, phases);
+                        tests.expect(phaseAware
+                                && phaseAware.statistics.phaseRefinementTriggers > 0
+                                && phaseAware.statistics.phaseEvaluations > 0,
+                            "PlotAdaptive: sin(1/x) uses internal phase advance to defeat midpoint aliasing");
+                        tests.expect(!refined || !phaseAware
+                                || phaseAware.statistics.insertedSamples
+                                    > refined.statistics.insertedSamples,
+                            "PlotAdaptive: phase-aware refinement adds resolvable oscillation detail beyond coarse suspicion spans");
+                        tests.expect(!phaseAware || (phaseAware.curve->segments.size() == 2
+                                && phaseAware.curve->segments[0].samples.size()
+                                    + phaseAware.curve->segments[1].samples.size()
+                                    <= adaptiveOptions.maxTotalSamples),
+                            "PlotAdaptive: phase-aware sin(1/x) remains split at x=0 and resource bounded");
+                        if (phaseAware && phaseAware.curve->segments.size() == 2) {
+                            const auto zero = numeric::BigFloat::fromBigInt(
+                                numeric::BigInt{0}, 96, numeric::RoundingMode::NearestEven);
+                            tests.expect(phaseAware.unresolvedSpans.size() == 2
+                                    && phaseAware.statistics.unresolvedOscillationSpans == 2
+                                    && phaseAware.unresolvedSpans[0].upperParameter == zero
+                                    && phaseAware.unresolvedSpans[1].lowerParameter == zero,
+                                "PlotAdaptive: unresolved high-frequency phase is reported explicitly up to the open x=0 boundary");
+                            const auto zeroMm = transform->mapX(zero);
+                            const auto leftMm = transform->mapX(
+                                phaseAware.curve->segments[0].samples.back().x);
+                            const auto rightMm = transform->mapX(
+                                phaseAware.curve->segments[1].samples.front().x);
+                            tests.expect(zeroMm && leftMm && rightMm
+                                    && std::abs(*leftMm - *zeroMm) < 0.02
+                                    && std::abs(*rightMm - *zeroMm) < 0.02,
+                                "PlotAdaptive: phase-aware open-boundary probing reaches the physical-resolution neighborhood of x=0");
+                        }
+                    }
                 }
+            }
+        }
+
+        {
+            const auto wideSineRequest = request(session, "sin[x]", "-180", "180");
+            const auto wideSineProgram = compile(session, wideSineRequest);
+            const auto phaseRequest = request(session, "x", "-180", "180");
+            const auto phaseProgram = compile(session, phaseRequest);
+            if (wideSineProgram && phaseProgram) {
+                const auto analysis = analyze(session, wideSineRequest);
+                const auto sampled = plot::coarseSamplePlot(
+                    wideSineRequest, analysis, *wideSineProgram.program,
+                    session.builtinRegistry(), session.mathRegistry(),
+                    mathematics::defaultAngleSemantics(), plot::CoarseSamplingOptions{96, 33, 512});
+                if (sampled) {
+                    const auto inspection = plot::inspectCoarseSamples(analysis, *sampled.curve);
+                    auto range = plot::estimatePlotRange(analysis, *sampled.curve, inspection);
+                    if (range) {
+                        range->viewMinimum = numeric::BigFloat::fromBigInt(
+                            numeric::BigInt{-1000}, 96, numeric::RoundingMode::NearestEven);
+                        range->viewMaximum = numeric::BigFloat::fromBigInt(
+                            numeric::BigInt{1000}, 96, numeric::RoundingMode::NearestEven);
+                        const auto transform = plot::makePlotViewTransform(
+                            wideSineRequest, *range,
+                            session.builtinRegistry(), session.mathRegistry(),
+                            mathematics::defaultAngleSemantics(), 96,
+                            plot::PlotViewportMm{160.0, 100.0});
+                        if (transform) {
+                            const std::array<plot::PlotProgram, 1> phases{*phaseProgram.program};
+                            plot::AdaptiveSamplingOptions baselineOptions;
+                            baselineOptions.maxTotalSamples = 4096;
+                            baselineOptions.preserveAxisIntersections = false;
+                            baselineOptions.preserveLocalExtrema = false;
+                            const auto baseline = plot::refinePlotSamples(
+                                *wideSineProgram.program, *sampled.curve, *transform,
+                                mathematics::defaultAngleSemantics(), baselineOptions, phases);
+
+                            auto lodOptions = baselineOptions;
+                            lodOptions.enableScreenSpacePhaseLod = true;
+                            const auto lod = plot::refinePlotSamples(
+                                *wideSineProgram.program, *sampled.curve, *transform,
+                                mathematics::defaultAngleSemantics(), lodOptions, phases);
+                            tests.expect(baseline && lod
+                                    && lod.statistics.phaseLodRelaxations > 0
+                                    && lod.statistics.insertedSamples
+                                        < baseline.statistics.insertedSamples,
+                                "PlotAdaptive: screen-space phase LOD drops probe-only vertices for dense simple sin/cos waves");
+                        }
+                    }
+                }
+            }
+        }
+
+        if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
+            auto unresolvedRequest = request(session, "sin[1/x]", "-1", "1");
+            unresolvedRequest.options.plotRange = plot::PlotRangeOption{
+                session.parseExpression("-6/5"), session.parseExpression("6/5")};
+            plot::PlotPipelineOptions unresolvedOptions;
+            unresolvedOptions.viewport = plot::PlotViewportMm{160.0, 100.0};
+            const auto unresolvedBuilt = plot::buildPlotPipeline(
+                unresolvedRequest,
+                session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol,
+                {}, unresolvedOptions);
+            tests.expect(unresolvedBuilt
+                    && unresolvedBuilt.output->plotScene.unresolvedIntervals.size() == 2
+                    && unresolvedBuilt.output->plotScene.curves.size() == 1
+                    && unresolvedBuilt.output->plotScene.curves.front().segments.size() == 2,
+                "PlotScene: unresolved sin(1/x) oscillation is shared as semantic IR while resolved samples remain available for rendering");
+            if (unresolvedBuilt && unresolvedBuilt.output->curves.size() == 1) {
+                const auto& curve = unresolvedBuilt.output->curves.front();
+                std::size_t finiteSamples = 0;
+                for (const auto& segment : curve.segments)
+                    for (const auto& sample : segment.samples)
+                        if (sample.finite())
+                            ++finiteSamples;
+                tests.expect(finiteSamples > 100,
+                    "PlotScene: unresolved oscillation metadata does not blank terminal phase-aware samples");
             }
         }
     

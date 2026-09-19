@@ -1794,8 +1794,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "PlotRange: Optional finite increasing y range.\n"
         "AspectRatio: Optional positive finite height/width ratio.\n"
         "Ticks: True by default; False hides major tick marks and tick labels while keeping the axes.\n"
-        "PlotPoints: Relative coarse-sampling density from 100 through 1024; 100 is the default density.",
-        "Plot is held so the bound variable is not replaced by a session definition. The lowercase plot spelling remains a compatibility alias. Option names remain ordinary symbols rather than reserved words. The default physical canvas is 150x100 mm; an explicit AspectRatio preserves the 150 mm width and changes the height (1 -> 150x150 mm, 0.5 -> 150x75 mm). Explicit PlotRange uses no Automatic padding and curve geometry is clipped to the inner plot area. Ticks -> False suppresses major ticks and their labels but leaves the x/y axes visible. PlotPoints is a density multiplier: 100 preserves the current default coarse mesh, 200 doubles it, and 1024 is the maximum. It does not tighten adaptive chord tolerance or resample exact primitive geometry.",
+        "PlotPoints: Relative coarse-sampling density from 50 through 1024; 100 is the default density.",
+        "Plot is held so the bound variable is not replaced by a session definition. The lowercase plot spelling remains a compatibility alias. Option names remain ordinary symbols rather than reserved words. The default physical canvas is 150x100 mm; an explicit AspectRatio preserves the 150 mm width and changes the height (1 -> 150x150 mm, 0.5 -> 150x75 mm). Explicit PlotRange uses no Automatic padding and curve geometry is clipped to the inner plot area. Ticks -> False suppresses major ticks and their labels but leaves the x/y axes visible. PlotPoints is a density multiplier: 50 halves the default coarse density, 100 preserves it, 200 doubles it, and 1024 is the maximum. It does not tighten adaptive chord tolerance or resample exact primitive geometry.",
         "Plot[sin[x], {x, -Pi, Pi}, PlotRange -> {-1, 1}]\n"
         "Plot[sin[x], {x, -Pi, Pi}, Ticks -> False]\n"
         "Plot[sin[40x], {x, -Pi, Pi}, PlotPoints -> 200]\n"
@@ -1812,7 +1812,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "lower, upper: Finite parameter bounds.\n"
         "AspectRatio: Optional positive finite height/width ratio.\n"
         "Ticks: True by default; False hides major tick marks and labels while keeping axes.\n"
-        "PlotPoints: Relative coarse-sampling density from 100 through 1024; 100 is the default density.",
+        "PlotPoints: Relative coarse-sampling density from 50 through 1024; 100 is the default density.",
         "Both coordinate expressions are analyzed independently and only their common real domain is sampled. Automatic x/y ranges are inferred from finite 2D samples. PlotRange is intentionally not accepted yet because ParametricPlot requires an unambiguous two-dimensional range syntax. Axis intersections and x/y extrema are preserved as sampled semantic vertices where refinement proves them. PlotPoints scales only non-exact adaptive geometry; exact lines, Beziers, circles, ellipses, and elliptic arcs keep their exact representation.",
         "ParametricPlot[{cos[t], sin[t]}, {t, 0, 2Pi}]\n"
         "ParametricPlot[{{cos[t], sin[t]}, {2cos[t], sin[t]}}, {t, 0, 2Pi}]\n"

@@ -25,6 +25,7 @@ class KernelSession final {
 public:
     KernelSession();
 
+    [[nodiscard]] expression::Expr parseExpression(std::string_view sourceText);
     [[nodiscard]] expression::Expr evaluate(std::string_view sourceText);
     [[nodiscard]] expression::Expr evaluate(
         std::string_view sourceText,
@@ -51,6 +52,7 @@ public:
     [[nodiscard]] const symbols::SymbolRegistry& symbolRegistry() const noexcept;
     [[nodiscard]] const mathematics::MathRegistry& mathRegistry() const noexcept;
     [[nodiscard]] mathematics::AngleUnit defaultAngleUnit() const noexcept;
+    [[nodiscard]] const mathematics::AngleSemantics& angleSemantics() const noexcept;
     void setDefaultAngleUnit(mathematics::AngleUnit unit) noexcept;
     [[nodiscard]] const evaluation::UserFunctionRegistry& userFunctions() const noexcept;
 

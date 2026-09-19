@@ -46,6 +46,12 @@
     <Filter Include="tests\builtins">
       <UniqueIdentifier>{33BB186A-C5EC-4261-A557-F035D00DF936}</UniqueIdentifier>
     </Filter>
+    <Filter Include="tests\geometry">
+      <UniqueIdentifier>{65C8721B-8A91-4CC7-B728-6826633D7406}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="tests\engine">
+      <UniqueIdentifier>{1287EB14-48C4-44EF-88B7-3BE59791AA72}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\tests\test_framework.hpp">
@@ -101,6 +107,15 @@
     </ClInclude>
     <ClInclude Include="..\..\tests\kernel\kernel_session_tests.hpp">
       <Filter>tests\kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\tests\geometry\geometry_session_tests.hpp">
+      <Filter>tests\geometry</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\tests\engine\circle_constraint_solver_tests.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\circle_constraint_solver.hpp">
+      <Filter>tests\engine</Filter>
     </ClInclude>
     <ClInclude Include="..\..\tests\symbols\symbol_table_tests.hpp">
       <Filter>tests\symbols</Filter>
@@ -265,6 +280,15 @@
     </ClCompile>
     <ClCompile Include="..\..\tests\kernel\kernel_session_tests.cpp">
       <Filter>tests\kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\tests\geometry\geometry_session_tests.cpp">
+      <Filter>tests\geometry</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\tests\engine\circle_constraint_solver_tests.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\circle_constraint_solver.cpp">
+      <Filter>tests\engine</Filter>
     </ClCompile>
     <ClCompile Include="..\..\tests\symbols\symbol_table_tests.cpp">
       <Filter>tests\symbols</Filter>
