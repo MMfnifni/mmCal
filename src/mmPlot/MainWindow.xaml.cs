@@ -1,4 +1,4 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -20,25 +20,103 @@ namespace mmPlot;
 
 public partial class MainWindow : Window
 {
+    private static readonly PlotViewRange InitialViewRange = new(-10.0, 10.0, -5.0, 5.0);
+
     private enum ConstructionCommandKind
     {
         None,
         Intersection,
+        FeaturePoints,
+        CurvePoint,
+        SegmentByTwoPoints,
         LineThroughTwoPoints,
         LineParallelThroughPoint,
         LinePerpendicularThroughPoint,
         LineTangentThroughPoint,
         LineCommonTangent,
+        CircleCenterTangent,
         CircleThreeConstraints
     }
 
+    private enum RepeatableCommandKind
+    {
+        None,
+        AddFunction,
+        AddParametric,
+        FreePoint,
+        Segment,
+        CircleCenterPoint,
+        CircleCenterRadius,
+        Intersection,
+        FeaturePoints,
+        CurvePoint,
+        LineThroughTwoPoints,
+        LineParallelThroughPoint,
+        LinePerpendicularThroughPoint,
+        LineTangentThroughPoint,
+        LineCommonTangent,
+        CircleCenterTangent,
+        CircleThreeConstraints
+    }
+
+    private sealed class DocumentSession : IAsyncDisposable
+    {
+        public DocumentSession(long id, int untitledOrdinal, SessionEventLog eventLog)
+        {
+            Id = id;
+            UntitledOrdinal = untitledOrdinal;
+            Engine = new MmCalEngineClient(eventLog, id);
+        }
+
+        public long Id { get; }
+        public int UntitledOrdinal { get; }
+        public PlotDocument Document { get; } = new();
+        public MmCalEngineClient Engine { get; }
+        public DocumentUndoManager UndoManager { get; } = new(DocumentUndoManager.DefaultCapacity);
+        public Dictionary<string, string> SuccessfulFormulaGroupSignatures { get; } = new(StringComparer.Ordinal);
+        public string? FilePath { get; set; }
+        public bool IsDirty { get; set; }
+        public string? CleanFingerprint { get; set; }
+        public PlotViewRange ViewRange { get; set; } = InitialViewRange;
+        public bool ShowGrid { get; set; } = true;
+        public bool ShowAxes { get; set; } = true;
+        public ulong[] SelectedObjectIds { get; set; } = [];
+
+        public ValueTask DisposeAsync() => Engine.DisposeAsync();
+    }
+
     private readonly SessionEventLog _eventLog;
-    private readonly MmCalEngineClient _engine;
-    private readonly PlotDocument _document = new();
-    private string? _documentPath;
-    private bool _documentDirty;
+    private readonly List<DocumentSession> _documents = [];
+    private DocumentSession _activeSession = null!;
+    private long _nextDocumentId = 1;
+    private int _nextUntitledOrdinal = 1;
+
+    // MainWindowの既存実装はactive documentを前提としているため，
+    // document/engine固有状態だけをsessionへ移し，このproperty群で現在sessionを投影する。
+    private MmCalEngineClient _engine => _activeSession.Engine;
+    private PlotDocument _document => _activeSession.Document;
+    private string? _documentPath
+    {
+        get => _activeSession.FilePath;
+        set => _activeSession.FilePath = value;
+    }
+    private bool _documentDirty
+    {
+        get => _activeSession.IsDirty;
+        set => _activeSession.IsDirty = value;
+    }
+    private DocumentUndoManager _undoManager => _activeSession.UndoManager;
+    private string? _cleanDocumentFingerprint
+    {
+        get => _activeSession.CleanFingerprint;
+        set => _activeSession.CleanFingerprint = value;
+    }
+    private Dictionary<string, string> _successfulFormulaGroupSignatures =>
+        _activeSession.SuccessfulFormulaGroupSignatures;
+
     private bool _suppressDirtyTracking;
     private bool _closingConfirmed;
+    private bool _historyRestoring;
     private readonly ConstructionAxisReferenceItem _xAxisReference =
         new(ulong.MaxValue - 1, ConstructionAxisKind.X);
     private readonly ConstructionAxisReferenceItem _yAxisReference =
@@ -47,6 +125,9 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _plotCancellation;
     private CancellationTokenSource? _commandQueryCancellation;
     private DocumentItem? _editingItem;
+    // 新規Function/Parametricはselectionせずにeditorだけを開く。
+    // 通常selectionが発生するかEscapeで明示的に終了する。
+    private DocumentItem? _unselectedEditingItem;
     private bool _suppressSelectionChanged;
     private string _engineInfoText = "Engine not connected";
     private PlotToolMode _toolMode = PlotToolMode.Pointer;
@@ -54,7 +135,14 @@ public partial class MainWindow : Window
     private ConstructionCommandKind _constructionCommand;
     private IReadOnlyList<GeometryValue> _commandCandidates = Array.Empty<GeometryValue>();
     private int _commandCandidateIndex = -1;
+    // previewをクリックして選んだcandidateそのものを保持する。
+    // 非同期再queryでcandidate listが差し替わっても，indexだけで先頭へ巻き戻さない。
+    private GeometryValue? _selectedCommandCandidate;
+    private bool _commandCandidatesMaterializable = true;
+    // numeric候補はユーザ確認後のみ現在値を固定してmaterializeする。
+    private bool _commandCandidatesRequireApproximateConfirmation;
     private int _commandQueryGeneration;
+    private int _curvePointEditGeneration;
     private bool _loadingCommandOperands;
     private bool _loadingThreeConstraintControls;
     private bool _committingCommand;
@@ -64,7 +152,10 @@ public partial class MainWindow : Window
     private bool _loadingCircleRadiusCenterPicker;
     private bool _plotBusy;
     private bool _engineRestarting;
-    private readonly Dictionary<string, string> _successfulFormulaGroupSignatures = new(StringComparer.Ordinal);
+    private bool _exportInProgress;
+    private RepeatableCommandKind _lastRepeatableCommand = RepeatableCommandKind.None;
+    private PlotViewInteractionKind? _pendingViewportReplotInteraction;
+    private PlotViewRange _pendingViewportReplotRange;
     private ulong? _pendingCircleRadiusCenterId;
     private readonly DispatcherTimer _viewReplotTimer = new()
     {
@@ -78,21 +169,244 @@ public partial class MainWindow : Window
     private static string L(string key) => LocalizationService.Text(key);
     private static string LF(string key, params object?[] args) => LocalizationService.Format(key, args);
 
+    private DocumentSession CreateDocumentSession()
+    {
+        var session = new DocumentSession(_nextDocumentId++, _nextUntitledOrdinal++, _eventLog);
+        session.Engine.Diagnostic += message => Dispatcher.InvokeAsync(() =>
+        {
+            if (ReferenceEquals(_activeSession, session))
+                StatusText.Text = message;
+        });
+        return session;
+    }
+
+    private void BindActiveDocument()
+    {
+        ObjectList.ItemsSource = _document.Items;
+        _document.Items.CollectionChanged += DocumentItems_CollectionChanged;
+        foreach (var item in _document.Items)
+            item.PropertyChanged += DocumentItem_PropertyChanged;
+    }
+
+    private void UnbindDocument(DocumentSession session)
+    {
+        session.Document.Items.CollectionChanged -= DocumentItems_CollectionChanged;
+        foreach (var item in session.Document.Items)
+            item.PropertyChanged -= DocumentItem_PropertyChanged;
+    }
+
+    private void SaveActiveDocumentUiState()
+    {
+        _activeSession.ViewRange = PlotView.Range;
+        _activeSession.ShowGrid = PlotView.ShowGrid;
+        _activeSession.ShowAxes = PlotView.ShowAxes;
+        _activeSession.SelectedObjectIds = SelectedItems().Select(item => item.Id).ToArray();
+    }
+
+    private void ApplyViewOptions(DocumentSession session)
+    {
+        PlotView.ShowGrid = session.ShowGrid;
+        PlotView.ShowAxes = session.ShowAxes;
+        ShowGridMenuItem.IsChecked = session.ShowGrid;
+        ShowAxesMenuItem.IsChecked = session.ShowAxes;
+    }
+
+    private async Task PrepareForDocumentSwitchAsync()
+    {
+        CommitEditor();
+        SaveActiveDocumentUiState();
+        _viewReplotTimer.Stop();
+        _plotCancellation?.Cancel();
+        _commandQueryCancellation?.Cancel();
+        ++_commandQueryGeneration;
+        if (_constructionCommand != ConstructionCommandKind.None)
+            EndConstructionCommand();
+        SetToolMode(PlotToolMode.Pointer);
+
+        // active Documentのasync continuationが別DocumentへUI結果を書かないよう，
+        // cancel後に現在のplot/commitが抜けるまで短時間だけ待つ。Engine自体はDocumentごとに独立。
+        for (var attempt = 0; (_plotBusy || _committingCommand || _engineRestarting || _historyRestoring) && attempt < 300; ++attempt)
+            await Task.Delay(10);
+    }
+
+    private async Task ActivateDocumentAsync(DocumentSession target)
+    {
+        if (ReferenceEquals(_activeSession, target))
+            return;
+
+        await PrepareForDocumentSwitchAsync();
+        var previous = _activeSession;
+        _suppressDirtyTracking = true;
+        _suppressSelectionChanged = true;
+        try
+        {
+            UnbindDocument(previous);
+            _activeSession = target;
+            BindActiveDocument();
+
+            _editingItem = null;
+            _unselectedEditingItem = null;
+            _lastRepeatableCommand = RepeatableCommandKind.None;
+            _pendingViewportReplotInteraction = null;
+            ObjectList.UnselectAll();
+            ApplyViewOptions(target);
+            PlotView.Range = target.ViewRange;
+            UpdateRangeBoxes(target.ViewRange);
+            foreach (var id in target.SelectedObjectIds)
+                if (_document.Items.FirstOrDefault(item => item.Id == id) is { } item)
+                    ObjectList.SelectedItems.Add(item);
+        }
+        finally
+        {
+            _suppressSelectionChanged = false;
+            _suppressDirtyTracking = false;
+        }
+
+        UpdateActiveEngineUiState();
+        UpdateWindowTitle();
+        UpdateUndoRedoState();
+        UpdateSelectionState();
+        RefreshViewport();
+        _eventLog.Write(
+            "WINDOW",
+            $"Document switch: doc={previous.Id} name={DocumentDisplayName(previous)} engine={previous.Engine.ProcessId?.ToString() ?? "-"} -> " +
+            $"doc={target.Id} name={DocumentDisplayName(target)} engine={target.Engine.ProcessId?.ToString() ?? "-"}");
+    }
+
+    private void UpdateActiveEngineUiState()
+    {
+        var hello = _engine.Hello;
+        var connected = hello is not null;
+        AddObjectButton.IsEnabled = connected && !_plotBusy;
+        AddFunctionButton.IsEnabled = connected && !_plotBusy;
+        ForceEngineRestartMenuItem.IsEnabled = connected;
+        _engineInfoText = connected
+            ? $"mmCal {hello!.EngineVersion} / MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}"
+            : L("EngineUnavailable");
+    }
+
+    private async Task<bool> StartActiveEngineAsync()
+    {
+        if (_engine.Hello is not null)
+        {
+            UpdateActiveEngineUiState();
+            return true;
+        }
+
+        try
+        {
+            StatusText.Text = L("StartingEngine");
+            await _engine.StartAsync();
+            var hello = _engine.Hello!;
+            if (_documents.Count == 1)
+                _eventLog.InitializeHeader(hello);
+            _eventLog.Write(
+                "APP",
+                $"Document engine ready; doc={_activeSession.Id}; pid={_engine.ProcessId?.ToString() ?? "-"}; mmCal={hello.EngineVersion}");
+            UpdateActiveEngineUiState();
+            StatusText.Text = L("Ready");
+            return true;
+        }
+        catch (Exception exception)
+        {
+            if (_documents.Count == 1)
+                _eventLog.InitializeHeader(null);
+            _eventLog.Write("ERROR", $"Engine startup failed for document {_activeSession.Id}: {exception.GetType().Name}: {exception.Message}");
+            UpdateActiveEngineUiState();
+            StatusText.Text = exception.Message;
+            UpdateUndoRedoState();
+            return false;
+        }
+    }
+
+    private string DocumentDisplayName(DocumentSession session) =>
+        string.IsNullOrWhiteSpace(session.FilePath)
+            ? $"{L("Untitled")}{session.UntitledOrdinal}"
+            : Path.GetFileName(session.FilePath);
+
+    private static string CanonicalDocumentPath(string path) => Path.GetFullPath(path);
+
+    private DocumentSession? FindOpenDocumentByPath(string path, DocumentSession? except = null)
+    {
+        var canonical = CanonicalDocumentPath(path);
+        return _documents.FirstOrDefault(session => !ReferenceEquals(session, except)
+            && !string.IsNullOrWhiteSpace(session.FilePath)
+            && string.Equals(CanonicalDocumentPath(session.FilePath!), canonical, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private DocumentHistorySnapshot CaptureHistorySnapshot()
+    {
+        var data = MmpDocumentSerializer.CaptureItems(_document);
+        return new DocumentHistorySnapshot(
+            data,
+            SelectedItems().Select(item => item.Id).ToArray(),
+            MmpDocumentSerializer.ItemFingerprint(data));
+    }
+
+    private void RecordHistoryChange(DocumentHistorySnapshot before)
+    {
+        if (_historyRestoring)
+            return;
+        var after = CaptureHistorySnapshot();
+        if (_undoManager.RecordChange(before, after))
+        {
+            UpdateUndoRedoState();
+            _eventLog.Write(
+                "UI",
+                $"Undo history: undo={_undoManager.UndoCount}, redo={_undoManager.RedoCount}");
+        }
+    }
+
+    private void ClearUndoHistory()
+    {
+        _undoManager.Clear();
+        UpdateUndoRedoState();
+    }
+
+    private void UpdateUndoRedoState()
+    {
+        if (UndoMenuItem is null || RedoMenuItem is null)
+            return;
+        var enabled = !_historyRestoring && !_engineRestarting && !_plotBusy && _engine.Hello is not null;
+        UndoMenuItem.IsEnabled = enabled && _undoManager.CanUndo;
+        RedoMenuItem.IsEnabled = enabled && _undoManager.CanRedo;
+    }
+
+    private string DocumentFingerprint(DocumentSession session)
+    {
+        var range = ReferenceEquals(session, _activeSession) ? PlotView.Range : session.ViewRange;
+        return MmpDocumentSerializer.Serialize(MmpDocumentSerializer.Capture(
+            session.Document, range, session.ShowGrid, session.ShowAxes));
+    }
+
+    private string CurrentDocumentFingerprint() => DocumentFingerprint(_activeSession);
+
+    private void RecalculateDocumentDirty()
+    {
+        _documentDirty = _cleanDocumentFingerprint is null
+            || !string.Equals(CurrentDocumentFingerprint(), _cleanDocumentFingerprint, StringComparison.Ordinal);
+        UpdateWindowTitle();
+    }
+
     public MainWindow()
     {
         _eventLog = new SessionEventLog();
-        _engine = new MmCalEngineClient(_eventLog);
+        _activeSession = CreateDocumentSession();
+        _documents.Add(_activeSession);
         InitializeComponent();
+        BindActiveDocument();
         UpdateLanguageMenuChecks();
-        ObjectList.ItemsSource = _document.Items;
-        _document.Items.CollectionChanged += DocumentItems_CollectionChanged;
+        UpdateUndoRedoState();
+        UpdateActiveEngineUiState();
         UpdateWindowTitle();
-        _engine.Diagnostic += message => Dispatcher.InvokeAsync(() => StatusText.Text = message);
         PlotView.UserRangeChanged += PlotView_UserRangeChanged;
         PlotView.WorldClicked += PlotView_WorldClicked;
         PlotView.MiddleClickConfirmed += PlotView_MiddleClickConfirmed;
         PlotView.CandidateClicked += PlotView_CandidateClicked;
         PlotView.ObjectClicked += PlotView_ObjectClicked;
+        PlotView.SelectionRequested += PlotView_SelectionRequested;
+        PlotView.PointDragCompleted += PlotView_PointDragCompleted;
+        PlotView.SegmentDragCompleted += PlotView_SegmentDragCompleted;
         PlotView.ConstructionAxisReferences = [_xAxisReference, _yAxisReference];
         _viewReplotTimer.Tick += ViewReplotTimer_Tick;
     }
@@ -116,6 +430,7 @@ public partial class MainWindow : Window
         ObjectList.Items.Refresh();
         CommandFirstBox.Items.Refresh();
         CommandSecondBox.Items.Refresh();
+        FeatureFormulaBox.Items.Refresh();
         CircleCenterBox.Items.Refresh();
         CirclePointBox.Items.Refresh();
         NewCircleCenterBox.Items.Refresh();
@@ -138,6 +453,10 @@ public partial class MainWindow : Window
     {
         switch (_constructionCommand)
         {
+            case ConstructionCommandKind.FeaturePoints:
+                CommandTitleText.Text = L("CommandFeatureTitle");
+                CommandInstructionText.Text = L("CommandFeatureInstruction");
+                break;
             case ConstructionCommandKind.Intersection:
                 CommandTitleText.Text = L("CommandIntersectionTitle");
                 CommandInstructionText.Text = L("CommandIntersectionInstruction");
@@ -174,6 +493,12 @@ public partial class MainWindow : Window
                 CommandFirstLabel.Text = L("CommandTangentTo1");
                 CommandSecondLabel.Text = L("CommandTangentTo2");
                 break;
+            case ConstructionCommandKind.CircleCenterTangent:
+                CommandTitleText.Text = L("CommandCircleCenterTangentTitle");
+                CommandInstructionText.Text = L("CommandCircleCenterTangentInstruction");
+                CommandFirstLabel.Text = L("Center");
+                CommandSecondLabel.Text = L("CommandTangentTo");
+                break;
             case ConstructionCommandKind.CircleThreeConstraints:
                 CommandTitleText.Text = L("CommandCircleThreeTitle");
                 CommandInstructionText.Text = L("CommandCircleThreeInstruction");
@@ -184,34 +509,19 @@ public partial class MainWindow : Window
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         // 初期表示でも1:1を保ったまま描画領域全体を使うよう，現在の実サイズへ合わせる。
-        PlotView.Range = PlotView.FitRangeToViewport(PlotView.Range);
+        PlotView.Range = PlotView.FitRangeToViewport(InitialViewRange);
+        _activeSession.ViewRange = PlotView.Range;
         UpdateRangeBoxes(PlotView.Range);
 
-        try
+        if (await StartActiveEngineAsync())
         {
-            await _engine.StartAsync();
-            var hello = _engine.Hello!;
-            _eventLog.InitializeHeader(hello);
-            _eventLog.Write("APP", "mmPlot session started; engine handshake complete");
-            _engineInfoText = $"mmCal {hello.EngineVersion} / MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}";
-            StatusText.Text = L("Ready");
-
-            _suppressDirtyTracking = true;
-            var initial = _document.AddFormula("sin[x]");
-            _suppressDirtyTracking = false;
-            _eventLog.Write("APP", $"Initial formula: {initial.FunctionName}({initial.Variable}) = {initial.Expression}");
-            SelectSingleItem(initial);
-            await PlotAllAsync();
+            // 起動時は作例をDocumentへ混ぜず，空のUntitled documentから始める。
+            ObjectList.UnselectAll();
+            UpdateSelectionState();
+            RefreshViewport();
+            _eventLog.Write("APP", $"Initial document: {DocumentDisplayName(_activeSession)}");
             SetDocumentClean(null);
-        }
-        catch (Exception exception)
-        {
-            _eventLog.InitializeHeader(null);
-            _eventLog.Write("ERROR", $"Engine startup failed: {exception.GetType().Name}: {exception.Message}");
-            _engineInfoText = L("EngineUnavailable");
-            StatusText.Text = exception.Message;
-            AddObjectButton.IsEnabled = false;
-            AddFunctionButton.IsEnabled = false;
+            ClearUndoHistory();
         }
     }
 
@@ -256,29 +566,139 @@ public partial class MainWindow : Window
         UpdateWindowTitle();
     }
 
-    private void SetDocumentClean(string? path)
+    private void SetDocumentClean(string? path) => SetDocumentClean(_activeSession, path);
+
+    private void SetDocumentClean(DocumentSession session, string? path)
     {
-        _documentPath = path;
-        _documentDirty = false;
-        UpdateWindowTitle();
+        session.FilePath = path;
+        session.CleanFingerprint = DocumentFingerprint(session);
+        session.IsDirty = false;
+        if (ReferenceEquals(session, _activeSession))
+            UpdateWindowTitle();
     }
 
     private void UpdateWindowTitle()
     {
-        var name = string.IsNullOrWhiteSpace(_documentPath)
-            ? L("Untitled")
-            : Path.GetFileName(_documentPath);
+        var name = DocumentDisplayName(_activeSession);
         Title = $"mmPlot — {name}{(_documentDirty ? " *" : string.Empty)}";
+        RefreshWindowMenu();
     }
 
-    private bool ConfirmDiscardUnsavedChanges()
+    private async void UndoMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await UndoAsync();
+
+    private async void RedoMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await RedoAsync();
+
+    private void RepeatLastCommandMenuItem_Click(object sender, RoutedEventArgs e) =>
+        RepeatLastCommand();
+
+    private async Task UndoAsync()
     {
-        if (!_documentDirty)
+        if (_historyRestoring || _plotBusy || _engine.Hello is null)
+            return;
+
+        CommitEditor();
+        var current = CaptureHistorySnapshot();
+        if (!_undoManager.TryUndo(current, out var target))
+        {
+            UpdateUndoRedoState();
+            return;
+        }
+
+        await RestoreHistorySnapshotAsync(target, "Undo", L("UndoStatus"));
+    }
+
+    private async Task RedoAsync()
+    {
+        if (_historyRestoring || _plotBusy || _engine.Hello is null)
+            return;
+
+        CommitEditor();
+        var current = CaptureHistorySnapshot();
+        if (!_undoManager.TryRedo(current, out var target))
+        {
+            UpdateUndoRedoState();
+            return;
+        }
+
+        await RestoreHistorySnapshotAsync(target, "Redo", L("RedoStatus"));
+    }
+
+    private async Task RestoreHistorySnapshotAsync(
+        DocumentHistorySnapshot snapshot,
+        string logAction,
+        string statusText)
+    {
+        _historyRestoring = true;
+        UpdateUndoRedoState();
+        _viewReplotTimer.Stop();
+        _plotCancellation?.Cancel();
+        _commandQueryCancellation?.Cancel();
+        PlotView.CancelInteraction();
+        SetToolMode(PlotToolMode.Pointer);
+
+        try
+        {
+            // 進行中のPlotはDocument復元前に終了させる。cancelは通常すぐ返るが，
+            // UIを固めないよう短いyieldで待つ。
+            for (var attempt = 0; _plotBusy && attempt < 100; ++attempt)
+                await Task.Delay(10);
+
+            if (_engine.Hello is not null)
+                await _engine.ClearGeometryAsync();
+
+            _suppressDirtyTracking = true;
+            _suppressSelectionChanged = true;
+            try
+            {
+                _editingItem = null;
+                _unselectedEditingItem = null;
+                ObjectList.UnselectAll();
+                _successfulFormulaGroupSignatures.Clear();
+                MmpDocumentSerializer.RestoreItems(_document, snapshot.Document);
+                await RestoreGeometryToEngineAsync();
+
+                foreach (var id in snapshot.SelectedObjectIds)
+                    if (_document.Items.FirstOrDefault(item => item.Id == id) is { } item)
+                        ObjectList.SelectedItems.Add(item);
+            }
+            finally
+            {
+                _suppressSelectionChanged = false;
+                _suppressDirtyTracking = false;
+            }
+
+            UpdateSelectionState();
+            RefreshViewport();
+            await ForceReplotAllAsync();
+            RecalculateDocumentDirty();
+            _eventLog.Write(
+                "UI",
+                $"{logAction}: items={_document.Items.Count}, undo={_undoManager.UndoCount}, redo={_undoManager.RedoCount}");
+            StatusText.Text = statusText;
+        }
+        catch (Exception exception)
+        {
+            _eventLog.Write("ERROR", $"{logAction} failed: {exception.GetType().Name}: {exception.Message}");
+            StatusText.Text = exception.Message;
+        }
+        finally
+        {
+            _historyRestoring = false;
+            UpdateUndoRedoState();
+        }
+    }
+
+    private bool ConfirmDiscardUnsavedChanges() => ConfirmDiscardUnsavedChanges(_activeSession);
+
+    private bool ConfirmDiscardUnsavedChanges(DocumentSession session)
+    {
+        if (!session.IsDirty)
             return true;
-        var name = string.IsNullOrWhiteSpace(_documentPath) ? L("Untitled") : Path.GetFileName(_documentPath);
         var result = MessageBox.Show(
             this,
-            LF("SaveChangesPrompt", name),
+            LF("SaveChangesPrompt", DocumentDisplayName(session)),
             "mmPlot",
             MessageBoxButton.YesNoCancel,
             MessageBoxImage.Question);
@@ -286,67 +706,112 @@ public partial class MainWindow : Window
             return false;
         if (result == MessageBoxResult.No)
             return true;
-        return SaveDocument(false);
+        return SaveDocument(session, false);
     }
 
     private async void NewDocumentMenuItem_Click(object sender, RoutedEventArgs e)
     {
         CommitEditor();
-        if (!ConfirmDiscardUnsavedChanges())
-            return;
-        await ResetDocumentAsync();
+        var session = CreateDocumentSession();
+        _documents.Add(session);
+        await ActivateDocumentAsync(session);
+
         _suppressDirtyTracking = true;
-        PlotView.Range = PlotView.FitRangeToViewport(new PlotViewRange(-5.0, 5.0, -5.0, 5.0));
-        UpdateRangeBoxes(PlotView.Range);
-        _suppressDirtyTracking = false;
-        SetDocumentClean(null);
-        StatusText.Text = L("NewDocumentStatus");
+        try
+        {
+            session.ViewRange = PlotView.FitRangeToViewport(InitialViewRange);
+            PlotView.Range = session.ViewRange;
+            UpdateRangeBoxes(session.ViewRange);
+        }
+        finally
+        {
+            _suppressDirtyTracking = false;
+        }
+
+        var engineStarted = await StartActiveEngineAsync();
+        SetDocumentClean(session, null);
+        session.UndoManager.Clear();
+        UpdateUndoRedoState();
+        RefreshViewport();
+        if (engineStarted)
+            StatusText.Text = LF("NewDocumentStatusNamed", DocumentDisplayName(session));
     }
 
     private async void OpenDocumentMenuItem_Click(object sender, RoutedEventArgs e)
     {
         CommitEditor();
-        if (!ConfirmDiscardUnsavedChanges())
-            return;
         var dialog = new OpenFileDialog
         {
             Title = L("OpenDocumentTitle"),
             Filter = L("MmpFilter"),
             DefaultExt = ".mmp",
-            CheckFileExists = true
+            CheckFileExists = true,
+            Multiselect = true
         };
         if (dialog.ShowDialog(this) != true)
             return;
 
+        foreach (var fileName in dialog.FileNames)
+            await OpenDocumentPathAsync(fileName);
+    }
+
+    private async Task OpenDocumentPathAsync(string fileName)
+    {
+        if (FindOpenDocumentByPath(fileName) is { } alreadyOpen)
+        {
+            await ActivateDocumentAsync(alreadyOpen);
+            StatusText.Text = L("DocumentAlreadyOpen");
+            return;
+        }
+
+        DocumentSession? session = null;
+        var previous = _activeSession;
         try
         {
-            var json = await File.ReadAllTextAsync(dialog.FileName);
+            var json = await File.ReadAllTextAsync(fileName);
             var data = MmpDocumentSerializer.Deserialize(json);
-            await ResetDocumentAsync(clearItems: false);
+
+            session = CreateDocumentSession();
+            MmpDocumentSerializer.RestoreItems(session.Document, data);
+            session.ViewRange = MmpDocumentSerializer.ViewRange(data);
+            session.ShowGrid = data.View.ShowGrid;
+            session.ShowAxes = data.View.ShowAxes;
+            _documents.Add(session);
+            await ActivateDocumentAsync(session);
+            if (!await StartActiveEngineAsync())
+                throw new InvalidOperationException(L("EngineNotConnected"));
+
             _suppressDirtyTracking = true;
             try
             {
-                MmpDocumentSerializer.RestoreItems(_document, data);
-                PlotView.Range = MmpDocumentSerializer.ViewRange(data);
-                UpdateRangeBoxes(PlotView.Range);
+                PlotView.Range = session.ViewRange;
+                UpdateRangeBoxes(session.ViewRange);
                 var restored = await RestoreGeometryToEngineAsync();
                 RefreshViewport();
-                ObjectList.SelectedItems.Clear();
-                if (_document.Items.Count != 0)
-                    SelectSingleItem(_document.Items[0]);
+                ClearObjectSelection();
                 await ForceReplotAllAsync();
-                _eventLog.Write("FILE", $"Opened {dialog.FileName}; items={_document.Items.Count}; geometryRestored={restored}");
+                _eventLog.Write("FILE", $"Opened {fileName}; document={session.Id}; items={_document.Items.Count}; geometryRestored={restored}");
             }
             finally
             {
                 _suppressDirtyTracking = false;
             }
-            SetDocumentClean(dialog.FileName);
-            StatusText.Text = LF("OpenedStatus", Path.GetFileName(dialog.FileName));
+
+            SetDocumentClean(session, CanonicalDocumentPath(fileName));
+            session.UndoManager.Clear();
+            UpdateUndoRedoState();
+            StatusText.Text = LF("OpenedStatus", Path.GetFileName(fileName));
         }
         catch (Exception exception)
         {
             _suppressDirtyTracking = false;
+            if (session is not null)
+            {
+                if (ReferenceEquals(_activeSession, session))
+                    await ActivateDocumentAsync(previous);
+                _documents.Remove(session);
+                await session.DisposeAsync();
+            }
             MessageBox.Show(this, exception.Message, L("OpenFailed"), MessageBoxButton.OK, MessageBoxImage.Error);
             StatusText.Text = L("OpenFailedStatus");
         }
@@ -364,9 +829,34 @@ public partial class MainWindow : Window
         SaveDocument(true);
     }
 
-    private bool SaveDocument(bool saveAs)
+    private void SaveAllDocumentsMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        var path = _documentPath;
+        CommitEditor();
+        SaveActiveDocumentUiState();
+        if (SaveAllDocuments())
+            StatusText.Text = L("SaveAllStatus");
+    }
+
+    private bool SaveAllDocuments()
+    {
+        foreach (var session in _documents.ToArray())
+        {
+            if (!session.IsDirty)
+                continue;
+            if (!SaveDocument(session, false))
+                return false;
+        }
+        return true;
+    }
+
+    private bool SaveDocument(bool saveAs) => SaveDocument(_activeSession, saveAs);
+
+    private bool SaveDocument(DocumentSession session, bool saveAs)
+    {
+        if (ReferenceEquals(session, _activeSession))
+            SaveActiveDocumentUiState();
+
+        var path = session.FilePath;
         if (saveAs || string.IsNullOrWhiteSpace(path))
         {
             var dialog = new SaveFileDialog
@@ -375,16 +865,34 @@ public partial class MainWindow : Window
                 Filter = L("MmpFilter"),
                 DefaultExt = ".mmp",
                 AddExtension = true,
-                FileName = string.IsNullOrWhiteSpace(path) ? $"{L("Untitled")}.mmp" : Path.GetFileName(path)
+                FileName = string.IsNullOrWhiteSpace(path)
+                    ? $"{DocumentDisplayName(session)}.mmp"
+                    : Path.GetFileName(path)
             };
             if (dialog.ShowDialog(this) != true)
                 return false;
-            path = dialog.FileName;
+            path = CanonicalDocumentPath(dialog.FileName);
+        }
+        else
+        {
+            path = CanonicalDocumentPath(path);
+        }
+
+        if (FindOpenDocumentByPath(path!, session) is not null)
+        {
+            MessageBox.Show(
+                this,
+                L("DocumentPathAlreadyOpen"),
+                "mmPlot",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return false;
         }
 
         try
         {
-            var data = MmpDocumentSerializer.Capture(_document, PlotView.Range);
+            var data = MmpDocumentSerializer.Capture(
+                session.Document, session.ViewRange, session.ShowGrid, session.ShowAxes);
             var json = MmpDocumentSerializer.Serialize(data);
             var directory = Path.GetDirectoryName(path!)!;
             Directory.CreateDirectory(directory);
@@ -399,20 +907,229 @@ public partial class MainWindow : Window
                 if (File.Exists(tempPath))
                     File.Delete(tempPath);
             }
-            SetDocumentClean(path);
-            _eventLog.Write("FILE", $"Saved {path}; items={_document.Items.Count}");
-            StatusText.Text = LF("SavedStatus", Path.GetFileName(path));
+            SetDocumentClean(session, path);
+            _eventLog.Write("FILE", $"Saved {path}; document={session.Id}; items={session.Document.Items.Count}");
+            if (ReferenceEquals(session, _activeSession))
+                StatusText.Text = LF("SavedStatus", Path.GetFileName(path));
             return true;
         }
         catch (Exception exception)
         {
             MessageBox.Show(this, exception.Message, L("SaveFailed"), MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = L("SaveFailedStatus");
+            if (ReferenceEquals(session, _activeSession))
+                StatusText.Text = L("SaveFailedStatus");
             return false;
         }
     }
 
+    private async void CloseCurrentDocumentMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await CloseDocumentsAsync([_activeSession], saveBeforeClose: false);
+
+    private async void SaveAndCloseCurrentDocumentMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await CloseDocumentsAsync([_activeSession], saveBeforeClose: true);
+
+    private async void CloseAllDocumentsMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await CloseDocumentsAsync(_documents.ToArray(), saveBeforeClose: false);
+
+    private async void SaveAllAndCloseDocumentsMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await CloseDocumentsAsync(_documents.ToArray(), saveBeforeClose: true);
+
+    private async void CloseSelectedDocumentsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var sessions = _documents.ToArray();
+        var labels = sessions.Select(DocumentDialogLabel).ToArray();
+        var dialog = new DocumentSelectionDialog(
+            L("CloseDocumentsTitle"),
+            L("CloseDocumentsInstruction"),
+            L("CloseSelected"),
+            L("Cancel"),
+            labels,
+            allowMultiple: true,
+            selectedIndex: Array.IndexOf(sessions, _activeSession))
+        {
+            Owner = this
+        };
+        if (dialog.ShowDialog() != true)
+            return;
+        var selected = dialog.SelectedIndices.Select(index => sessions[index]).ToArray();
+        await CloseDocumentsAsync(selected, saveBeforeClose: false);
+    }
+
+    private async Task CloseDocumentsAsync(IReadOnlyCollection<DocumentSession> requested, bool saveBeforeClose)
+    {
+        var targets = requested.Where(_documents.Contains).Distinct().ToArray();
+        if (targets.Length == 0)
+            return;
+
+        CommitEditor();
+        SaveActiveDocumentUiState();
+        foreach (var session in targets)
+        {
+            if (saveBeforeClose)
+            {
+                if (session.IsDirty && !SaveDocument(session, false))
+                    return;
+            }
+            else if (!ConfirmDiscardUnsavedChanges(session))
+            {
+                return;
+            }
+        }
+
+        var targetSet = targets.ToHashSet();
+        var remaining = _documents.Where(session => !targetSet.Contains(session)).ToList();
+        DocumentSession? replacement = null;
+        if (remaining.Count == 0)
+        {
+            // MainWindow実装は常にactive Documentを持つ。全閉じの後だけ空の新規Documentを用意する。
+            replacement = CreateDocumentSession();
+            _documents.Add(replacement);
+            remaining.Add(replacement);
+        }
+
+        if (targetSet.Contains(_activeSession))
+        {
+            var next = remaining[^1];
+            await ActivateDocumentAsync(next);
+            if (replacement is not null)
+            {
+                _suppressDirtyTracking = true;
+                try
+                {
+                    replacement.ViewRange = PlotView.FitRangeToViewport(InitialViewRange);
+                    PlotView.Range = replacement.ViewRange;
+                    UpdateRangeBoxes(replacement.ViewRange);
+                }
+                finally
+                {
+                    _suppressDirtyTracking = false;
+                }
+                await StartActiveEngineAsync();
+                SetDocumentClean(replacement, null);
+            }
+        }
+
+        foreach (var session in targets)
+        {
+            _documents.Remove(session);
+            UnbindDocument(session);
+        }
+        try
+        {
+            await Task.WhenAll(targets.Select(session => session.DisposeAsync().AsTask()));
+        }
+        catch (Exception exception)
+        {
+            _eventLog.Write("ERROR", $"Document Engine shutdown failed: {exception.Message}");
+        }
+        foreach (var session in targets)
+            _eventLog.Write("APP", $"Document closed: {session.Id}");
+
+        UpdateWindowTitle();
+        UpdateUndoRedoState();
+        RefreshViewport();
+    }
+
+    private string DocumentDialogLabel(DocumentSession session)
+    {
+        var dirty = session.IsDirty ? " *" : string.Empty;
+        if (string.IsNullOrWhiteSpace(session.FilePath))
+            return DocumentDisplayName(session) + dirty;
+        return $"{DocumentDisplayName(session)}{dirty}    {session.FilePath}";
+    }
+
+    private void RefreshWindowMenu()
+    {
+        if (WindowMenuItem is null)
+            return;
+
+        WindowMenuItem.Items.Clear();
+        // 履歴ではなく，現在open中のDocumentだけを表示する。
+        // 直接shortcutはopen順の末尾10件まで。全件一覧はDocument数に関係なく常設する。
+        var visible = _documents.Skip(Math.Max(0, _documents.Count - 10)).ToArray();
+        var duplicateNames = _documents
+            .GroupBy(DocumentDisplayName, StringComparer.CurrentCultureIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+
+        foreach (var session in visible)
+        {
+            var documentNumber = _documents.IndexOf(session) + 1;
+            var displayName = DocumentDisplayName(session);
+            var disambiguation = duplicateNames.Contains(displayName) && !string.IsNullOrWhiteSpace(session.FilePath)
+                ? $" — {Path.GetDirectoryName(session.FilePath)}"
+                : string.Empty;
+            var item = new MenuItem
+            {
+                Header = $"{documentNumber}. {displayName}{(session.IsDirty ? " *" : string.Empty)}{disambiguation}",
+                IsCheckable = true,
+                IsChecked = ReferenceEquals(session, _activeSession),
+                Tag = session,
+                ToolTip = session.FilePath
+            };
+            item.Click += WindowDocumentMenuItem_Click;
+            WindowMenuItem.Items.Add(item);
+        }
+
+        if (WindowMenuItem.Items.Count > 0)
+            WindowMenuItem.Items.Add(new Separator());
+
+        // 子項目を常設しておく。空MenuItemだとWPFはマウスクリックでsubmenuを開かない場合がある。
+        var change = new MenuItem { Header = L("MenuChangeWindow") };
+        change.Click += ChangeWindowMenuItem_Click;
+        WindowMenuItem.Items.Add(change);
+    }
+
+    private async void WindowDocumentMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: DocumentSession session })
+            await ActivateDocumentAsync(session);
+    }
+
+    private async void ChangeWindowMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var sessions = _documents.ToArray();
+        var labels = sessions.Select(DocumentDialogLabel).ToArray();
+        var dialog = new DocumentSelectionDialog(
+            L("WindowChangeTitle"),
+            L("WindowChangeInstruction"),
+            L("Select"),
+            L("Cancel"),
+            labels,
+            allowMultiple: false,
+            selectedIndex: Array.IndexOf(sessions, _activeSession))
+        {
+            Owner = this
+        };
+        if (dialog.ShowDialog() != true || dialog.SelectedIndices.Count == 0)
+            return;
+        await ActivateDocumentAsync(sessions[dialog.SelectedIndices[0]]);
+    }
+
     private async void ExportDocumentMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_exportInProgress)
+            return;
+        _exportInProgress = true;
+        try
+        {
+            await ExportDocumentAsync();
+        }
+        catch (Exception exception)
+        {
+            _eventLog.Write("ERROR", $"Graphics export failed: {exception.GetType().Name}: {exception.Message}");
+            MessageBox.Show(this, exception.Message, L("ExportFailed"), MessageBoxButton.OK, MessageBoxImage.Error);
+            StatusText.Text = L("ExportFailedStatus");
+        }
+        finally
+        {
+            PlotView.CancelExportRangeSelection();
+            _exportInProgress = false;
+        }
+    }
+
+    private async Task ExportDocumentAsync()
     {
         CommitEditor();
         if (_engine.Hello is null)
@@ -426,9 +1143,31 @@ public partial class MainWindow : Window
             return;
         }
 
-        var optionsDialog = new ExportGraphicsDialog(PlotView.Range, CurrentPlotPoints) { Owner = this };
-        if (optionsDialog.ShowDialog() != true || optionsDialog.Settings is not { } settings)
-            return;
+        var sourceDocument = _activeSession;
+        ExportGraphicsDialogDraft? draft = null;
+        PlotViewRange? rectangle = null;
+        ExportGraphicsDialogSettings settings;
+        while (true)
+        {
+            var optionsDialog = new ExportGraphicsDialog(
+                PlotView.Range, CurrentPlotPoints, draft, rectangle) { Owner = this };
+            if (optionsDialog.ShowDialog() != true)
+                return;
+            if (optionsDialog.RectangleSelectionRequested)
+            {
+                draft = optionsDialog.Draft;
+                StatusText.Text = L("ExportSelectInstruction");
+                rectangle = await PlotView.SelectExportRangeAsync();
+                if (_closingConfirmed || !ReferenceEquals(sourceDocument, _activeSession))
+                    return;
+                StatusText.Text = rectangle is null ? L("Cancelled") : L("ExportTitle");
+                continue;
+            }
+            if (optionsDialog.Settings is not { } chosen)
+                return;
+            settings = chosen;
+            break;
+        }
 
         var (filter, defaultExtension, formatName) = settings.Format switch
         {
@@ -479,11 +1218,14 @@ public partial class MainWindow : Window
                         Lower: parametric.Lower,
                         Upper: parametric.Upper));
                     break;
-                case GeometryDocumentItem geometry:
+                case GeometryDocumentItem geometry
+                    when settings.ShowPoints || geometry.IsHoleMarker
+                        || geometry.Snapshot.Value is not GeometryPointGeometry:
                     objects.Add(new GraphicsExportObject(
                         GraphicsExportObjectKind.Geometry,
                         geometry.Id,
-                        geometry.ColorArgb));
+                        geometry.ColorArgb,
+                        IsHoleMarker: geometry.IsHoleMarker));
                     break;
             }
         }
@@ -491,7 +1233,7 @@ public partial class MainWindow : Window
         var request = new GraphicsExportRequest(
             exportPath,
             settings.Format,
-            PlotView.Range,
+            settings.Range,
             settings.WidthMm,
             settings.HeightMm,
             settings.PlotPoints,
@@ -502,7 +1244,10 @@ public partial class MainWindow : Window
             settings.Antialiasing,
             settings.Background,
             settings.BlackOnWhite,
-            objects);
+            objects,
+            settings.Format == GraphicsExportFormat.Pdf
+                ? $"mmPlot {Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "development"}"
+                : null);
 
         StatusText.Text = LF("ExportingStatus", formatName);
         try
@@ -543,6 +1288,7 @@ public partial class MainWindow : Window
             finally { _suppressDirtyTracking = false; }
         }
         _editingItem = null;
+        _unselectedEditingItem = null;
         ObjectList.SelectedItems.Clear();
         UpdateSelectionState();
         RefreshViewport();
@@ -554,12 +1300,29 @@ public partial class MainWindow : Window
     {
         if (_closingConfirmed)
             return;
-        if (!ConfirmDiscardUnsavedChanges())
+
+        CommitEditor();
+        SaveActiveDocumentUiState();
+        foreach (var session in _documents.ToArray())
         {
-            e.Cancel = true;
-            return;
+            if (!ConfirmDiscardUnsavedChanges(session))
+            {
+                e.Cancel = true;
+                return;
+            }
         }
+
         _closingConfirmed = true;
+        PlotView.CancelExportRangeSelection();
+        _viewReplotTimer.Stop();
+        _plotCancellation?.Cancel();
+        _commandQueryCancellation?.Cancel();
+        try
+        {
+            Task.WhenAll(_documents.Select(session => session.DisposeAsync().AsTask()))
+                .GetAwaiter().GetResult();
+        }
+        catch { }
     }
 
 
@@ -572,9 +1335,11 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
-    private void AddFunctionButton_Click(object sender, RoutedEventArgs e) => AddFunctionObject();
+    private void AddFunctionButton_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.AddFunction);
 
-    private void AddFunctionObjectMenuItem_Click(object sender, RoutedEventArgs e) => AddFunctionObject();
+    private void AddFunctionObjectMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.AddFunction);
 
     private void AddFunctionObject()
     {
@@ -583,9 +1348,11 @@ public partial class MainWindow : Window
 
         // FunctionはCartesian y=f(x)として扱う。独立変数xはUIでは固定で，
         // 新規追加時は空の式だけを作り，そのままExpressionへ入力を移す。
+        var historyBefore = CaptureHistorySnapshot();
         var item = _document.AddFormula(string.Empty, "x");
+        BeginUnselectedItemEditor(item);
+        RecordHistoryChange(historyBefore);
         _eventLog.Write("UI", $"Function add: {item.FunctionName}(x)");
-        SelectSingleItem(item);
         StatusText.Text = LF("FunctionEnterExpression", item.FunctionName);
 
         _ = Dispatcher.InvokeAsync(() =>
@@ -595,7 +1362,10 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Input);
     }
 
-    private void AddParametricObjectMenuItem_Click(object sender, RoutedEventArgs e)
+    private void AddParametricObjectMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.AddParametric);
+
+    private void AddParametricObject()
     {
         if (_engine.Hello is { } hello
             && !hello.Capabilities.HasFlag(McepCapability.PlotParametric))
@@ -607,9 +1377,11 @@ public partial class MainWindow : Window
         CommitEditor();
         SetToolMode(PlotToolMode.Pointer);
 
+        var historyBefore = CaptureHistorySnapshot();
         var item = _document.AddParametric();
+        BeginUnselectedItemEditor(item);
+        RecordHistoryChange(historyBefore);
         _eventLog.Write("UI", $"Parametric add: {item.CurveName}(t)");
-        SelectSingleItem(item);
         StatusText.Text = LF("ParametricEnterXY", item.CurveName);
 
         _ = Dispatcher.InvokeAsync(() =>
@@ -620,15 +1392,18 @@ public partial class MainWindow : Window
     }
 
     private void AddPointObjectMenuItem_Click(object sender, RoutedEventArgs e) =>
-        SetToolMode(PlotToolMode.Point);
+        InvokeRepeatableCommand(RepeatableCommandKind.FreePoint);
 
     private void AddSegmentObjectMenuItem_Click(object sender, RoutedEventArgs e) =>
-        SetToolMode(PlotToolMode.Segment);
+        InvokeRepeatableCommand(RepeatableCommandKind.Segment);
 
     private void AddCircleObjectMenuItem_Click(object sender, RoutedEventArgs e) =>
-        SetToolMode(PlotToolMode.Circle);
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleCenterPoint);
 
-    private async void DeleteItemButton_Click(object sender, RoutedEventArgs e)
+    private async void DeleteItemButton_Click(object sender, RoutedEventArgs e) =>
+        await DeleteSelectedItemsAsync();
+
+    private async Task DeleteSelectedItemsAsync()
     {
         var selected = SelectedItems();
         if (selected.Length == 0)
@@ -636,6 +1411,7 @@ public partial class MainWindow : Window
         var formulaMembershipChanged = selected.Any(item => item is FormulaDocumentItem);
 
         CommitEditor();
+        var historyBefore = CaptureHistorySnapshot();
         _eventLog.Write("UI", $"Delete: {string.Join(", ", selected.Select(DescribeDocumentItem))}");
         _suppressSelectionChanged = true;
         try
@@ -676,6 +1452,8 @@ public partial class MainWindow : Window
             RefreshViewport();
         }
 
+        RecordHistoryChange(historyBefore);
+
         if (formulaMembershipChanged && AutoReplotEnabled && _engine.Hello is not null)
             await ForceReplotAllAsync();
     }
@@ -686,6 +1464,7 @@ public partial class MainWindow : Window
             return;
 
         CommitEditor();
+        _unselectedEditingItem = null;
         _eventLog.Write("UI", $"Selection: {string.Join(", ", SelectedItems().Select(DescribeDocumentItem))}");
         UpdateSelectionState();
     }
@@ -767,11 +1546,13 @@ public partial class MainWindow : Window
             return;
 
         var argb = dialog.SelectedArgb;
+        var historyBefore = CaptureHistorySnapshot();
         _eventLog.Write(
             "UI",
             $"Color #{argb:X8}: {string.Join(", ", selected.Select(DescribeDocumentItem))}");
         foreach (var item in selected)
             item.ColorArgb = argb;
+        RecordHistoryChange(historyBefore);
 
         // 色は描画結果そのものを変えないためEngine再plotは不要。
         RefreshViewport();
@@ -796,9 +1577,11 @@ public partial class MainWindow : Window
             return;
 
         var makeVisible = selected.Any(item => !item.IsVisible);
+        var historyBefore = CaptureHistorySnapshot();
         _eventLog.Write("UI", $"Visibility {(makeVisible ? "show" : "hide")}: {string.Join(", ", selected.Select(DescribeDocumentItem))}");
         foreach (var item in selected)
             item.IsVisible = makeVisible;
+        RecordHistoryChange(historyBefore);
 
         // Cartesian Function同士のCurveIntersectionはgroup Plotで付与されるため，
         // visible setが変わった時は残りのFunctionも同じ集合で再構築する。
@@ -899,6 +1682,7 @@ public partial class MainWindow : Window
 
     private void CommitFormulaEditor(FormulaDocumentItem formula)
     {
+        var historyBefore = CaptureHistorySnapshot();
         var functionName = FunctionNameBox.Text.Trim();
         var expression = ExpressionBox.Text.Trim();
         var variable = formula.Variable;
@@ -924,6 +1708,7 @@ public partial class MainWindow : Window
         {
             if (nameChanged)
                 _eventLog.Write("UI", $"Formula rename: {oldFunctionName} -> {formula.FunctionName}");
+            RecordHistoryChange(historyBefore);
             return;
         }
 
@@ -937,10 +1722,12 @@ public partial class MainWindow : Window
             formula.Scene = null;
         formula.InvalidatePlotCache();
         RefreshViewport();
+        RecordHistoryChange(historyBefore);
     }
 
     private void CommitParametricEditor(ParametricDocumentItem parametric)
     {
+        var historyBefore = CaptureHistorySnapshot();
         var curveName = ParametricNameBox.Text.Trim();
         var xExpression = ParametricXBox.Text.Trim();
         var yExpression = ParametricYBox.Text.Trim();
@@ -973,6 +1760,7 @@ public partial class MainWindow : Window
         {
             if (nameChanged)
                 _eventLog.Write("UI", $"Parametric rename: {oldCurveName} -> {parametric.CurveName}");
+            RecordHistoryChange(historyBefore);
             return;
         }
 
@@ -989,12 +1777,28 @@ public partial class MainWindow : Window
             parametric.Scene = null;
         parametric.InvalidatePlotCache();
         RefreshViewport();
+        RecordHistoryChange(historyBefore);
     }
 
     private void UpdateSelectionState()
     {
         var selected = SelectedItems();
-        _editingItem = selected.Length == 1 ? selected[0] : null;
+        SyncViewportInteractionState();
+        if (selected.Length == 1)
+        {
+            _editingItem = selected[0];
+            _unselectedEditingItem = null;
+        }
+        else if (selected.Length == 0
+            && _unselectedEditingItem is { } unselectedEditor
+            && _document.Items.Contains(unselectedEditor))
+        {
+            _editingItem = unselectedEditor;
+        }
+        else
+        {
+            _editingItem = null;
+        }
         if (_toolMode == PlotToolMode.Point)
         {
             ShowPointCreatePanel();
@@ -1008,11 +1812,61 @@ public partial class MainWindow : Window
         }
         else if (_constructionCommand == ConstructionCommandKind.None)
         {
-            LoadEditor(_editingItem, selected.Length);
+            var editorCount = selected.Length == 0 && _editingItem is not null ? 1 : selected.Length;
+            LoadEditor(_editingItem, editorCount);
         }
         DeleteItemButton.IsEnabled = selected.Length != 0;
         MoveObjectUpButton.IsEnabled = CanMoveSelectedObjects(-1);
         MoveObjectDownButton.IsEnabled = CanMoveSelectedObjects(+1);
+    }
+
+    private void SyncViewportInteractionState()
+    {
+        PlotView.SelectedObjectIds = _constructionCommand == ConstructionCommandKind.None
+            ? SelectedItems().Select(item => item.Id).ToHashSet()
+            : new HashSet<ulong>();
+
+        var operands = new HashSet<ulong>();
+        if (_constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
+        {
+            foreach (var box in ThreeConstraintObjectBoxes())
+                if (box.SelectedItem is DocumentItem item)
+                    operands.Add(item.Id);
+        }
+        else if (_constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+        {
+            if (FeatureFormulaBox.SelectedItem is FormulaDocumentItem formula)
+                operands.Add(formula.Id);
+        }
+        else if (_constructionCommand != ConstructionCommandKind.None)
+        {
+            if (CommandFirstBox.SelectedItem is DocumentItem first)
+                operands.Add(first.Id);
+            if (CommandSecondBox.SelectedItem is DocumentItem second)
+                operands.Add(second.Id);
+        }
+        PlotView.ConstructionOperandIds = operands;
+
+        var pickable = new HashSet<ulong>();
+        if (_constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
+        {
+            foreach (var box in ThreeConstraintObjectBoxes())
+                foreach (var item in box.Items.OfType<DocumentItem>())
+                    pickable.Add(item.Id);
+        }
+        else if (_constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+        {
+            foreach (var formula in FeatureFormulaBox.Items.OfType<FormulaDocumentItem>())
+                pickable.Add(formula.Id);
+        }
+        else if (_constructionCommand != ConstructionCommandKind.None)
+        {
+            foreach (var item in CommandFirstBox.Items.OfType<DocumentItem>())
+                pickable.Add(item.Id);
+            foreach (var item in CommandSecondBox.Items.OfType<DocumentItem>())
+                pickable.Add(item.Id);
+        }
+        PlotView.ConstructionPickableObjectIds = pickable;
     }
 
     private bool CanMoveSelectedObjects(int direction)
@@ -1047,6 +1901,7 @@ public partial class MainWindow : Window
         if (selected.Length == 0 || direction == 0)
             return;
         CommitEditor();
+        var historyBefore = CaptureHistorySnapshot();
 
         var selectedSet = selected.ToHashSet();
         _suppressSelectionChanged = true;
@@ -1084,6 +1939,7 @@ public partial class MainWindow : Window
 
         RefreshViewport();
         UpdateSelectionState();
+        RecordHistoryChange(historyBefore);
         _eventLog.Write("UI", $"Object order {(direction < 0 ? "up" : "down")}: {string.Join(", ", selected.Select(DescribeDocumentItem))}");
     }
 
@@ -1294,6 +2150,7 @@ public partial class MainWindow : Window
         if (_editingItem is not GeometryDocumentItem geometry || _engine.Hello is null)
             return;
 
+        var historyBefore = CaptureHistorySnapshot();
         _eventLog.Write("UI", $"Geometry edit apply: {DescribeDocumentItem(geometry)} kind={geometry.Snapshot.Kind}");
         try
         {
@@ -1381,6 +2238,7 @@ public partial class MainWindow : Window
                 LoadGeometryEditor(updated);
             }
             StatusText.Text = LF("GeometryUpdated", geometry.KindLabel);
+            RecordHistoryChange(historyBefore);
             _eventLog.Write("UI", $"Geometry edit completed: {DescribeDocumentItem(geometry)}");
         }
         catch (McepException exception)
@@ -1496,6 +2354,7 @@ public partial class MainWindow : Window
         var token = _plotCancellation.Token;
 
         _plotBusy = true;
+        UpdateUndoRedoState();
         AddObjectButton.IsEnabled = false;
         AddFunctionButton.IsEnabled = false;
         StatusText.Text = L("Calculating");
@@ -1748,6 +2607,7 @@ public partial class MainWindow : Window
         finally
         {
             _plotBusy = false;
+            UpdateUndoRedoState();
             AddObjectButton.IsEnabled = true;
             AddFunctionButton.IsEnabled = true;
         }
@@ -1755,41 +2615,126 @@ public partial class MainWindow : Window
 
     private void PointerToolButton_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Pointer);
 
-    private void InsertFreePointMenuItem_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Point);
+    private void InsertFreePointMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.FreePoint);
 
     private void InsertIntersectionMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.Intersection);
+        InvokeRepeatableCommand(RepeatableCommandKind.Intersection);
 
-    private void InsertSegmentMenuItem_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Segment);
+    private void InsertFeaturePointsMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.FeaturePoints);
+
+    private void InsertPointOnCurveMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.CurvePoint);
+
+    private void InsertSegmentMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.Segment);
 
     private void InsertLineMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.LineThroughTwoPoints);
+        InvokeRepeatableCommand(RepeatableCommandKind.LineThroughTwoPoints);
 
     private void InsertParallelThroughPointMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.LineParallelThroughPoint);
+        InvokeRepeatableCommand(RepeatableCommandKind.LineParallelThroughPoint);
 
     private void InsertPerpendicularThroughPointMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.LinePerpendicularThroughPoint);
+        InvokeRepeatableCommand(RepeatableCommandKind.LinePerpendicularThroughPoint);
 
     private void InsertTangentThroughPointMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.LineTangentThroughPoint);
+        InvokeRepeatableCommand(RepeatableCommandKind.LineTangentThroughPoint);
 
     private void InsertCommonTangentMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.LineCommonTangent);
+        InvokeRepeatableCommand(RepeatableCommandKind.LineCommonTangent);
 
-    private void InsertCircleCenterPointMenuItem_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Circle);
+    private void InsertCircleCenterPointMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleCenterPoint);
 
     private void InsertCircleCenterRadiusMenuItem_Click(object sender, RoutedEventArgs e) =>
-        SetToolMode(PlotToolMode.CircleRadius);
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleCenterRadius);
+
+    private void InsertCircleCenterTangentMenuItem_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleCenterTangent);
 
     private void InsertCircleThreeConstraintsMenuItem_Click(object sender, RoutedEventArgs e) =>
-        BeginConstructionCommand(ConstructionCommandKind.CircleThreeConstraints);
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleThreeConstraints);
 
-    private void PointToolButton_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Point);
+    private void PointToolButton_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.FreePoint);
 
-    private void SegmentToolButton_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Segment);
+    private void SegmentToolButton_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.Segment);
 
-    private void CircleToolButton_Click(object sender, RoutedEventArgs e) => SetToolMode(PlotToolMode.Circle);
+    private void CircleToolButton_Click(object sender, RoutedEventArgs e) =>
+        InvokeRepeatableCommand(RepeatableCommandKind.CircleCenterPoint);
+
+    private void InvokeRepeatableCommand(RepeatableCommandKind command, bool remember = true)
+    {
+        if (remember)
+            _lastRepeatableCommand = command;
+        switch (command)
+        {
+            case RepeatableCommandKind.AddFunction:
+                AddFunctionObject();
+                break;
+            case RepeatableCommandKind.AddParametric:
+                AddParametricObject();
+                break;
+            case RepeatableCommandKind.FreePoint:
+                SetToolMode(PlotToolMode.Point);
+                break;
+            case RepeatableCommandKind.Segment:
+                BeginConstructionCommand(ConstructionCommandKind.SegmentByTwoPoints);
+                break;
+            case RepeatableCommandKind.CircleCenterPoint:
+                SetToolMode(PlotToolMode.Circle);
+                break;
+            case RepeatableCommandKind.CircleCenterRadius:
+                SetToolMode(PlotToolMode.CircleRadius);
+                break;
+            case RepeatableCommandKind.Intersection:
+                BeginConstructionCommand(ConstructionCommandKind.Intersection);
+                break;
+            case RepeatableCommandKind.FeaturePoints:
+                BeginConstructionCommand(ConstructionCommandKind.FeaturePoints);
+                break;
+            case RepeatableCommandKind.CurvePoint:
+                BeginConstructionCommand(ConstructionCommandKind.CurvePoint);
+                break;
+            case RepeatableCommandKind.LineThroughTwoPoints:
+                BeginConstructionCommand(ConstructionCommandKind.LineThroughTwoPoints);
+                break;
+            case RepeatableCommandKind.LineParallelThroughPoint:
+                BeginConstructionCommand(ConstructionCommandKind.LineParallelThroughPoint);
+                break;
+            case RepeatableCommandKind.LinePerpendicularThroughPoint:
+                BeginConstructionCommand(ConstructionCommandKind.LinePerpendicularThroughPoint);
+                break;
+            case RepeatableCommandKind.LineTangentThroughPoint:
+                BeginConstructionCommand(ConstructionCommandKind.LineTangentThroughPoint);
+                break;
+            case RepeatableCommandKind.LineCommonTangent:
+                BeginConstructionCommand(ConstructionCommandKind.LineCommonTangent);
+                break;
+            case RepeatableCommandKind.CircleCenterTangent:
+                BeginConstructionCommand(ConstructionCommandKind.CircleCenterTangent);
+                break;
+            case RepeatableCommandKind.CircleThreeConstraints:
+                BeginConstructionCommand(ConstructionCommandKind.CircleThreeConstraints);
+                break;
+            case RepeatableCommandKind.None:
+                break;
+        }
+    }
+
+    private void RepeatLastCommand()
+    {
+        if (_lastRepeatableCommand == RepeatableCommandKind.None)
+        {
+            StatusText.Text = L("NoRepeatableCommand");
+            return;
+        }
+        _eventLog.Write("UI", $"Repeat command: {_lastRepeatableCommand}");
+        InvokeRepeatableCommand(_lastRepeatableCommand, remember: false);
+    }
 
     private void SetToolMode(PlotToolMode mode)
     {
@@ -1815,7 +2760,15 @@ public partial class MainWindow : Window
         PlotView.Cursor = mode == PlotToolMode.Pointer ? null : Cursors.Cross;
 
         if (mode == PlotToolMode.Point)
+        {
             ShowPointCreatePanel();
+            // メニュー/ツールバー/F4のいずれから呼んでも，座標入力を直ちに開始できるようにする。
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                NewPointXBox.Focus();
+                Keyboard.Focus(NewPointXBox);
+            }));
+        }
         else if (mode == PlotToolMode.CircleRadius)
             ShowCircleRadiusCreatePanel();
 
@@ -1835,11 +2788,16 @@ public partial class MainWindow : Window
         var selectedBeforeCommand = SelectedItems();
         SetToolMode(PlotToolMode.Pointer);
         _constructionCommand = command;
+        PointerToolButton.IsChecked = command != ConstructionCommandKind.SegmentByTwoPoints;
+        SegmentToolButton.IsChecked = command == ConstructionCommandKind.SegmentByTwoPoints;
         MoveObjectUpButton.IsEnabled = false;
         MoveObjectDownButton.IsEnabled = false;
         _eventLog.Write("UI", $"Construction begin: {command}");
         _commandCandidates = Array.Empty<GeometryValue>();
         _commandCandidateIndex = -1;
+        _selectedCommandCandidate = null;
+        _commandCandidatesMaterializable = true;
+        _commandCandidatesRequireApproximateConfirmation = false;
         _commandNextOperandIndex = 0;
         ++_commandQueryGeneration;
 
@@ -1848,13 +2806,26 @@ public partial class MainWindow : Window
         GeometryEditorPanel.Visibility = Visibility.Collapsed;
         NoSelectionText.Visibility = Visibility.Collapsed;
         CommandPanel.Visibility = Visibility.Visible;
-        StandardCommandOperandsPanel.Visibility = command == ConstructionCommandKind.CircleThreeConstraints
+        StandardCommandOperandsPanel.Visibility = command is ConstructionCommandKind.CircleThreeConstraints
+            or ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint
             ? Visibility.Collapsed : Visibility.Visible;
+        FeatureOperandsPanel.Visibility = command is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint
+            ? Visibility.Visible : Visibility.Collapsed;
+        FeatureKindLabel.Visibility = command == ConstructionCommandKind.FeaturePoints
+            ? Visibility.Visible : Visibility.Collapsed;
+        FeatureKindBox.Visibility = FeatureKindLabel.Visibility;
+        CurvePointOperandsPanel.Visibility = command == ConstructionCommandKind.CurvePoint
+            ? Visibility.Visible : Visibility.Collapsed;
         ThreeConstraintOperandsPanel.Visibility = command == ConstructionCommandKind.CircleThreeConstraints
             ? Visibility.Visible : Visibility.Collapsed;
         PlotView.CommandPreviewActive = true;
-        PlotView.AxisPickingEnabled = command is ConstructionCommandKind.LineParallelThroughPoint
+        PlotView.AllowWorldClickDuringConstruction = command == ConstructionCommandKind.SegmentByTwoPoints;
+        if (PlotView.AllowWorldClickDuringConstruction)
+            PlotView.Cursor = Cursors.Cross;
+        PlotView.AxisPickingEnabled = command is ConstructionCommandKind.Intersection
+            or ConstructionCommandKind.LineParallelThroughPoint
             or ConstructionCommandKind.LinePerpendicularThroughPoint
+            or ConstructionCommandKind.CircleCenterTangent
             or ConstructionCommandKind.CircleThreeConstraints;
         PlotView.PreviewCandidates = _commandCandidates;
         PlotView.SelectedPreviewCandidateIndex = -1;
@@ -1864,23 +2835,47 @@ public partial class MainWindow : Window
         {
             switch (command)
             {
+                case ConstructionCommandKind.FeaturePoints:
+                case ConstructionCommandKind.CurvePoint:
+                {
+                    CommandTitleText.Text = L(command == ConstructionCommandKind.CurvePoint
+                        ? "CommandCurvePointTitle" : "CommandFeatureTitle");
+                    CommandInstructionText.Text = L(command == ConstructionCommandKind.CurvePoint
+                        ? "CommandCurvePointInstruction" : "CommandFeatureInstruction");
+                    var formulas = _document.Items.OfType<FormulaDocumentItem>()
+                        .Where(item => !string.IsNullOrWhiteSpace(item.Expression)
+                            && !item.HasError && item.IsVisible)
+                        .ToArray();
+                    FeatureFormulaBox.ItemsSource = formulas;
+                    FeatureFormulaBox.SelectedItem = selectedBeforeCommand
+                        .OfType<FormulaDocumentItem>().FirstOrDefault(formulas.Contains)
+                        ?? formulas.FirstOrDefault();
+                    FeatureKindBox.SelectedIndex = 0;
+                    if (command == ConstructionCommandKind.CurvePoint)
+                        CurvePointAxisBox.SelectedIndex = 0;
+                    break;
+                }
+
                 case ConstructionCommandKind.Intersection:
                 {
                     CommandTitleText.Text = L("CommandIntersectionTitle");
                     CommandInstructionText.Text = L("CommandIntersectionInstruction");
                     CommandFirstLabel.Text = L("CommandObject1");
                     CommandSecondLabel.Text = L("CommandObject2");
-                    var objects = _document.Items.Where(IsIntersectionOperand).ToArray();
+                    var objects = IntersectionConstructionOptions();
                     CommandFirstBox.ItemsSource = objects;
                     CommandSecondBox.ItemsSource = objects;
                     PrefillCommandOperands(objects, objects, selectedBeforeCommand);
                     break;
                 }
 
+                case ConstructionCommandKind.SegmentByTwoPoints:
                 case ConstructionCommandKind.LineThroughTwoPoints:
                 {
-                    CommandTitleText.Text = L("CommandLineTwoPointsTitle");
-                    CommandInstructionText.Text = L("CommandLineTwoPointsInstruction");
+                    CommandTitleText.Text = L(command == ConstructionCommandKind.SegmentByTwoPoints
+                        ? "CommandSegmentTwoPointsTitle" : "CommandLineTwoPointsTitle");
+                    CommandInstructionText.Text = L(command == ConstructionCommandKind.SegmentByTwoPoints
+                        ? "CommandSegmentTwoPointsInstruction" : "CommandLineTwoPointsInstruction");
                     CommandFirstLabel.Text = L("CommandPoint1");
                     CommandSecondLabel.Text = L("CommandPoint2");
                     var points = PointConstructionOptions();
@@ -1945,6 +2940,20 @@ public partial class MainWindow : Window
                     break;
                 }
 
+                case ConstructionCommandKind.CircleCenterTangent:
+                {
+                    CommandTitleText.Text = L("CommandCircleCenterTangentTitle");
+                    CommandInstructionText.Text = L("CommandCircleCenterTangentInstruction");
+                    CommandFirstLabel.Text = L("Center");
+                    CommandSecondLabel.Text = L("CommandTangentTo");
+                    var points = PointConstructionOptions();
+                    var supports = CircleTangentConstructionOptions();
+                    CommandFirstBox.ItemsSource = points;
+                    CommandSecondBox.ItemsSource = supports;
+                    PrefillCommandOperands(points, supports, selectedBeforeCommand);
+                    break;
+                }
+
                 case ConstructionCommandKind.CircleThreeConstraints:
                 {
                     CommandTitleText.Text = L("CommandCircleThreeTitle");
@@ -1961,9 +2970,12 @@ public partial class MainWindow : Window
 
         if (command == ConstructionCommandKind.CircleThreeConstraints)
             _threeConstraintNextSlot = FindNextEmptyThreeConstraintSlot();
+        else if (command is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+            _commandNextOperandIndex = 0;
         else
             _commandNextOperandIndex = CommandFirstBox.SelectedItem is null ? 0
                 : CommandSecondBox.SelectedItem is null ? 1 : 0;
+        SyncViewportInteractionState();
         UpdateCommandCandidateState();
         _ = RefreshCommandCandidatesAsync();
     }
@@ -1976,6 +2988,14 @@ public partial class MainWindow : Window
         _ => false
     };
 
+
+    private DocumentItem[] IntersectionConstructionOptions()
+    {
+        var result = _document.Items.Where(IsIntersectionOperand).ToList();
+        result.Add(_xAxisReference);
+        result.Add(_yAxisReference);
+        return result.ToArray();
+    }
 
     private DocumentItem[] PointConstructionOptions() => _document.Items
         .OfType<GeometryDocumentItem>()
@@ -2009,6 +3029,21 @@ public partial class MainWindow : Window
             _ => false
         })
         .ToArray();
+
+    private DocumentItem[] CircleTangentConstructionOptions()
+    {
+        var result = _document.Items.Where(item => item switch
+        {
+            GeometryDocumentItem geometry => geometry.Snapshot.Status == GeometryEvaluationStatus.Defined
+                && geometry.Snapshot.Value is GeometryLineGeometry or GeometryCircleGeometry,
+            FormulaDocumentItem formula => !string.IsNullOrWhiteSpace(formula.Expression)
+                && !string.IsNullOrWhiteSpace(formula.Variable) && !formula.HasError,
+            _ => false
+        }).ToList();
+        result.Add(_xAxisReference);
+        result.Add(_yAxisReference);
+        return result.ToArray();
+    }
 
     private static bool IsLinearFunctionConstruction(ConstructionCommandKind command) => command is
         ConstructionCommandKind.LineThroughTwoPoints
@@ -2205,8 +3240,7 @@ public partial class MainWindow : Window
         var typeBoxes = ThreeConstraintTypeBoxes();
         var objectBoxes = ThreeConstraintObjectBoxes();
         var radiusBoxes = ThreeConstraintRadiusBoxes();
-        var radiusCount = 0;
-        var usedObjects = new HashSet<ulong>();
+        var usedObjects = new Dictionary<ulong, CircleThreeConstraintKind>();
 
         for (var index = 0; index < 3; ++index)
         {
@@ -2219,7 +3253,6 @@ public partial class MainWindow : Window
 
             if (kind == CircleThreeConstraintKind.Radius)
             {
-                ++radiusCount;
                 var source = radiusBoxes[index].Text.Trim();
                 if (source.Length == 0)
                 {
@@ -2237,12 +3270,15 @@ public partial class MainWindow : Window
                 message = LF("SelectObjectConstraint", index + 1);
                 return false;
             }
-            if (!usedObjects.Add(selected.Id))
+            if (usedObjects.TryGetValue(selected.Id, out var previousKind)
+                && (kind != CircleThreeConstraintKind.Tangent
+                    || previousKind != CircleThreeConstraintKind.Tangent))
             {
                 constraints = Array.Empty<CircleThreeConstraintInput>();
                 message = L("UseDistinctObjects");
                 return false;
             }
+            usedObjects.TryAdd(selected.Id, kind);
 
             if (kind == CircleThreeConstraintKind.Point)
             {
@@ -2288,12 +3324,6 @@ public partial class MainWindow : Window
             return false;
         }
 
-        if (radiusCount > 1)
-        {
-            constraints = Array.Empty<CircleThreeConstraintInput>();
-            message = L("OnlyOneRadius");
-            return false;
-        }
         constraints = result;
         message = string.Empty;
         return true;
@@ -2409,6 +3439,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool TryCircleTangentSupport(DocumentItem item, out LineSupportInput support)
+    {
+        switch (item)
+        {
+            case GeometryDocumentItem geometry when geometry.Snapshot.Status == GeometryEvaluationStatus.Defined
+                && geometry.Snapshot.Value is GeometryLineGeometry or GeometryCircleGeometry:
+                support = new LineSupportInput(LineSupportKind.GeometryObject, ObjectId: geometry.Id);
+                return true;
+            case FormulaDocumentItem formula when !string.IsNullOrWhiteSpace(formula.Expression)
+                && !string.IsNullOrWhiteSpace(formula.Variable) && !formula.HasError:
+                support = new LineSupportInput(
+                    LineSupportKind.Formula,
+                    FormulaSource: formula.Expression,
+                    Variable: formula.Variable);
+                return true;
+            case ConstructionAxisReferenceItem axis:
+                support = new LineSupportInput(
+                    axis.Axis == ConstructionAxisKind.X ? LineSupportKind.XAxis : LineSupportKind.YAxis);
+                return true;
+            default:
+                support = null!;
+                return false;
+        }
+    }
+
+    private bool TryBuildCenterTangentInput(
+        DocumentItem first,
+        DocumentItem second,
+        out CircleCenterTangentInput input,
+        out string message)
+    {
+        input = null!;
+        message = string.Empty;
+        if (first is not GeometryDocumentItem centerPoint
+            || centerPoint.Snapshot.Status != GeometryEvaluationStatus.Defined
+            || centerPoint.Snapshot.Value is not GeometryPointGeometry)
+        {
+            message = L("FirstOperandPoint");
+            return false;
+        }
+        if (!TryCircleTangentSupport(second, out var support))
+        {
+            message = L("CircleCenterTangentSupportRequired");
+            return false;
+        }
+        input = new CircleCenterTangentInput(centerPoint.Id, support);
+        return true;
+    }
+
     private bool TryBuildLinearFunctionConstraints(
         DocumentItem first,
         DocumentItem second,
@@ -2489,6 +3568,14 @@ public partial class MainWindow : Window
         if (_constructionCommand == ConstructionCommandKind.None)
             return false;
 
+        if (_constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+        {
+            if (!FeatureFormulaBox.Items.Contains(item))
+                return false;
+            FeatureFormulaBox.SelectedItem = item;
+            return true;
+        }
+
         if (_constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
         {
             var slot = Math.Clamp(_threeConstraintNextSlot, 0, 2);
@@ -2533,6 +3620,7 @@ public partial class MainWindow : Window
 
         _commandNextOperandIndex = target == 0 ? 1 : 0;
         _eventLog.Write("UI", $"Construction operand: {_constructionCommand} slot={target + 1} item={DescribeDocumentItem(item)}");
+        SyncViewportInteractionState();
         _ = RefreshCommandCandidatesAsync();
         return true;
     }
@@ -2548,18 +3636,212 @@ public partial class MainWindow : Window
             TryAssignCommandOperand(item);
     }
 
+    private void PlotView_SelectionRequested(object? sender, PlotSelectionRequestEventArgs e)
+    {
+        if (_constructionCommand != ConstructionCommandKind.None)
+            return;
+
+        CommitEditor();
+        _unselectedEditingItem = null;
+        _suppressSelectionChanged = true;
+        try
+        {
+            if (e.ObjectId is not { } objectId)
+            {
+                if (!e.ToggleSelection)
+                    ObjectList.UnselectAll();
+            }
+            else if (_document.Items.FirstOrDefault(item => item.Id == objectId) is { } item)
+            {
+                if (e.ToggleSelection)
+                {
+                    if (ObjectList.SelectedItems.Contains(item))
+                        ObjectList.SelectedItems.Remove(item);
+                    else
+                        ObjectList.SelectedItems.Add(item);
+                }
+                else
+                {
+                    ObjectList.UnselectAll();
+                    ObjectList.SelectedItem = item;
+                }
+            }
+        }
+        finally
+        {
+            _suppressSelectionChanged = false;
+        }
+
+        _eventLog.Write("UI", $"Viewport selection: {string.Join(", ", SelectedItems().Select(DescribeDocumentItem))}");
+        UpdateSelectionState();
+    }
+
+    private async void PlotView_PointDragCompleted(object? sender, PlotPointDragCompletedEventArgs e)
+    {
+        if (_constructionCommand != ConstructionCommandKind.None || _engine.Hello is null)
+        {
+            PlotView.CompletePointDragPreview();
+            return;
+        }
+        if (FindGeometryItem(e.PointObjectId) is not { } point
+            || point.Snapshot.DefinitionKind != GeometryDefinitionKind.FreePoint)
+        {
+            PlotView.CompletePointDragPreview();
+            return;
+        }
+
+        var historyBefore = CaptureHistorySnapshot();
+        var xSource = QuantizeCoordinate(e.Point.X);
+        var ySource = QuantizeCoordinate(e.Point.Y);
+        _plotCancellation?.Cancel();
+        _commandQueryCancellation?.Cancel();
+        try
+        {
+            var result = await _engine.UpdateFreePointAsync(point.Id, xSource, ySource);
+            ApplyGeometryMutation(result);
+            RefreshViewport();
+            UpdateSelectionState();
+            RecordHistoryChange(historyBefore);
+            StatusText.Text = LF("PointDragged", point.KindLabel, xSource, ySource);
+            _eventLog.Write("UI", $"Point drag: P{point.Id} -> ({xSource},{ySource}) changed={result.ChangedObjects.Count}");
+        }
+        catch (McepException exception)
+        {
+            StatusText.Text = $"{exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}";
+            _eventLog.Write("ERROR", $"Point drag failed: P{point.Id} {exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}");
+        }
+        catch (Exception exception)
+        {
+            StatusText.Text = exception.Message;
+            _eventLog.Write("ERROR", $"Point drag failed: P{point.Id} {exception.GetType().Name}: {exception.Message}");
+        }
+        finally
+        {
+            PlotView.CompletePointDragPreview();
+        }
+    }
+
+    private async void PlotView_SegmentDragCompleted(object? sender, PlotSegmentDragCompletedEventArgs e)
+    {
+        if (_constructionCommand != ConstructionCommandKind.None || _engine.Hello is null)
+        {
+            PlotView.CompleteSegmentDragPreview();
+            return;
+        }
+
+        var segment = FindGeometryItem(e.SegmentObjectId);
+        var first = FindGeometryItem(e.FirstPointObjectId);
+        var second = FindGeometryItem(e.SecondPointObjectId);
+        if (segment is null
+            || segment.Snapshot.DefinitionKind != GeometryDefinitionKind.SegmentByPoints
+            || first is null
+            || second is null
+            || first.Snapshot.DefinitionKind != GeometryDefinitionKind.FreePoint
+            || second.Snapshot.DefinitionKind != GeometryDefinitionKind.FreePoint
+            || first.Snapshot.Value is not GeometryPointGeometry firstOriginal
+            || second.Snapshot.Value is not GeometryPointGeometry secondOriginal)
+        {
+            PlotView.CompleteSegmentDragPreview();
+            return;
+        }
+
+        var historyBefore = CaptureHistorySnapshot();
+        var firstX = QuantizeCoordinate(e.FirstPoint.X);
+        var firstY = QuantizeCoordinate(e.FirstPoint.Y);
+        var secondX = QuantizeCoordinate(e.SecondPoint.X);
+        var secondY = QuantizeCoordinate(e.SecondPoint.Y);
+        _plotCancellation?.Cancel();
+        _commandQueryCancellation?.Cancel();
+        var firstApplied = false;
+        try
+        {
+            // Engineには既存のFreePoint更新を2回送るが，UIは途中状態を描かず最後に1回だけ更新する。
+            // したがってSegment本体のドラッグは視覚上・Undo上とも1操作として扱われる。
+            var firstResult = await _engine.UpdateFreePointAsync(first.Id, firstX, firstY);
+            ApplyGeometryMutation(firstResult);
+            firstApplied = true;
+            var secondResult = await _engine.UpdateFreePointAsync(second.Id, secondX, secondY);
+            ApplyGeometryMutation(secondResult);
+            RefreshViewport();
+            UpdateSelectionState();
+            RecordHistoryChange(historyBefore);
+            StatusText.Text = L("Ready");
+            _eventLog.Write(
+                "UI",
+                $"Segment drag: S{segment.Id} P{first.Id}->({firstX},{firstY}) P{second.Id}->({secondX},{secondY})");
+        }
+        catch (McepException exception)
+        {
+            if (firstApplied)
+                await TryRollbackSegmentFirstPointAsync(first.Id, firstOriginal.Point);
+            StatusText.Text = $"{exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}";
+            _eventLog.Write(
+                "ERROR",
+                $"Segment drag failed: S{segment.Id} {exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}");
+            // 1点目だけ更新された場合もあるため，現在のDocument/Engine状態を再描画してpreviewを捨てる。
+            RefreshViewport();
+            UpdateSelectionState();
+        }
+        catch (Exception exception)
+        {
+            if (firstApplied)
+                await TryRollbackSegmentFirstPointAsync(first.Id, firstOriginal.Point);
+            StatusText.Text = exception.Message;
+            _eventLog.Write(
+                "ERROR",
+                $"Segment drag failed: S{segment.Id} {exception.GetType().Name}: {exception.Message}");
+            RefreshViewport();
+            UpdateSelectionState();
+        }
+        finally
+        {
+            PlotView.CompleteSegmentDragPreview();
+        }
+    }
+
+    private async Task TryRollbackSegmentFirstPointAsync(ulong pointId, GeometryPointValue original)
+    {
+        try
+        {
+            var result = await _engine.UpdateFreePointAsync(
+                pointId,
+                original.X.ExactSource,
+                original.Y.ExactSource);
+            ApplyGeometryMutation(result);
+        }
+        catch (Exception rollbackException)
+        {
+            _eventLog.Write(
+                "ERROR",
+                $"Segment drag rollback failed: P{pointId} {rollbackException.GetType().Name}: {rollbackException.Message}");
+        }
+    }
+
     private async void CommandOperand_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loadingCommandOperands || _constructionCommand == ConstructionCommandKind.None)
             return;
         _commandNextOperandIndex = ReferenceEquals(sender, CommandFirstBox) ? 1 : 0;
+        SyncViewportInteractionState();
         await RefreshCommandCandidatesAsync();
     }
+
+    private static bool IsApproximateGeometryQuery(GeometryQueryQuality quality) =>
+        quality is GeometryQueryQuality.RefinedNumeric or GeometryQueryQuality.RefinedNumericIncomplete;
 
     private async Task RefreshCommandCandidatesAsync()
     {
         if (_constructionCommand == ConstructionCommandKind.None || _engine.Hello is null)
             return;
+        SyncViewportInteractionState();
+        if (_constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+        {
+            if (_constructionCommand == ConstructionCommandKind.CurvePoint)
+                await RefreshCurvePointCandidatesAsync();
+            else
+                await RefreshFeatureCandidatesAsync();
+            return;
+        }
         if (_constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
         {
             await RefreshThreeConstraintCircleCandidatesAsync();
@@ -2574,6 +3856,30 @@ public partial class MainWindow : Window
         if (_constructionCommand == ConstructionCommandKind.Intersection && first.Id == second.Id)
         {
             SetCommandCandidates(Array.Empty<GeometryValue>(), L("SelectDifferentObjects"));
+            return;
+        }
+        if (_constructionCommand == ConstructionCommandKind.SegmentByTwoPoints)
+        {
+            if (first.Id == second.Id)
+            {
+                SetCommandCandidates(Array.Empty<GeometryValue>(), L("SelectDifferentPoints"));
+                return;
+            }
+            if (first is GeometryDocumentItem firstPoint
+                && second is GeometryDocumentItem secondPoint
+                && firstPoint.Snapshot.Value is GeometryPointGeometry start
+                && secondPoint.Snapshot.Value is GeometryPointGeometry end)
+            {
+                SetCommandCandidates([new GeometrySegmentGeometry(start.Point, end.Point)], L("NoSolution"));
+                return;
+            }
+            SetCommandCandidates(Array.Empty<GeometryValue>(), L("TwoPointObjectsRequired"));
+            return;
+        }
+        if (_constructionCommand == ConstructionCommandKind.CircleCenterTangent
+            && !TryBuildCenterTangentInput(first, second, out _, out var circleTangentMessage))
+        {
+            SetCommandCandidates(Array.Empty<GeometryValue>(), circleTangentMessage);
             return;
         }
         if (IsLinearFunctionConstruction(_constructionCommand)
@@ -2593,7 +3899,19 @@ public partial class MainWindow : Window
         try
         {
             IReadOnlyList<GeometryValue> candidates;
-            if (IsLinearFunctionConstruction(_constructionCommand))
+            var requiresApproximateConfirmation = false;
+            if (_constructionCommand == ConstructionCommandKind.CircleCenterTangent)
+            {
+                if (!TryBuildCenterTangentInput(first, second, out var input, out var message))
+                {
+                    SetCommandCandidates(Array.Empty<GeometryValue>(), message);
+                    return;
+                }
+                var result = await _engine.QueryCircleCenterTangentAsync(input, PlotView.Range);
+                candidates = result.Candidates.Where(candidate => candidate is GeometryCircleGeometry).ToArray();
+                requiresApproximateConfirmation = IsApproximateGeometryQuery(result.Quality);
+            }
+            else if (IsLinearFunctionConstruction(_constructionCommand))
             {
                 if (!TryBuildLinearFunctionConstraints(first, second, out var constraints, out var message))
                 {
@@ -2604,6 +3922,7 @@ public partial class MainWindow : Window
                 var result = await _engine.QueryLinearFunctionConstructionAsync(
                     constraints, PlotView.Range);
                 candidates = result.Candidates.Where(candidate => candidate is GeometryLineGeometry).ToArray();
+                requiresApproximateConfirmation = IsApproximateGeometryQuery(result.Quality);
                 if (result.HasDegenerateFamilies)
                 {
                     StatusText.Text = candidates.Count == 0
@@ -2613,24 +3932,94 @@ public partial class MainWindow : Window
                 else if (result.Quality == GeometryQueryQuality.ExactIncomplete)
                 {
                     StatusText.Text = candidates.Count == 0
-                        ? L("LineExactIncompleteNone")
+                        ? L(_constructionCommand == ConstructionCommandKind.LineThroughTwoPoints
+                            ? "LineTwoPointsUnresolved" : "LineExactIncompleteNone")
                         : L("LineExactIncompletePartial");
                 }
             }
             else if (_constructionCommand == ConstructionCommandKind.Intersection)
             {
-                if (first is GeometryDocumentItem firstGeometry && second is GeometryDocumentItem secondGeometry)
+                if (first is ConstructionAxisReferenceItem || second is ConstructionAxisReferenceItem)
+                {
+                    if (first is ConstructionAxisReferenceItem firstAxis
+                        && second is ConstructionAxisReferenceItem secondAxis)
+                    {
+                        // x/y軸の組合せは原点だけ。same axisは上のsame-object検査で除外済み。
+                        candidates = FilterPointCandidatesToCurrentView([
+                            new GeometryPointGeometry(new GeometryPointValue(
+                                new GeometryScalar("0", 0.0),
+                                new GeometryScalar("0", 0.0)))
+                        ]);
+                    }
+                    else
+                    {
+                        var axis = first as ConstructionAxisReferenceItem
+                            ?? (ConstructionAxisReferenceItem)second;
+                        var target = ReferenceEquals(axis, first) ? second : first;
+                        LineSupportInput? targetInput = target switch
+                        {
+                            GeometryDocumentItem geometry
+                                when geometry.Snapshot.Status == GeometryEvaluationStatus.Defined
+                                    && geometry.Snapshot.Value is GeometrySegmentGeometry
+                                        or GeometryLineGeometry or GeometryCircleGeometry
+                                => new LineSupportInput(LineSupportKind.GeometryObject, ObjectId: geometry.Id),
+                            FormulaDocumentItem formula
+                                when !string.IsNullOrWhiteSpace(formula.Expression)
+                                    && !string.IsNullOrWhiteSpace(formula.Variable)
+                                    && !formula.HasError
+                                => new LineSupportInput(
+                                    LineSupportKind.Formula,
+                                    FormulaSource: formula.Expression,
+                                    Variable: formula.Variable),
+                            _ => null
+                        };
+
+                        if (targetInput is null)
+                        {
+                            candidates = Array.Empty<GeometryValue>();
+                        }
+                        else
+                        {
+                            try
+                            {
+                                var exact = await _engine.QueryExplicitLineIntersectionsAsync(
+                                    axis.AsLineGeometry(), targetInput, PlotView.Range);
+                                candidates = FilterPointCandidatesToCurrentView(exact.Candidates);
+                                requiresApproximateConfirmation = IsApproximateGeometryQuery(exact.Quality);
+                            }
+                            catch (McepException exception) when (
+                                exception.Error.Category == McepErrorCategory.Geometry
+                                && exception.Error.Code.Contains("Unresolved", StringComparison.OrdinalIgnoreCase))
+                            {
+                                candidates = Array.Empty<GeometryValue>();
+                            }
+
+                            // 非polynomial Formula等はexact経路で未対応でも，表示曲線と軸の
+                            // 交点を失わせない。AxisもFlattenDocumentItemへ接続してある。
+                            if (candidates.Count == 0)
+                            {
+                                candidates = ViewportIntersectionCandidates(first, second);
+                                requiresApproximateConfirmation = candidates.Count != 0;
+                                if (candidates.Count != 0)
+                                    StatusText.Text = L("IntersectionVisibleFallback");
+                            }
+                        }
+                    }
+                }
+                else if (first is GeometryDocumentItem firstGeometry && second is GeometryDocumentItem secondGeometry)
                 {
                     try
                     {
                         var result = await _engine.QueryIntersectionsAsync(firstGeometry.Id, secondGeometry.Id);
                         candidates = FilterPointCandidatesToCurrentView(result.Candidates);
+                        requiresApproximateConfirmation = IsApproximateGeometryQuery(result.Quality);
                     }
                     catch (McepException exception) when (
                         exception.Error.Category == McepErrorCategory.Geometry
                         && exception.Error.Code.Contains("Unresolved", StringComparison.OrdinalIgnoreCase))
                     {
                         candidates = ViewportIntersectionCandidates(first, second);
+                        requiresApproximateConfirmation = candidates.Count != 0;
                         if (candidates.Count != 0)
                             StatusText.Text = L("IntersectionViewportFallback");
                     }
@@ -2650,6 +4039,7 @@ public partial class MainWindow : Window
                             firstFormula.Variable,
                             PlotView.Range);
                         candidates = FilterPointCandidatesToCurrentView(exact.Candidates);
+                        requiresApproximateConfirmation = IsApproximateGeometryQuery(exact.Quality);
                     }
                     catch (McepException)
                     {
@@ -2660,6 +4050,7 @@ public partial class MainWindow : Window
                     if (candidates.Count == 0)
                     {
                         candidates = ViewportIntersectionCandidates(first, second);
+                        requiresApproximateConfirmation = candidates.Count != 0;
                         if (candidates.Count != 0)
                             StatusText.Text = L("IntersectionVisibleFallback");
                     }
@@ -2680,6 +4071,7 @@ public partial class MainWindow : Window
                             var exact = await _engine.QueryFormulaGeometryIntersectionsAsync(
                                 formula.Expression, formula.Variable, geometry.Id, PlotView.Range);
                             candidates = FilterPointCandidatesToCurrentView(exact.Candidates);
+                            requiresApproximateConfirmation = IsApproximateGeometryQuery(exact.Quality);
                         }
                         catch (McepException)
                         {
@@ -2692,11 +4084,15 @@ public partial class MainWindow : Window
                     }
 
                     if (candidates.Count == 0)
+                    {
                         candidates = ViewportIntersectionCandidates(first, second);
+                        requiresApproximateConfirmation = candidates.Count != 0;
+                    }
                 }
                 else
                 {
                     candidates = ViewportIntersectionCandidates(first, second);
+                    requiresApproximateConfirmation = candidates.Count != 0;
                 }
             }
             else
@@ -2706,12 +4102,19 @@ public partial class MainWindow : Window
 
             if (generation != _commandQueryGeneration)
                 return;
-            SetCommandCandidates(candidates,
+            SetCommandCandidates(
+                candidates,
                 _constructionCommand == ConstructionCommandKind.Intersection
                     ? L("NoIntersectionView")
                     : IsLinearFunctionConstruction(_constructionCommand)
                         ? L("NoLinearFunctionSolution")
-                        : L("NoSolution"));
+                        : _constructionCommand == ConstructionCommandKind.CircleCenterTangent
+                            ? L("CircleCenterTangentNoSolution")
+                            : L("NoSolution"),
+                materializable: true,
+                requiresApproximateConfirmation: requiresApproximateConfirmation && candidates.Count != 0);
+            if (requiresApproximateConfirmation && candidates.Count != 0)
+                StatusText.Text = L("ApproximateCandidateConfirmationRequired");
         }
         catch (McepException exception)
         {
@@ -2727,6 +4130,186 @@ public partial class MainWindow : Window
             SetCommandCandidates(Array.Empty<GeometryValue>(), exception.Message);
             StatusText.Text = exception.Message;
         }
+    }
+
+    private async void FeatureOperand_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingCommandOperands || _constructionCommand is not
+            (ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint))
+            return;
+        if (_constructionCommand == ConstructionCommandKind.CurvePoint)
+            ++_curvePointEditGeneration;
+        await RefreshCommandCandidatesAsync();
+    }
+
+    private async Task RefreshFeatureCandidatesAsync()
+    {
+        _commandQueryCancellation?.Cancel();
+        _commandQueryCancellation?.Dispose();
+        _commandQueryCancellation = null;
+        var generation = ++_commandQueryGeneration;
+        if (FeatureFormulaBox.SelectedItem is not FormulaDocumentItem formula
+            || FeatureKindBox.SelectedItem is not ComboBoxItem { Tag: string kind })
+        {
+            SetCommandCandidates(Array.Empty<GeometryValue>(), L("FeatureSelectFormula"));
+            return;
+        }
+        var operation = kind switch
+        {
+            "extremum" => GeometryQueryOperation.FormulaExtremum,
+            "isolated" => GeometryQueryOperation.FormulaIsolated,
+            "hole" => GeometryQueryOperation.FormulaHole,
+            "discontinuity" => GeometryQueryOperation.FormulaDiscontinuity,
+            "asymptote" => GeometryQueryOperation.FormulaAsymptote,
+            _ => throw new InvalidOperationException("Unsupported feature kind")
+        };
+        CommandSolutionText.Text = L("Calculating");
+        CommandApplyButton.IsEnabled = false;
+        CommandOkButton.IsEnabled = false;
+        PreviousSolutionButton.IsEnabled = false;
+        NextSolutionButton.IsEnabled = false;
+
+        var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        _commandQueryCancellation = cancellation;
+        try
+        {
+            var result = await _engine.QueryFormulaFeaturesAsync(
+                operation, formula.Expression, formula.Variable, PlotView.Range, cancellation.Token);
+            if (generation != _commandQueryGeneration)
+                return;
+            var points = operation == GeometryQueryOperation.FormulaAsymptote
+                    ? result.Candidates.OfType<GeometryLineGeometry>()
+                        .Cast<GeometryValue>().ToArray()
+                : FilterPointCandidatesToCurrentView(result.Candidates);
+            var approximate = IsApproximateGeometryQuery(result.Quality);
+            SetCommandCandidates(points, L("FeatureNoPoints"),
+                requiresApproximateConfirmation: approximate && points.Count != 0);
+            if (result.Quality is GeometryQueryQuality.ExactIncomplete
+                or GeometryQueryQuality.RefinedNumericIncomplete)
+                StatusText.Text = L("FeaturePartialResults");
+            else if (approximate && points.Count != 0)
+                StatusText.Text = L("ApproximateCandidateConfirmationRequired");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            if (generation == _commandQueryGeneration)
+                SetCommandCandidates(Array.Empty<GeometryValue>(), L("FeatureSearchCancelled"));
+        }
+        catch (McepException exception)
+        {
+            if (generation != _commandQueryGeneration)
+                return;
+            SetCommandCandidates(Array.Empty<GeometryValue>(), exception.Error.Message);
+            StatusText.Text = $"{exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}";
+        }
+        catch (Exception exception)
+        {
+            if (generation != _commandQueryGeneration)
+                return;
+            SetCommandCandidates(Array.Empty<GeometryValue>(), exception.Message);
+            StatusText.Text = exception.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_commandQueryCancellation, cancellation))
+                _commandQueryCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private async Task RefreshCurvePointCandidatesAsync()
+    {
+        _commandQueryCancellation?.Cancel();
+        _commandQueryCancellation?.Dispose();
+        _commandQueryCancellation = null;
+        var generation = ++_commandQueryGeneration;
+        var coordinate = CurvePointValueBox.Text.Trim();
+        if (FeatureFormulaBox.SelectedItem is not FormulaDocumentItem formula
+            || coordinate.Length == 0)
+        {
+            SetCommandCandidates(Array.Empty<GeometryValue>(), L("CurvePointSelectValue"));
+            return;
+        }
+
+        CommandSolutionText.Text = L("Calculating");
+        CommandApplyButton.IsEnabled = false;
+        CommandOkButton.IsEnabled = false;
+        PreviousSolutionButton.IsEnabled = false;
+        NextSolutionButton.IsEnabled = false;
+        var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        _commandQueryCancellation = cancellation;
+        try
+        {
+            var result = CurvePointAxisBox.SelectedIndex == 1
+                ? await _engine.QueryFormulaIntersectionsAsync(
+                    formula.Expression, coordinate, formula.Variable, PlotView.Range, cancellation.Token)
+                : await _engine.QueryFormulaPointAtXAsync(
+                    formula.Expression, formula.Variable, coordinate, PlotView.Range, cancellation.Token);
+            if (generation != _commandQueryGeneration)
+                return;
+            var candidates = FilterPointCandidatesToCurrentView(result.Candidates);
+            var approximate = IsApproximateGeometryQuery(result.Quality);
+            SetCommandCandidates(candidates, L("CurvePointNoCandidates"),
+                requiresApproximateConfirmation: approximate && candidates.Count != 0);
+            if (result.Quality is GeometryQueryQuality.ExactIncomplete
+                or GeometryQueryQuality.RefinedNumericIncomplete)
+                StatusText.Text = L("FeaturePartialResults");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            if (generation == _commandQueryGeneration)
+                SetCommandCandidates(Array.Empty<GeometryValue>(), L("FeatureSearchCancelled"));
+        }
+        catch (McepException exception)
+        {
+            if (generation != _commandQueryGeneration)
+                return;
+            SetCommandCandidates(Array.Empty<GeometryValue>(), exception.Error.Message);
+            StatusText.Text = $"{exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}";
+        }
+        catch (Exception exception)
+        {
+            if (generation != _commandQueryGeneration)
+                return;
+            SetCommandCandidates(Array.Empty<GeometryValue>(), exception.Message);
+            StatusText.Text = exception.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_commandQueryCancellation, cancellation))
+                _commandQueryCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private async void CurvePointAxisBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingCommandOperands || _constructionCommand != ConstructionCommandKind.CurvePoint)
+            return;
+        ++_curvePointEditGeneration;
+        await RefreshCurvePointCandidatesAsync();
+    }
+
+    private async void CurvePointValueBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loadingCommandOperands || _constructionCommand != ConstructionCommandKind.CurvePoint)
+            return;
+        _commandQueryCancellation?.Cancel();
+        ++_commandQueryGeneration;
+        var edit = ++_curvePointEditGeneration;
+        SetCommandCandidates(Array.Empty<GeometryValue>(), L("CurvePointSelectValue"));
+        await Task.Delay(300);
+        if (_constructionCommand == ConstructionCommandKind.CurvePoint && edit == _curvePointEditGeneration)
+            await RefreshCurvePointCandidatesAsync();
+    }
+
+    private async void CurvePointValueBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || _constructionCommand != ConstructionCommandKind.CurvePoint)
+            return;
+        e.Handled = true;
+        ++_curvePointEditGeneration;
+        await RefreshCurvePointCandidatesAsync();
     }
 
     private async Task RefreshThreeConstraintCircleCandidatesAsync()
@@ -2761,8 +4344,17 @@ public partial class MainWindow : Window
                 : result.Quality == GeometryQueryQuality.RefinedNumericIncomplete
                     ? L("CircleBoundedNone")
                     : L("CircleNoSolution");
-            SetCommandCandidates(circles, emptyMessage);
-            if (result.HasDegenerateFamilies)
+            var exactCandidate = result.Quality is GeometryQueryQuality.Exact
+                or GeometryQueryQuality.ExactIncomplete;
+            // 数値候補も選択・作成は可能だが，commit直前に明示確認を要求する。
+            SetCommandCandidates(
+                circles,
+                emptyMessage,
+                materializable: true,
+                requiresApproximateConfirmation: !exactCandidate && circles.Length != 0);
+            if (!exactCandidate && circles.Length != 0)
+                StatusText.Text = L("CircleNumericPreviewOnly");
+            else if (result.HasDegenerateFamilies)
                 StatusText.Text = circles.Length == 0
                     ? L("CircleFamilyChangeConstraint")
                     : L("CircleFamilyPartial");
@@ -2825,14 +4417,63 @@ public partial class MainWindow : Window
         }).ToArray();
     }
 
-    private void SetCommandCandidates(IReadOnlyList<GeometryValue> candidates, string? emptyMessage = null)
+    private void SetCommandCandidates(
+        IReadOnlyList<GeometryValue> candidates,
+        string? emptyMessage = null,
+        bool materializable = true,
+        bool requiresApproximateConfirmation = false)
     {
+        // Viewport再評価やTextBoxのfocus移動で同じqueryが非同期に再発行されることがある。
+        // 以前は結果が返るたびにindex=0へ戻していたため，画面で選択したcandidateと
+        // OKでmaterializeするcandidateが食い違うraceがあった。exact sourceをkeyにして
+        // 同じcandidateが新しい結果にも存在する限りselectionを保持する。
+        var selectedKey = _selectedCommandCandidate is null
+            ? null
+            : CommandCandidateIdentity(_selectedCommandCandidate);
+
         _commandCandidates = candidates;
-        _commandCandidateIndex = candidates.Count == 0 ? -1 : 0;
+        _commandCandidateIndex = -1;
+        _selectedCommandCandidate = null;
+        if (candidates.Count != 0)
+        {
+            if (selectedKey is not null)
+            {
+                for (var index = 0; index < candidates.Count; ++index)
+                {
+                    if (!string.Equals(
+                            CommandCandidateIdentity(candidates[index]),
+                            selectedKey,
+                            StringComparison.Ordinal))
+                        continue;
+                    _commandCandidateIndex = index;
+                    break;
+                }
+            }
+
+            if (_commandCandidateIndex < 0)
+                _commandCandidateIndex = 0;
+            _selectedCommandCandidate = candidates[_commandCandidateIndex];
+        }
+
+        _commandCandidatesMaterializable = materializable;
+        _commandCandidatesRequireApproximateConfirmation = requiresApproximateConfirmation;
         PlotView.PreviewCandidates = candidates;
         PlotView.SelectedPreviewCandidateIndex = _commandCandidateIndex;
         UpdateCommandCandidateState(emptyMessage);
     }
+
+    private static string CommandCandidateIdentity(GeometryValue candidate) => candidate switch
+    {
+        GeometryPointGeometry point =>
+            $"P|{point.Point.X.ExactSource}|{point.Point.Y.ExactSource}",
+        GeometryLineGeometry line =>
+            $"L|{line.First.X.ExactSource}|{line.First.Y.ExactSource}|{line.Second.X.ExactSource}|{line.Second.Y.ExactSource}",
+        GeometrySegmentGeometry segment =>
+            $"S|{segment.Start.X.ExactSource}|{segment.Start.Y.ExactSource}|{segment.End.X.ExactSource}|{segment.End.Y.ExactSource}",
+        GeometryCircleGeometry circle =>
+            $"C|{circle.Center.X.ExactSource}|{circle.Center.Y.ExactSource}|{circle.RadiusSquared.ExactSource}",
+        _ => $"{candidate.Kind}|{candidate}"
+    };
 
     private void UpdateCommandCandidateState(string? emptyMessage = null)
     {
@@ -2843,8 +4484,8 @@ public partial class MainWindow : Window
             CommandSolutionText.Text = LF("SolutionCounter", _commandCandidateIndex + 1, count);
 
         var hasCandidate = _commandCandidateIndex >= 0 && _commandCandidateIndex < count;
-        CommandApplyButton.IsEnabled = hasCandidate && !_committingCommand;
-        CommandOkButton.IsEnabled = hasCandidate && !_committingCommand;
+        CommandApplyButton.IsEnabled = hasCandidate && _commandCandidatesMaterializable && !_committingCommand;
+        CommandOkButton.IsEnabled = hasCandidate && _commandCandidatesMaterializable && !_committingCommand;
         PreviousSolutionButton.IsEnabled = count > 1 && !_committingCommand;
         NextSolutionButton.IsEnabled = count > 1 && !_committingCommand;
         PlotView.SelectedPreviewCandidateIndex = _commandCandidateIndex;
@@ -2859,6 +4500,7 @@ public partial class MainWindow : Window
         if (_commandCandidates.Count <= 1)
             return;
         _commandCandidateIndex = (_commandCandidateIndex + delta + _commandCandidates.Count) % _commandCandidates.Count;
+        _selectedCommandCandidate = _commandCandidates[_commandCandidateIndex];
         _eventLog.Write("UI", $"Construction candidate: {_constructionCommand} {_commandCandidateIndex + 1}/{_commandCandidates.Count}");
         UpdateCommandCandidateState();
     }
@@ -2869,6 +4511,7 @@ public partial class MainWindow : Window
             || e.CandidateIndex < 0 || e.CandidateIndex >= _commandCandidates.Count)
             return;
         _commandCandidateIndex = e.CandidateIndex;
+        _selectedCommandCandidate = _commandCandidates[_commandCandidateIndex];
         _eventLog.Write("UI", $"Construction candidate clicked: {_constructionCommand} {_commandCandidateIndex + 1}/{_commandCandidates.Count}");
         UpdateCommandCandidateState();
     }
@@ -2897,58 +4540,168 @@ public partial class MainWindow : Window
         if (_committingCommand || _engine.Hello is null
             || _commandCandidateIndex < 0 || _commandCandidateIndex >= _commandCandidates.Count)
             return;
+        if (!_commandCandidatesMaterializable)
+            return;
 
+        // commit開始時点のcandidateを固定する。focus移動等で別のRefreshCommandCandidatesAsyncが
+        // 完了しても，ユーザが実際に選んだcandidateを途中で先頭へ差し替えない。
+        var candidateIndex = _commandCandidateIndex;
+        var candidate = _selectedCommandCandidate ?? _commandCandidates[candidateIndex];
+        var holeMarker = _constructionCommand == ConstructionCommandKind.FeaturePoints
+            && FeatureKindBox.SelectedItem is ComboBoxItem { Tag: "hole" };
+        var discontinuityMarker = _constructionCommand == ConstructionCommandKind.FeaturePoints
+            && FeatureKindBox.SelectedItem is ComboBoxItem { Tag: "discontinuity" };
+
+        if (_commandCandidatesRequireApproximateConfirmation)
+        {
+            var decision = MessageBox.Show(
+                this,
+                L("ApproximateConstructionConfirm"),
+                L("ApproximateConstructionConfirmTitle"),
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Warning,
+                MessageBoxResult.Cancel);
+            if (decision != MessageBoxResult.OK)
+                return;
+            _eventLog.Write(
+                "UI",
+                $"Approximate construction accepted: {_constructionCommand} candidate={candidateIndex + 1}/{_commandCandidates.Count}");
+        }
+
+        var historyBefore = CaptureHistorySnapshot();
         _committingCommand = true;
-        _eventLog.Write("UI", $"Construction commit: {_constructionCommand} candidate={_commandCandidateIndex + 1}/{_commandCandidates.Count} close={closeAfterCommit}");
+        _eventLog.Write("UI", $"Construction commit: {_constructionCommand} candidate={candidateIndex + 1}/{_commandCandidates.Count} close={closeAfterCommit}");
         UpdateCommandCandidateState();
         try
         {
-            var candidate = _commandCandidates[_commandCandidateIndex];
-            DocumentItem? created = null;
-
             if (candidate is GeometryPointGeometry point)
             {
+                var openMarker = holeMarker;
+                if (discontinuityMarker && FeatureFormulaBox.SelectedItem is FormulaDocumentItem source)
+                {
+                    try
+                    {
+                        var defined = await _engine.QueryFormulaPointAtXAsync(
+                            source.Expression, source.Variable,
+                            point.Point.X.ExactSource, PlotView.Range);
+                        openMarker = !defined.Candidates.OfType<GeometryPointGeometry>().Any(value =>
+                            value.Point.Y.ExactSource == point.Point.Y.ExactSource
+                            || value.Point.Y.Approximation is { } actual
+                                && point.Point.Y.Approximation is { } limit
+                                && Math.Abs(actual - limit) <= 1e-11 * Math.Max(1, Math.Abs(limit)));
+                    }
+                    catch (McepException exception)
+                    {
+                        _eventLog.Write("UI", $"Discontinuity marker check failed: {exception.Error.Code}");
+                    }
+                }
                 var objectId = _document.AllocateObjectId();
                 var result = await _engine.AddFreePointAsync(
                     objectId, point.Point.X.ExactSource, point.Point.Y.ExactSource);
                 ApplyGeometryMutation(result);
+                if (openMarker && FindGeometryItem(objectId) is { } created)
+                    created.IsHoleMarker = true;
                 RefreshViewport();
-                created = FindGeometryItem(objectId);
-                StatusText.Text = L("IntersectionCreated");
+                StatusText.Text = L(holeMarker ? "FeatureHoleCreated"
+                    : discontinuityMarker ? "FeatureDiscontinuityCreated"
+                    : _constructionCommand == ConstructionCommandKind.FeaturePoints
+                        ? "FeaturePointCreated"
+                        : _constructionCommand == ConstructionCommandKind.CurvePoint
+                            ? "CurvePointCreated" : "IntersectionCreated");
+            }
+            else if (candidate is GeometryLineGeometry asymptote
+                && _constructionCommand == ConstructionCommandKind.FeaturePoints)
+            {
+                var objectId = _document.AllocateObjectId();
+                var result = await _engine.AddExplicitLineAsync(
+                    objectId, asymptote.First, asymptote.Second);
+                ApplyGeometryMutation(result);
+                RefreshViewport();
+                StatusText.Text = L("FeatureAsymptoteCreated");
+            }
+            else if (candidate is GeometrySegmentGeometry
+                && _constructionCommand == ConstructionCommandKind.SegmentByTwoPoints
+                && CommandFirstBox.SelectedItem is GeometryDocumentItem firstPoint
+                && CommandSecondBox.SelectedItem is GeometryDocumentItem secondPoint
+                && firstPoint.Id != secondPoint.Id)
+            {
+                var objectId = _document.AllocateObjectId();
+                var result = await _engine.AddSegmentAsync(objectId, firstPoint.Id, secondPoint.Id);
+                ApplyGeometryMutation(result);
+                RefreshViewport();
+                StatusText.Text = L("SegmentCreated");
             }
             else if (candidate is GeometryLineGeometry line
                 && IsLinearFunctionConstruction(_constructionCommand))
             {
                 if (!CanRepresentAsFunction(line))
-                    throw new InvalidOperationException(
-                        L("VerticalLineNotFunction"));
+                {
+                    // 垂直線だけはCartesian y=f(x)へ落とせない。作図結果そのものを失わせず，
+                    // document上の独立Exact Lineとして保存する。非垂直線は従来どおりFormula化する。
+                    var objectId = _document.AllocateObjectId();
+                    var result = await _engine.AddExplicitLineAsync(
+                        objectId, line.First, line.Second);
+                    ApplyGeometryMutation(result);
+                    RefreshViewport();
+                    StatusText.Text = L("LineCreatedGeometry");
+                }
+                else
+                {
+                    var lineExpression = LineFunctionExpression(line);
+                    try
+                    {
+                        // GeometryQueryはpreview用にLineの二点を返すため，GUIで一次式へ戻すと
+                        // b+((b+m)-b)x のような正しいが冗長な式になる。documentへ保存する前に
+                        // mmCal自身の通常評価器へ一度だけ通し，canonicalな一次式へ戻す。
+                        lineExpression = await _engine.NormalizeExpressionAsync(lineExpression);
+                    }
+                    catch (McepException exception)
+                    {
+                        // 簡約は表示品質の処理なので，失敗しても正しい構築結果そのものは失わせない。
+                        _eventLog.Write(
+                            "UI",
+                            $"Line expression normalization failed: {exception.Error.Category}/{exception.Error.Code}: {exception.Error.Message}");
+                    }
 
-                var formula = _document.AddFormula(LineFunctionExpression(line), "x");
-                // 直線constructionの結果はGeometry Lineではなく通常の一次Formulaへ統一する。
-                // Auto Replot停止中でも，新規Formula自身だけは現在viewportで一度描画する。
-                await PlotItemsAsync([formula], selectedOnly: true, force: false);
-                created = formula;
-                StatusText.Text = AutoReplotEnabled
-                    ? LF("LineCreated", formula.FunctionName)
-                    : LF("LineCreatedPaused", formula.FunctionName);
+                    var formula = _document.AddFormula(lineExpression, "x");
+                    // 非垂直線は通常の一次Formulaとして保持し，既存の編集UXを維持する。
+                    await PlotItemsAsync([formula], selectedOnly: true, force: false);
+                    StatusText.Text = AutoReplotEnabled
+                        ? LF("LineCreated", formula.FunctionName)
+                        : LF("LineCreatedPaused", formula.FunctionName);
+                }
             }
             else if (candidate is GeometryCircleGeometry circle
+                && _constructionCommand == ConstructionCommandKind.CircleCenterTangent)
+            {
+                if (CommandFirstBox.SelectedItem is not GeometryDocumentItem centerPoint)
+                    throw new InvalidOperationException(L("FirstOperandPoint"));
+                var circleId = _document.AllocateObjectId();
+                var radiusSource = circle.PositiveRadius?.ExactSource
+                    ?? $"sqrt[({circle.RadiusSquared.ExactSource})]";
+                var circleResult = await _engine.AddCircleByCenterRadiusAsync(
+                    circleId, centerPoint.Id, radiusSource);
+                ApplyGeometryMutation(circleResult);
+                RefreshViewport();
+                StatusText.Text = L("CircleCenterTangentCreated");
+            }
+            else if (candidate is GeometryCircleGeometry threeConstraintCircle
                 && _constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
             {
                 var centerId = _document.AllocateObjectId();
                 var centerResult = await _engine.AddFreePointAsync(
-                    centerId, circle.Center.X.ExactSource, circle.Center.Y.ExactSource);
+                    centerId, threeConstraintCircle.Center.X.ExactSource, threeConstraintCircle.Center.Y.ExactSource);
                 ApplyGeometryMutation(centerResult);
 
                 var circleId = _document.AllocateObjectId();
                 try
                 {
-                    var radiusSource = $"sqrt[({circle.RadiusSquared.ExactSource})]";
+                    var radiusSource = threeConstraintCircle.PositiveRadius?.ExactSource
+                        ?? $"sqrt[({threeConstraintCircle.RadiusSquared.ExactSource})]";
                     var circleResult = await _engine.AddCircleByCenterRadiusAsync(
                         circleId, centerId, radiusSource);
                     ApplyGeometryMutation(circleResult);
                     RefreshViewport();
-                    created = FindGeometryItem(circleId);
                     StatusText.Text = L("CircleThreeCreated");
                 }
                 catch
@@ -2970,13 +4723,15 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException(L("CandidateCannotMaterialize"));
             }
 
+            if (_commandCandidatesRequireApproximateConfirmation)
+                StatusText.Text = L("ApproximateConstructionAccepted");
+
+            RecordHistoryChange(historyBefore);
+
             if (closeAfterCommit)
             {
                 EndConstructionCommand(restoreEditor: false);
-                if (created is not null)
-                    SelectSingleItem(created);
-                else
-                    UpdateSelectionState();
+                ClearObjectSelection();
             }
         }
         catch (McepException exception)
@@ -3031,15 +4786,21 @@ public partial class MainWindow : Window
         _constructionCommand = ConstructionCommandKind.None;
         _eventLog.Write("UI", $"Construction end: {endedCommand}");
         ++_commandQueryGeneration;
+        ++_curvePointEditGeneration;
         _commandCandidates = Array.Empty<GeometryValue>();
         _commandCandidateIndex = -1;
+        _selectedCommandCandidate = null;
+        _commandCandidatesMaterializable = true;
+        _commandCandidatesRequireApproximateConfirmation = false;
         _commandNextOperandIndex = 0;
         _committingCommand = false;
         CommandPanel.Visibility = Visibility.Collapsed;
         StandardCommandOperandsPanel.Visibility = Visibility.Visible;
+        FeatureOperandsPanel.Visibility = Visibility.Collapsed;
         ThreeConstraintOperandsPanel.Visibility = Visibility.Collapsed;
         CommandFirstBox.ItemsSource = null;
         CommandSecondBox.ItemsSource = null;
+        FeatureFormulaBox.ItemsSource = null;
         _loadingThreeConstraintControls = true;
         try
         {
@@ -3056,9 +4817,14 @@ public partial class MainWindow : Window
         }
         _threeConstraintNextSlot = 0;
         PlotView.CommandPreviewActive = false;
+        PlotView.AllowWorldClickDuringConstruction = false;
+        PlotView.Cursor = null;
+        PointerToolButton.IsChecked = true;
+        SegmentToolButton.IsChecked = false;
         PlotView.AxisPickingEnabled = false;
         PlotView.PreviewCandidates = Array.Empty<GeometryValue>();
         PlotView.SelectedPreviewCandidateIndex = -1;
+        SyncViewportInteractionState();
         if (restoreEditor)
             UpdateSelectionState();
         else
@@ -3074,15 +4840,47 @@ public partial class MainWindow : Window
             return;
 
         _eventLog.Write("UI", $"Viewport click: tool={_toolMode} point=({e.Point.X:G12},{e.Point.Y:G12})");
+        var historyBefore = CaptureHistorySnapshot();
         try
         {
+            if (_constructionCommand == ConstructionCommandKind.SegmentByTwoPoints)
+            {
+                var chosen = FindPointNear(e.Point, 8.0);
+                if (chosen is null)
+                {
+                    var pointId = await CreateFreePointAsync(e.Point);
+                    chosen = FindGeometryItem(pointId);
+                    var first = CommandFirstBox.SelectedItem;
+                    var second = CommandSecondBox.SelectedItem;
+                    _loadingCommandOperands = true;
+                    try
+                    {
+                        var points = PointConstructionOptions();
+                        CommandFirstBox.ItemsSource = points;
+                        CommandSecondBox.ItemsSource = points;
+                        CommandFirstBox.SelectedItem = first;
+                        CommandSecondBox.SelectedItem = second;
+                    }
+                    finally
+                    {
+                        _loadingCommandOperands = false;
+                    }
+                    RecordHistoryChange(historyBefore);
+                }
+                if (chosen is not null)
+                {
+                    TryAssignCommandOperand(chosen);
+                    if (CommandSecondBox.SelectedItem is null)
+                        StatusText.Text = L("SelectSecondSegmentPoint");
+                }
+                return;
+            }
             switch (_toolMode)
             {
                 case PlotToolMode.Point:
                 {
-                    var id = await CreateFreePointAsync(e.Point);
-                    if (FindGeometryItem(id) is { } item)
-                        SelectSingleItem(item);
+                    await CreateFreePointAsync(e.Point);
+                    ClearObjectSelection();
                     StatusText.Text = L("PointCreated");
                     break;
                 }
@@ -3100,6 +4898,7 @@ public partial class MainWindow : Window
                     await HandleBinaryConstructionClickAsync(e.Point, _toolMode);
                     break;
             }
+            RecordHistoryChange(historyBefore);
         }
         catch (McepException exception)
         {
@@ -3148,14 +4947,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        var historyBefore = CaptureHistorySnapshot();
         try
         {
-            var id = await CreateFreePointAsync(x, y);
+            await CreateFreePointAsync(x, y);
             NewPointXBox.Clear();
             NewPointYBox.Clear();
-            if (FindGeometryItem(id) is { } item)
-                SelectSingleItem(item);
+            ClearObjectSelection();
             NewPointXBox.Focus();
+            RecordHistoryChange(historyBefore);
             StatusText.Text = L("PointCreated");
         }
         catch (McepException exception)
@@ -3234,6 +5034,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        var historyBefore = CaptureHistorySnapshot();
         try
         {
             var id = await CreateFreePointAsync(x, y);
@@ -3241,6 +5042,7 @@ public partial class MainWindow : Window
             NewCircleCenterXBox.Clear();
             NewCircleCenterYBox.Clear();
             NewCircleRadiusBox.Focus();
+            RecordHistoryChange(historyBefore);
             StatusText.Text = L("CenterCreatedPrompt");
         }
         catch (McepException exception)
@@ -3283,6 +5085,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        var historyBefore = CaptureHistorySnapshot();
         try
         {
             var objectId = _document.AllocateObjectId();
@@ -3291,8 +5094,8 @@ public partial class MainWindow : Window
             RefreshViewport();
             NewCircleRadiusBox.Clear();
             SetToolMode(PlotToolMode.Pointer);
-            if (FindGeometryItem(objectId) is { } item)
-                SelectSingleItem(item);
+            ClearObjectSelection();
+            RecordHistoryChange(historyBefore);
             StatusText.Text = L("CircleCreated");
         }
         catch (McepException exception)
@@ -3331,9 +5134,8 @@ public partial class MainWindow : Window
         };
         ApplyGeometryMutation(result);
         RefreshViewport();
+        ClearObjectSelection();
 
-        if (FindGeometryItem(objectId) is { } item)
-            SelectSingleItem(item);
         StatusText.Text = mode switch
         {
             PlotToolMode.Circle => L("CircleCreated"),
@@ -3423,6 +5225,7 @@ public partial class MainWindow : Window
 
     private void PlotView_UserRangeChanged(object? sender, PlotViewRangeChangedEventArgs e)
     {
+        _activeSession.ViewRange = e.Range;
         if (!_suppressDirtyTracking)
             MarkDocumentDirty();
         _plotCancellation?.Cancel();
@@ -3430,10 +5233,12 @@ public partial class MainWindow : Window
 
         // Formulaを含む交点候補はcurrent-view限定である。navigation中は古い範囲の
         // 候補を確定できないよう一旦無効化し，再sampling完了後に再計算する。
-        if (_constructionCommand == ConstructionCommandKind.Intersection
-            && (CommandFirstBox.SelectedItem is FormulaDocumentItem
-                || CommandSecondBox.SelectedItem is FormulaDocumentItem))
+        if ((_constructionCommand == ConstructionCommandKind.Intersection
+                && (CommandFirstBox.SelectedItem is FormulaDocumentItem
+                    || CommandSecondBox.SelectedItem is FormulaDocumentItem))
+            || _constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
         {
+            _commandQueryCancellation?.Cancel();
             ++_commandQueryGeneration;
             SetCommandCandidates(
                 Array.Empty<GeometryValue>(),
@@ -3456,9 +5261,10 @@ public partial class MainWindow : Window
         if (!e.InteractionCompleted)
             return;
 
-        _eventLog.Write(
-            "UI",
-            $"Viewport {e.InteractionKind}: X=[{e.Range.XMinimum:G10},{e.Range.XMaximum:G10}] Y=[{e.Range.YMinimum:G10},{e.Range.YMaximum:G10}]");
+        // navigation eventそのものは大量に発生するため記録しない。最後の操作だけ保持し，
+        // debounce後に実際の再評価を開始する時点でSystem Logへ1件だけ出す。
+        _pendingViewportReplotInteraction = e.InteractionKind;
+        _pendingViewportReplotRange = e.Range;
         if (AutoReplotEnabled)
             _viewReplotTimer.Start();
         else
@@ -3477,7 +5283,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        LogPendingViewportReplot();
         await PlotAllAsync();
+    }
+
+    private void LogPendingViewportReplot()
+    {
+        if (_pendingViewportReplotInteraction is not { } interaction)
+            return;
+        var range = _pendingViewportReplotRange;
+        _eventLog.Write(
+            "UI",
+            $"Viewport {interaction}: X=[{range.XMinimum:G10},{range.XMaximum:G10}] Y=[{range.YMinimum:G10},{range.YMaximum:G10}]");
+        _pendingViewportReplotInteraction = null;
     }
 
     private async void RangeBox_KeyDown(object sender, KeyEventArgs e)
@@ -3507,7 +5325,6 @@ public partial class MainWindow : Window
             .ToArray();
         PlotView.GeometryItems = _document.Items
             .OfType<GeometryDocumentItem>()
-            .Where(item => item.IsVisible)
             .ToArray();
         PlotView.DisplayItems = _document.Items
             .Where(item => item.IsVisible
@@ -3518,20 +5335,46 @@ public partial class MainWindow : Window
     private DocumentItem[] SelectedItems() =>
         ObjectList.SelectedItems.Cast<DocumentItem>().ToArray();
 
-    private void SelectSingleItem(DocumentItem item)
+    private void ClearObjectSelection()
     {
+        _unselectedEditingItem = null;
         _suppressSelectionChanged = true;
         try
         {
             ObjectList.UnselectAll();
-            ObjectList.SelectedItem = item;
         }
         finally
         {
             _suppressSelectionChanged = false;
         }
+        _editingItem = null;
         UpdateSelectionState();
     }
+
+    private void BeginUnselectedItemEditor(DocumentItem item)
+    {
+        // 新規Function/Parametricは入力欄を開く必要があるが，作成したobject自体は
+        // selectionには入れない。selectionとeditor focusを分離して，作成直後の
+        // Viewport/Object listをneutralな状態に保つ。
+        _suppressSelectionChanged = true;
+        try
+        {
+            ObjectList.UnselectAll();
+        }
+        finally
+        {
+            _suppressSelectionChanged = false;
+        }
+
+        _unselectedEditingItem = item;
+        _editingItem = item;
+        SyncViewportInteractionState();
+        LoadEditor(item, 1);
+        DeleteItemButton.IsEnabled = false;
+        MoveObjectUpButton.IsEnabled = false;
+        MoveObjectDownButton.IsEnabled = false;
+    }
+
 
     private bool TryReadRange(out PlotViewRange range)
     {
@@ -3617,6 +5460,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        LogPendingViewportReplot();
         await PlotAllAsync();
     }
 
@@ -3626,21 +5470,134 @@ public partial class MainWindow : Window
         await ForceReplotAllAsync();
     }
 
+    private async void ShowAllMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await SetAllItemsVisibilityAsync(true);
+
+    private async void HideAllMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await SetAllItemsVisibilityAsync(false);
+
+    private async void ResetViewMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        CommitEditor();
+        var initial = PlotView.FitRangeToViewport(InitialViewRange);
+        var changed = PlotView.Range != initial;
+        _viewReplotTimer.Stop();
+        _pendingViewportReplotInteraction = null;
+        if (changed)
+        {
+            _plotCancellation?.Cancel();
+            PlotView.Range = initial;
+            _activeSession.ViewRange = PlotView.Range;
+            MarkDocumentDirty();
+        }
+        UpdateRangeBoxes(PlotView.Range);
+        StatusText.Text = L("ResetViewStatus");
+        _eventLog.Write("UI", $"Reset view: changed={changed}");
+        if (!changed || !AutoReplotEnabled || _engine.Hello is null)
+            return;
+        if (_plotBusy)
+            _viewReplotTimer.Start();
+        else
+            await PlotAllAsync();
+    }
+
+    private void ShowAxesMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        _activeSession.ShowAxes = ShowAxesMenuItem.IsChecked;
+        PlotView.ShowAxes = _activeSession.ShowAxes;
+        MarkDocumentDirty();
+        _eventLog.Write("UI", $"Axes: {(_activeSession.ShowAxes ? "ON" : "OFF")}");
+    }
+
+    private void ShowGridMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        _activeSession.ShowGrid = ShowGridMenuItem.IsChecked;
+        PlotView.ShowGrid = _activeSession.ShowGrid;
+        MarkDocumentDirty();
+        _eventLog.Write("UI", $"Grid: {(_activeSession.ShowGrid ? "ON" : "OFF")}");
+    }
+
+    private async Task SetAllItemsVisibilityAsync(bool visible)
+    {
+        CommitEditor();
+        var changed = _document.Items.Where(item => item.IsVisible != visible).ToArray();
+        if (changed.Length == 0)
+            return;
+
+        var historyBefore = CaptureHistorySnapshot();
+        foreach (var item in changed)
+            item.IsVisible = visible;
+        RecordHistoryChange(historyBefore);
+        _eventLog.Write("UI", $"{(visible ? "Show" : "Hide")} all: changed={changed.Length}");
+
+        if (!visible)
+        {
+            _viewReplotTimer.Stop();
+            _plotCancellation?.Cancel();
+            RefreshViewport();
+            StatusText.Text = L("HideAllStatus");
+            return;
+        }
+
+        RefreshViewport();
+        StatusText.Text = L("ShowAllStatus");
+        if (!AutoReplotEnabled || _engine.Hello is null
+            || !changed.Any(IsPlotExpressionItem))
+            return;
+
+        // 再表示でFunctionの組合せが変わった場合も，既存のPlot cache判定を通す。
+        if (_plotBusy)
+            _viewReplotTimer.Start();
+        else
+            await PlotAllAsync();
+    }
+
+    private static bool IsTextEditingFocus(IInputElement? focused)
+    {
+        // TextBox内のDeleteは文字編集を優先する。ComboBoxもeditableなものだけ同様。
+        if (focused is TextBox)
+            return true;
+        if (focused is ComboBox comboBox && comboBox.IsEditable)
+            return true;
+        return focused is PasswordBox;
+    }
+
     private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
+            if (PlotView.ExportRangeSelectionActive)
+            {
+                PlotView.CancelExportRangeSelection();
+                return;
+            }
             _viewReplotTimer.Stop();
             _plotCancellation?.Cancel();
             PlotView.CancelInteraction();
             SetToolMode(PlotToolMode.Pointer);
-            _eventLog.Write("UI", "Escape: current operation cancelled");
+            ClearObjectSelection();
+            _eventLog.Write("UI", "Escape: current operation cancelled; selection cleared");
             StatusText.Text = L("Cancelled");
             return;
         }
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
+            if (e.Key == Key.Z)
+            {
+                e.Handled = true;
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                    await RedoAsync();
+                else
+                    await UndoAsync();
+                return;
+            }
+            if (e.Key == Key.Y)
+            {
+                e.Handled = true;
+                await RedoAsync();
+                return;
+            }
             if (e.Key == Key.N)
             {
                 e.Handled = true;
@@ -3668,7 +5625,40 @@ public partial class MainWindow : Window
             }
         }
 
-        if (e.Key != Key.F5)
+        if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None
+            && _constructionCommand == ConstructionCommandKind.None
+            && SelectedItems().Length != 0
+            && !IsTextEditingFocus(Keyboard.FocusedElement))
+        {
+            e.Handled = true;
+            await DeleteSelectedItemsAsync();
+            return;
+        }
+
+        // F10は環境によってKey.Systemとして届く（メニューバーの既定キー）。
+        var shortcutKey = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (shortcutKey == Key.F9 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            await SetAllItemsVisibilityAsync(true);
+            return;
+        }
+
+        if (shortcutKey == Key.F10 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            await SetAllItemsVisibilityAsync(false);
+            return;
+        }
+
+        if (shortcutKey == Key.F4 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            RepeatLastCommand();
+            return;
+        }
+
+        if (shortcutKey != Key.F5)
             return;
 
         e.Handled = true;
@@ -3679,6 +5669,7 @@ public partial class MainWindow : Window
     private Task ForceReplotAllAsync()
     {
         _viewReplotTimer.Stop();
+        LogPendingViewportReplot();
         return PlotItemsAsync(_document.VisiblePlotItems().ToArray(), selectedOnly: false, force: true);
     }
 
@@ -3688,7 +5679,10 @@ public partial class MainWindow : Window
             return;
 
         _engineRestarting = true;
-        _eventLog.Write("UI", "Force Engine Restart requested");
+        UpdateUndoRedoState();
+        _eventLog.Write(
+            "UI",
+            $"Force Engine Restart requested; doc={_activeSession.Id}; engine={_engine.ProcessId?.ToString() ?? "-"}");
         ForceEngineRestartMenuItem.IsEnabled = false;
         _viewReplotTimer.Stop();
         _plotCancellation?.Cancel();
@@ -3702,9 +5696,13 @@ public partial class MainWindow : Window
             var restored = await RestoreGeometryToEngineAsync();
             var hello = _engine.Hello!;
             _engineInfoText = $"mmCal {hello.EngineVersion} / MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}";
-            _eventLog.Write("ENGINE", $"Engine restart complete; mmCal {hello.EngineVersion}; MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}; restored={restored}");
+            _eventLog.Write(
+                "ENGINE",
+                $"Engine restart complete; doc={_activeSession.Id}; engine={_engine.ProcessId?.ToString() ?? "-"}; " +
+                $"mmCal {hello.EngineVersion}; MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}; restored={restored}");
             AddObjectButton.IsEnabled = true;
             AddFunctionButton.IsEnabled = true;
+            UpdateUndoRedoState();
             RefreshViewport();
             UpdateSelectionState();
             StatusText.Text = restored == 0
@@ -3720,6 +5718,7 @@ public partial class MainWindow : Window
         {
             _engineRestarting = false;
             ForceEngineRestartMenuItem.IsEnabled = true;
+            UpdateUndoRedoState();
         }
     }
 

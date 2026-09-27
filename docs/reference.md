@@ -3,7 +3,7 @@
 This document is the detailed specification of **mmCal as implemented**.
 For a user-oriented introduction, see the root-level `README.md`.
 
-> Target: **v1.6.0**
+> Target: **v1.6.1**
 
 This document changes with each version; retrieve older versions from the Git history when needed.
 
@@ -1006,7 +1006,7 @@ factorint[360] -> {{2, 3}, {3, 2}, {5, 1}}
 totient[9]     -> 6
 ```
 
-`isprime` is deterministic on `0 <= n <= 2^64-1` using strong Miller-Rabin bases whose proven range covers all `uint64` values. `factorint` / `totient` also accept BigInt values, combining small-prime stripping, bounded Brent-Pollard-Rho, deterministic `uint64` primality, and Pocklington certificates. If splitting or exact prime certification cannot be completed within the bounded work budget, evaluation remains unevaluated rather than accepting a probable prime. `factorint[n]` returns `{{prime, exponent}, ...}`; negative inputs include `{-1,1}`, `factorint[1] -> {}`, and `factorint[0]` is a DomainError. Normal argument evaluation is preserved, so `factorint[50!]` and factoring the already-materialized `50!` BigInt produce the same result; correctness does not depend on a syntax-only factorial fast path.
+`isprime` is deterministic on `0 <= n <= 2^64-1` using strong Miller-Rabin bases whose proven range covers all `uint64` values. `factorint` / `totient` also accept BigInt values, combining small-prime stripping, bounded Brent-Pollard-Rho, deterministic `uint64` primality, and Pocklington certificates. If splitting or exact prime certification cannot be completed within the bounded work budget, evaluation remains unevaluated rather than accepting a probable prime and emits a specific `<function>::held` Warning. `isprime` / `nextprime` / `prevprime` likewise emit that diagnostic when the integer is outside their current certified backend. `factorint[n]` returns `{{prime, exponent}, ...}`; negative inputs include `{-1,1}`, `factorint[1] -> {}`, and `factorint[0]` is a DomainError. Normal argument evaluation is preserved, so `factorint[50!]` and factoring the already-materialized `50!` BigInt produce the same result; correctness does not depend on a syntax-only factorial fast path.
 
 ---
 
@@ -1028,7 +1028,7 @@ N[gamma[1/3],20]
 -> 2.6789385347077476337
 ```
 
-General real arguments use Stirling–Bernoulli with a rigorous remainder bound; negative real arguments use reflection.
+General real arguments use Stirling–Bernoulli with a rigorous remainder bound; negative real arguments use reflection. At high precision, the planner balances the recurrence shift against a precision-dependent Stirling order and lazily generates additional exact even Bernoulli numbers beyond the fixed fast table. This removes the former 500-to-600-decimal-digit cliff; requests beyond the bounded dynamic-order/shift planner remain explicit backend limitations rather than overflow.
 Non-positive integer poles produce DomainError. For exact complex input, `N` applies recurrence shifts into a suitable right half-plane and evaluates a `ComplexInterval` Stirling expansion with an explicit remainder bound.
 
 ```text
@@ -1723,6 +1723,8 @@ Perfect-power reconstruction for univariate Rational polynomials has no fixed ex
 
 `fullSimplify` performs bounded candidate search with structural-hash memoization that still checks structural equality on collisions. Before constructing expansion-based candidates it computes a saturating term-count forecast and skips candidates above `min(4096,max(64,16*nodeCount))`. A shorter expression is not preferred if obtaining it changes the domain.
 
+Direct `expand` has its own 4096-term materialization guard. If that guard is reached, the unexpanded remainder is preserved and `expand::held` is emitted; an unchanged value is therefore distinguishable from a successfully completed no-op.
+
 ```text
 fullSimplify[(x^2-1)/(x-1)]
 -> original hole preserved
@@ -2115,7 +2117,7 @@ Major exact rules currently implemented:
 - Rational powers of affine bases; exponent `-1` is mapped to Log
 - Rational functions with Rational coefficients. Linear/quadratic factors use exact partial fractions, including repeated irreducible quadratics `(a x^2+b x+c)^k` through an exact completing-the-square recurrence. Denominators containing factors of degree three or higher use a Q[x] square-free decomposition plus Hermite reduction. Low-to-medium-degree square-free remainders use Lazard-Rioboo-Trager to group algebraic residues as `Q(z),S(z,x)`; after revalidating the source identity they materialize as `sum_a a log[S(a,x)]`. If LRT stops, the exact fallback is a pole-by-pole algebraic-log sum over certified complex `root[...,k,Complex]` values with residues `P(r)/Q'(r)`. Elementary reverse-chain rules run first so compact `atan/asin` forms are preferred when available. Above degree 12 mmCal avoids the dense partial-fraction linear system and separates the pairwise-coprime `f_i^k` blocks from Yun decomposition by exact polynomial CRT. The former degree-12 value is an algorithm-selection threshold for compact partial-fraction output, not a user-visible solvability boundary. Polynomial-conversion, algebraic-degree, and shared integration budgets control the higher-degree path. Forms such as `x^m/(1+x^n)` may still use a `hypergeometric2F1` primitive when appropriate
 - Quadratic inverse-square-root forms with provably positive Rational scale, plus `sqrt[q(x)]` primitives for exact Rational quadratics `q(x)`
-- Finite Fourier reduction for `sin^m/cos^n`; mixed products and low-order pure powers may be expanded explicitly through positive integer total degree 256. Pure `sin[x]^n` / `cos[x]^n` above 256 switch to the standard reduction recurrence under the shared integration budget rather than a fixed degree cap
+- Finite Fourier reduction for `sin^m/cos^n`; mixed products and low-order pure powers may be expanded explicitly through positive integer total degree 256. Pure `sin[x]^n` / `cos[x]^n` above 256 switch to the standard reduction recurrence under the shared integration budget rather than a fixed degree cap. Recurrence coefficients are accumulated into one flat exact sum, avoiding a deep result/formatter tree at the 256-to-257 boundary
 - Negative integer powers of `sin[u]` / `cos[u]` through the standard `csc/sec` reduction recurrences, with no fixed 256-order cap; iteration work is controlled by the shared integration budget
 - Positive integer powers of `tan/cot/sec/csc` through the standard reduction formulas, with no fixed 256-order cap; iteration work is controlled by the shared integration budget
 - Exact noninteger Rational powers of `sin[theta]` and `cos[theta]` for affine `theta=a x+b`, reduced to local principal-branch `hypergeometric2F1` forms. This includes `sqrt[sin[theta]]` and `sqrt[cos[theta]]`. The result is an antiderivative on a connected region where the sign of the trigonometric base is fixed; mmCal does not synthesize a global Piecewise phase correction across sign changes. A symbolic `a` is treated at its generic nonzero value
@@ -2508,7 +2510,7 @@ nintegrate[x^2,{x,0,1},12]
 -> 0.333333333333
 ```
 
-Internally, the interval is normalized with `x=a+(b-a)t`. Newton–Cotes quadrature on exact Rational grids is combined with certified bounds on higher derivatives to enclose the quadrature error.
+Internally, the interval is centered with `x=(a+b)/2+((b-a)/2)t`, `t in [-1,1]`. A certified degree-16 centered-Taylor rule canonicalizes every repeated derivative, then subdivides the normalized interval adaptively until each panel's exact Rational remainder fits its width-proportional share of the global tolerance. Expressions whose derivative tower cannot be materialized use a similarly adaptive nine-point Newton–Cotes fallback. Certified and information error bounds are accumulated separately; no single derivative bound is forced over the whole interval. The Gaussian corpus on `[-1,1]`, `[-5,5]`, and `[-10,10]` is certified through this local-error path itself.
 
 This is not a `double`-based Simpson calculation that returns a value because it merely appears close. A result is returned only when the final rounding is uniquely determined. For finite-precision bounds or integrands, `CertifiedEnclosure` and `InformationEnclosure` are integrated in parallel, preventing the result from claiming more information than its inputs. Held `N[...]` subexpressions retain the same information limit.
 The third argument `digits` counts fractional decimal places. Thus, when the input information is sufficient, a large integer part does not reduce the requested number of decimal places. If finite-precision input information is the tighter limit, the output is capped by that information instead.

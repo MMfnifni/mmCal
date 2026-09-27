@@ -202,6 +202,21 @@ void runPlotAnalysisTests(TestRunner& tests) {
     tests.expect(unresolvedSelfPower.samplingSafety == plot::PlotSamplingSafety::UnsupportedDiscontinuity,
         "PlotAnalysis: x^x with negative bases fails safely instead of dropping isolated integer-exponent points");
 
+    const auto reciprocalPowerPositive = analyze("x^(1/x)", "0", "3");
+    tests.expect(reciprocalPowerPositive.domain.coverage == PlotDomainCoverage::Complete
+            && reciprocalPowerPositive.domain.intervals.size() == 1
+            && intervalText(reciprocalPowerPositive.domain.intervals.front()) == "(0, 3]",
+        "PlotAnalysis: x^(1/x) proves the positive branch while excluding its undefined origin");
+
+    const auto reciprocalPowerMixed = analyze("x^(1/x)", "-3", "3");
+    tests.expect(reciprocalPowerMixed.samplingSafety == plot::PlotSamplingSafety::Safe
+            && reciprocalPowerMixed.domain.coverage == PlotDomainCoverage::Partial
+            && reciprocalPowerMixed.domain.intervals.size() == 3
+            && intervalText(reciprocalPowerMixed.domain.intervals[0]) == "[-1, -1]"
+            && intervalText(reciprocalPowerMixed.domain.intervals[1]) == "[-1/2, -1/2]"
+            && intervalText(reciprocalPowerMixed.domain.intervals[2]) == "(0, 3]",
+        "PlotAnalysis: x^(1/x) keeps negative isolated points separate and labels finite coverage partial");
+
     const auto squareRoot = analyze("sqrt[x]", "-3", "3");
     tests.expect(squareRoot.domain.coverage == PlotDomainCoverage::Complete
             && squareRoot.domain.intervals.size() == 1,
@@ -249,6 +264,54 @@ void runPlotAnalysisTests(TestRunner& tests) {
     tests.expect(numericTangent.domain.coverage == PlotDomainCoverage::Complete
             && numericTangent.domain.intervals.size() == 7,
         "PlotAnalysis: tan enumerates periodic poles inside finite numeric viewport bounds");
+
+    const auto squaredTangent = analyze("tan[x]^2", "-4", "4");
+    tests.expect(squaredTangent.domain.coverage == PlotDomainCoverage::Complete
+            && squaredTangent.samplingSafety == plot::PlotSamplingSafety::Safe
+            && squaredTangent.domain.intervals.size() == 3
+            && hasLandmark(squaredTangent, "-Pi/2", PlotLandmarkKind::Pole)
+            && hasLandmark(squaredTangent, "Pi/2", PlotLandmarkKind::VerticalAsymptote),
+        "PlotAnalysis: positive integer power of tan retains certified poles in numeric viewport");
+
+    const auto compoundDenominator = analyze("1/(x*sin[x])", "-4", "4");
+    tests.expect(compoundDenominator.domain.coverage == PlotDomainCoverage::Complete
+            && compoundDenominator.domain.intervals.size() == 4
+            && hasLandmark(compoundDenominator, "0", PlotLandmarkKind::Pole)
+            && hasLandmark(compoundDenominator, "Pi", PlotLandmarkKind::VerticalAsymptote),
+        "PlotAnalysis: linear-times-sine denominator cuts every zero and the shared double pole");
+
+    const auto displacedFactor = analyze("1/((x-1)*sin[x])", "-4", "4");
+    tests.expect(displacedFactor.domain.coverage == PlotDomainCoverage::Complete
+            && displacedFactor.domain.intervals.size() == 5
+            && hasLandmark(displacedFactor, "1", PlotLandmarkKind::Pole),
+        "PlotAnalysis: the extra linear denominator zero also cuts its own branch");
+
+    const auto shiftedTangentNumeric = analyze("tan[x]+1", "-4", "4");
+    tests.expect(shiftedTangentNumeric.samplingSafety == plot::PlotSamplingSafety::Safe
+            && shiftedTangentNumeric.domain.intervals.size() == 3,
+        "PlotAnalysis: nested periodic cuts also work for numeric request endpoints");
+
+    const auto shiftedReciprocal = analyze("1/x+100", "-16.659", "11.109");
+    tests.expect(shiftedReciprocal.domain.coverage == PlotDomainCoverage::Complete
+            && hasLandmark(shiftedReciprocal, "0", PlotLandmarkKind::Pole),
+        "PlotAnalysis: adding a finite term preserves the reciprocal pole and its sampling hint");
+
+    const auto gamma = analyze("gamma[x]", "-4", "4");
+    tests.expect(gamma.domain.coverage == PlotDomainCoverage::Complete
+            && gamma.domain.intervals.size() == 5
+            && hasLandmark(gamma, "-4", PlotLandmarkKind::Pole)
+            && hasLandmark(gamma, "0", PlotLandmarkKind::VerticalAsymptote),
+        "PlotAnalysis: Gamma splits every nonpositive integer pole in the viewport");
+
+    const auto affineGamma = analyze("gamma[2x+1]", "-2", "2");
+    tests.expect(affineGamma.domain.coverage == PlotDomainCoverage::Complete
+            && affineGamma.domain.intervals.size() == 4
+            && hasLandmark(affineGamma, "-1/2", PlotLandmarkKind::Pole),
+        "PlotAnalysis: affine Gamma arguments invert integer poles exactly");
+
+    const auto nestedGamma = analyze("gamma[sin[x]]", "-4", "4");
+    tests.expect(nestedGamma.samplingSafety == plot::PlotSamplingSafety::UnsupportedDiscontinuity,
+        "PlotAnalysis: Gamma with an unproved pole preimage remains safe from interpolation");
 
 
     const auto affineTangent = analyze("tan[2x+Pi/4]", "-Pi", "Pi");

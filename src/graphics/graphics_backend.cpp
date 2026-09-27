@@ -95,7 +95,7 @@ GraphicsRenderResult renderGraphics(
         return GraphicsRenderResult{GraphicsRenderStatus::RenderFailed, std::nullopt};
     }
     case GraphicsFormat::Pdf: {
-        auto rendered = renderPdf(scene);
+        auto rendered = renderPdf(scene, options.pdf);
         if (rendered)
             return GraphicsRenderResult{GraphicsRenderStatus::Success, std::move(rendered.pdf)};
         if (rendered.status == PdfRenderStatus::InvalidScene)

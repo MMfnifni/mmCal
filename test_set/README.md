@@ -2,7 +2,7 @@
 
 このディレクトリは，mmCal の public CLI を介して exact arithmetic，symbolic evaluation，certified numerical evaluation，calculus，special functions，matrix/statistics，definedness/error semantics を横断確認するブラックボックステスト集合である。
 
-テストファイルは10本へ整理しており，v1.6.0時点では合計2512ケースである。certified numerical audit，performance/capability監査，微積分・仮定推論，exact FFT等で見つかった回帰を継続して追加する。
+テストファイルは10本へ整理しており，v1.6.1時点では合計2559ケースである。certified numerical audit，performance/capability監査，微積分・仮定推論，exact FFT等で見つかった回帰を継続して追加する。
 
 ## 実行方法
 
@@ -20,7 +20,7 @@ CLI自動処理contractは，通常の対話protocolとは別に検証する。
 py cli_automation_tests.py --exe "..\..\build\x64\Release\mmCal.exe"
 ```
 
-このtestは `--eval`，`--batch`，stdout/stderr分離，終了code，batchのsession保持とerror後継続，巨大Parser入力が `ResourceLimitError` で安全に停止することを確認する。
+このtestは `--eval`，`--batch`，`--version`，stdout/stderr分離，held-result Warning，終了code，batchのsession保持とerror後継続，巨大Parser入力が `ResourceLimitError` で安全に停止することを確認する。
 
 ## ファイル構成
 
@@ -30,14 +30,14 @@ py cli_automation_tests.py --exe "..\..\build\x64\Release\mmCal.exe"
 | `test01_legacy_numeric.txt` | statistics，matrix/linear algebra | 353 |
 | `test02_legacy_errors.txt` | 旧error/exception回帰 | 165 |
 | `test03_language_runtime.txt` | core syntax，angle mode，numeric lexer，history，iteration，variables | 161 |
-| `test04_exact_arithmetic_algebra.txt` | BigInt/Rational，exact complex/algebraic，number theory，number fields，cyclotomic FFT | 241 |
-| `test05_approximation_certification.txt` | `N`，Precision/Accuracy，explain，InformationEnclosure，branch/backend audit | 170 |
-| `test06_calculus_solver.txt` | symbolic/numerical calculus，Solve，Lambert W，Series / toNormal，Plot/Rule/記号和積 | 460 |
+| `test04_exact_arithmetic_algebra.txt` | BigInt/Rational，exact complex/algebraic，number theory，number fields，cyclotomic FFT | 270 |
+| `test05_approximation_certification.txt` | `N`，Precision/Accuracy，explain，InformationEnclosure，branch/backend audit | 171 |
+| `test06_calculus_solver.txt` | symbolic/numerical calculus，Solve，Lambert W，Series / toNormal，Plot/Rule/記号和積 | 467 |
 | `test07_special_functions.txt` | gamma系，hypergeometric，elliptic，polylog等 | 142 |
 | `test08_boundary_errors.txt` | 詳細なdomain/boundary/error message contract | 86 |
-| `test09_semantics_audit.txt` | semantic coherence，definedness-preserving simplification，横断audit | 309 |
+| `test09_semantics_audit.txt` | semantic coherence，definedness-preserving simplification，横断audit | 319 |
 
-合計は2512ケースである。 v1.6.0正式化時のLinux Release（LTO off）検証では2512 / 2512 PASSを確認した。
+合計は2559ケースである。v1.6.1のLinux Release（LTO off）検証では2559 / 2559 PASSを確認した。
 
 ## `# @session` と隔離性
 
@@ -86,6 +86,9 @@ expression =>> expected
 - complex `z` に対するterminating `1F1` / `2F1` のexact polynomial化
 - exact `2F1` principal-cut pointのcomplex continuation
 - approximate terminating valueの `0.0` / `2.0` 表示contract
+- Gaussian `nintegrate`の`[-1,1]`，`[-5,5]`，`[-10,10]` certified corpus
+- generic Gammaの600桁境界
+- resource／backend上限で保持された`expand` / `isprime`のcanonical値
 
 branch ambiguityそのものの `N::precision` / `N::unsupported` 分類は，public CLIの文字列表現だけでなく内部diagnostic codeを検査する必要があるため，C++ unit testと `mmCal.Benchmarks --certification-boundaries` が主たるoracleである。black-box testでは値・保持式・precision metadataとして安定して観測できるものを固定する。
 

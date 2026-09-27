@@ -131,6 +131,24 @@ void runCertifiedTranscendentalTests(TestRunner& tests) {
                 == "2.6789385347077476336556929409746776441286893779573",
         "Certified Gamma: exact Rational dispatch and high-precision Stirling planner preserve the enclosure");
 
+    const auto gammaSixHundredDigits = approximation::encloseGammaRational(oneThird, 2048);
+    const numeric::Rational sixHundredDigitWidth{
+        numeric::BigInt{1}, numeric::BigInt{1} << 2000};
+    tests.expect(
+        gammaSixHundredDigits.upper().toRational()
+                - gammaSixHundredDigits.lower().toRational()
+            < sixHundredDigitWidth,
+        "Certified Gamma: dynamic Stirling orders cross the former 500-to-600-digit boundary");
+
+    const auto gammaThousandDigits = approximation::encloseGammaRational(oneThird, 3400);
+    const numeric::Rational thousandDigitWidth{
+        numeric::BigInt{1}, numeric::BigInt{1} << 3370};
+    tests.expect(
+        gammaThousandDigits.upper().toRational()
+                - gammaThousandDigits.lower().toRational()
+            < thousandDigitWidth,
+        "Certified Gamma: the redesigned planner retains a certified 1000-digit-class enclosure");
+
     const numeric::Rational twoThirds{numeric::BigInt{2}, numeric::BigInt{3}};
     const numeric::Rational oneQuarter{numeric::BigInt{1}, numeric::BigInt{4}};
     const auto ibetaPoint = approximation::encloseIncompleteBetaRegularized(

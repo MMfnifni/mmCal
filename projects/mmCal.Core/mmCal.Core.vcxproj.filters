@@ -192,6 +192,9 @@
     <ClInclude Include="..\..\src\geometry\geometry_session.hpp">
       <Filter>src\geometry</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\geometry\primitive_circle_constraint_ir.hpp">
+      <Filter>src\geometry</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\symbols\symbol_id.hpp">
       <Filter>src\symbols</Filter>
     </ClInclude>

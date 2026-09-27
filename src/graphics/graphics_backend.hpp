@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics_scene.hpp"
+#include "pdf_backend.hpp"
 #include "raster_backend.hpp"
 
 #include <optional>
@@ -27,6 +28,7 @@ enum class GraphicsRenderStatus {
 
 struct GraphicsRenderOptions final {
     RasterRenderOptions raster;
+    PdfRenderOptions pdf;
 };
 
 struct GraphicsRenderResult final {

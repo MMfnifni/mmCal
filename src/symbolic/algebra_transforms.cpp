@@ -10,12 +10,10 @@
 #include "symbolic/polynomial.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -39,20 +37,21 @@ using numeric::Rational;
 
 [[nodiscard]] std::optional<std::size_t> smallNonNegativeInteger(
     const Expr& expression,
-    std::size_t maximum) {
+    std::size_t maximum,
+    bool* exceededMaximum = nullptr) {
     if (!expression.isNumber() || !expression.asNumber().isReal()
         || !expression.asNumber().asReal().isInteger())
         return std::nullopt;
     const BigInt& value = expression.asNumber().asReal().asInteger();
     if (value.isNegative())
         return std::nullopt;
-    const std::string text = value.toString();
-    std::size_t result = 0;
-    const auto conversion = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (conversion.ec != std::errc{} || conversion.ptr != text.data() + text.size()
-        || result > maximum)
+    const auto magnitude = numeric::tryToUint64(value);
+    if (!magnitude || *magnitude > maximum) {
+        if (exceededMaximum)
+            *exceededMaximum = true;
         return std::nullopt;
-    return result;
+    }
+    return static_cast<std::size_t>(*magnitude);
 }
 
 [[nodiscard]] bool containsUnevaluatedZeroPower(
@@ -98,17 +97,22 @@ using numeric::Rational;
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    std::size_t maximumTerms) {
+    std::size_t maximumTerms,
+    bool& heldForResourceLimit) {
     std::vector<std::vector<Expr>> choices;
     choices.reserve(factors.size());
     std::size_t termCount = 1;
     for (const Expr& factor : factors) {
         auto terms = addTerms(factor, builtins);
-        if (!terms.empty() && termCount > maximumTerms / terms.size())
+        if (!terms.empty() && termCount > maximumTerms / terms.size()) {
+            heldForResourceLimit = true;
             return std::nullopt;
+        }
         termCount *= terms.size();
-        if (termCount > maximumTerms)
+        if (termCount > maximumTerms) {
+            heldForResourceLimit = true;
             return std::nullopt;
+        }
         choices.push_back(std::move(terms));
     }
 
@@ -142,7 +146,8 @@ using numeric::Rational;
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const AlgebraTransformOptions& options) {
+    const AlgebraTransformOptions& options,
+    bool& heldForResourceLimit) {
     if (!expression.isCall())
         return expression;
 
@@ -150,7 +155,8 @@ using numeric::Rational;
     std::vector<Expr> arguments;
     arguments.reserve(call.arguments.size());
     for (const Expr& argument : call.arguments)
-        arguments.push_back(expandRecursive(argument, builtins, mathematics, angles, options));
+        arguments.push_back(expandRecursive(
+            argument, builtins, mathematics, angles, options, heldForResourceLimit));
 
     Expr rebuilt = Expr::rebuildCall(call, arguments);
     if (isHead(rebuilt, builtins, BuiltinId::Subtract) && arguments.size() == 2) {
@@ -159,12 +165,19 @@ using numeric::Rational;
             {arguments[0], Expr::call(builtins.symbol(BuiltinId::Negate), {arguments[1]})});
     }
     else if (isHead(rebuilt, builtins, BuiltinId::Power) && arguments.size() == 2) {
-        const auto exponent = smallNonNegativeInteger(arguments[1], options.maximumExpandedTerms);
+        bool exponentExceedsLimit = false;
+        const auto exponent = smallNonNegativeInteger(
+            arguments[1], options.maximumExpandedTerms, &exponentExceedsLimit);
         if (exponent && *exponent > 0 && isHead(arguments[0], builtins, BuiltinId::Add)) {
             std::vector<Expr> factors(*exponent, arguments[0]);
             if (const auto distributed = distributeProduct(
-                factors, builtins, mathematics, angles, options.maximumExpandedTerms))
+                factors, builtins, mathematics, angles,
+                options.maximumExpandedTerms, heldForResourceLimit))
                 rebuilt = *distributed;
+        }
+        else if (exponentExceedsLimit
+            && isHead(arguments[0], builtins, BuiltinId::Add)) {
+            heldForResourceLimit = true;
         }
     }
 
@@ -172,9 +185,10 @@ using numeric::Rational;
         if (const auto distributed = distributeProduct(
             rebuilt.asCall().arguments,
             builtins,
-            mathematics,
-            angles,
-            options.maximumExpandedTerms))
+                mathematics,
+                angles,
+                options.maximumExpandedTerms,
+                heldForResourceLimit))
             rebuilt = *distributed;
     }
 
@@ -1154,21 +1168,36 @@ struct ProductParts final {
 
 } // namespace
 
+AlgebraTransformResult expandExpressionDetailed(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    AlgebraTransformOptions options) {
+    bool heldForResourceLimit = false;
+    const Expr expanded = expandRecursive(
+        expression, builtins, mathematics, angles, options, heldForResourceLimit);
+    // 未評価のbase^0はbase=0で未定義であり，多項式の定数1へ落とすと
+    // definednessを失う。数値的に非零と確定したbase^0はsimplifierが先に1へ畳む。
+    if (containsUnevaluatedZeroPower(expanded, builtins))
+        return AlgebraTransformResult{expanded, heldForResourceLimit};
+    // 純粋な有理係数多項式なら多変数Polynomialを一度通して項を標準順へ揃える。
+    if (const auto polynomial = toMultivariateRationalPolynomial(expanded, builtins))
+        // recursive distributionが一度項数予測を超えても，polynomial kernelが
+        // 式全体を安全にmaterializeできたならheld remainderは残っていない。
+        return AlgebraTransformResult{
+            polynomialToExpandedExpr(*polynomial, builtins), false};
+    return AlgebraTransformResult{expanded, heldForResourceLimit};
+}
+
 Expr expandExpression(
     const Expr& expression,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     AlgebraTransformOptions options) {
-    const Expr expanded = expandRecursive(expression, builtins, mathematics, angles, options);
-    // 未評価のbase^0はbase=0で未定義であり，多項式の定数1へ落とすと
-    // definednessを失う。数値的に非零と確定したbase^0はsimplifierが先に1へ畳む。
-    if (containsUnevaluatedZeroPower(expanded, builtins))
-        return expanded;
-    // 純粋な有理係数多項式なら多変数Polynomialを一度通して項を標準順へ揃える。
-    if (const auto polynomial = toMultivariateRationalPolynomial(expanded, builtins))
-        return polynomialToExpandedExpr(*polynomial, builtins);
-    return expanded;
+    return expandExpressionDetailed(
+        expression, builtins, mathematics, angles, options).expression;
 }
 
 Expr collectExpression(

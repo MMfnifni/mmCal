@@ -1,7 +1,9 @@
 // Plotの初期samplingとSampledCurve IR
 #include "plot_sampling.hpp"
 
+#include "expression/exact_value.hpp"
 #include "numeric/big_int.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "numeric/rational.hpp"
 #include "numeric/rounding_mode.hpp"
 
@@ -20,6 +22,39 @@ using numeric::BigFloat;
 using numeric::BigInt;
 using numeric::Rational;
 using numeric::RoundingMode;
+
+[[nodiscard]] std::optional<BigFloat> exactReciprocalPowerIsolatedValue(
+    const PlotRequest& request,
+    const expression::Expr& point,
+    const evaluation::BuiltinRegistry& builtins,
+    std::size_t precisionBits) {
+    if (!builtins.isCallTo(request.expression, evaluation::BuiltinId::Power)
+        || request.expression.asCall().arguments.size() != 2)
+        return std::nullopt;
+    const auto& power = request.expression.asCall().arguments;
+    if (!power[0].isSymbol()
+        || !power[0].asSymbol().sameIdentity(request.variable)
+        || !builtins.isCallTo(power[1], evaluation::BuiltinId::Divide)
+        || power[1].asCall().arguments.size() != 2)
+        return std::nullopt;
+    const auto& quotient = power[1].asCall().arguments;
+    const auto numerator = expression::exact::realRational(quotient[0]);
+    const auto rational = expression::exact::realRational(point);
+    if (!numerator || *numerator != Rational{BigInt{1}}
+        || !quotient[1].isSymbol()
+        || !quotient[1].asSymbol().sameIdentity(request.variable)
+        || !rational || rational->numerator() != BigInt{-1}
+        || rational->denominator().bitLength() > 9)
+        return std::nullopt;
+    const auto n = static_cast<std::uint64_t>(
+        std::stoull(rational->denominator().toString()));
+    if (n == 0 || n > 256)
+        return std::nullopt;
+    BigInt value = numeric::pow(BigInt{static_cast<std::int64_t>(n)}, n);
+    if (n % 2 != 0)
+        value = -value;
+    return BigFloat::fromBigInt(value, precisionBits, RoundingMode::NearestEven);
+}
 
 [[nodiscard]] std::optional<BigFloat> evaluateEndpoint(
     const expression::Expr& expression,
@@ -342,8 +377,15 @@ struct SampleFraction final {
 [[nodiscard]] CurveSample2D evaluateParametricSample(
     BigFloatPlotExecutor& xExecutor,
     BigFloatPlotExecutor& yExecutor,
+    BigFloatPlotExecutor* sharedExecutor,
     BigFloat parameter,
     PlotPointTag tags = PlotPointTag::Coarse) {
+    if (sharedExecutor) {
+        auto values = sharedExecutor->evaluatePair(parameter);
+        return CurveSample2D{
+            std::move(parameter), std::move(values.x.value), std::move(values.y.value),
+            combinedStatus(values.x, values.y), tags};
+    }
     auto x = xExecutor.evaluate(parameter);
     auto y = yExecutor.evaluate(parameter);
     return CurveSample2D{
@@ -587,7 +629,19 @@ PlotSamplingResult coarseSamplePlot(
                 return PlotSamplingResult{PlotSamplingStatus::InvalidInterval, std::nullopt};
             if (++totalSamples > options.maxTotalSamples)
                 return PlotSamplingResult{PlotSamplingStatus::ResourceLimit, std::nullopt};
-            segment.samples.push_back(evaluateSample(*executor, *lower));
+            // x=-1/n は正確に整数指数 -n となる孤立点。
+            // 丸めた x を再び 1/x に通すと整数性が失われ得るため，
+            // 証明済みの値 (-n)^n を直接座標へ変換する。
+            if (const auto exact = exactReciprocalPowerIsolatedValue(
+                    request, interval.lower, builtins, options.precisionBits)) {
+                segment.samples.emplace_back(
+                    *lower, *lower, *exact, PlotNumericStatus::Finite);
+                // 既存のsingleton markerをSVG/PDF/画面で共通利用する。
+                segment.markLowerEndpoint = true;
+                segment.markUpperEndpoint = false;
+            }
+            else
+                segment.samples.push_back(evaluateSample(*executor, *lower));
             curve.segments.push_back(std::move(segment));
             continue;
         }
@@ -656,7 +710,8 @@ PlotSamplingResult coarseSampleParametricPlot(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const CoarseSamplingOptions& options,
-    const ExactCurveGeometry* exactGeometry) {
+    const ExactCurveGeometry* exactGeometry,
+    const PlotProgram* sharedProgram) {
     if (options.precisionBits < 8 || options.samplesPerInterval < 2
         || options.maxTotalSamples == 0)
         return PlotSamplingResult{PlotSamplingStatus::InvalidOptions, std::nullopt};
@@ -666,9 +721,12 @@ PlotSamplingResult coarseSampleParametricPlot(
 
     std::optional<BigFloatPlotExecutor> xExecutor;
     std::optional<BigFloatPlotExecutor> yExecutor;
+    std::optional<BigFloatPlotExecutor> sharedExecutor;
     try {
         xExecutor.emplace(xProgram, options.precisionBits, angles);
         yExecutor.emplace(yProgram, options.precisionBits, angles);
+        if (sharedProgram)
+            sharedExecutor.emplace(*sharedProgram, options.precisionBits, angles);
     }
     catch (...) {
         return PlotSamplingResult{
@@ -728,7 +786,7 @@ PlotSamplingResult coarseSampleParametricPlot(
             if (++totalSamples > options.maxTotalSamples)
                 return PlotSamplingResult{PlotSamplingStatus::ResourceLimit, std::nullopt};
             segment.samples.push_back(evaluateParametricSample(
-                *xExecutor, *yExecutor, *lower));
+                *xExecutor, *yExecutor, sharedExecutor ? &*sharedExecutor : nullptr, *lower));
             curve.segments.push_back(std::move(segment));
             continue;
         }
@@ -747,7 +805,8 @@ PlotSamplingResult coarseSampleParametricPlot(
             BigFloat parameter = interpolate(
                 *lower, *upper, fraction, options.precisionBits);
             segment.samples.push_back(evaluateParametricSample(
-                *xExecutor, *yExecutor, std::move(parameter)));
+                *xExecutor, *yExecutor, sharedExecutor ? &*sharedExecutor : nullptr,
+                std::move(parameter)));
         }
 
         if (geometry == PlotSegmentGeometryKind::QuadraticBezier) {
@@ -762,7 +821,7 @@ PlotSamplingResult coarseSampleParametricPlot(
             }
             if (!segment.quadraticControlPoint) {
                 auto midpointSample = evaluateParametricSample(
-                    *xExecutor, *yExecutor,
+                    *xExecutor, *yExecutor, sharedExecutor ? &*sharedExecutor : nullptr,
                     interpolate(*lower, *upper, SampleFraction{1, 2}, options.precisionBits));
                 segment.quadraticControlPoint = parametricQuadraticBezierControlPoint(
                     segment.samples.front(), midpointSample, segment.samples.back(),
@@ -788,10 +847,10 @@ PlotSamplingResult coarseSampleParametricPlot(
             }
             if (!segment.bezierControlPoints) {
                 auto oneThird = evaluateParametricSample(
-                    *xExecutor, *yExecutor,
+                    *xExecutor, *yExecutor, sharedExecutor ? &*sharedExecutor : nullptr,
                     interpolate(*lower, *upper, SampleFraction{1, 3}, options.precisionBits));
                 auto twoThirds = evaluateParametricSample(
-                    *xExecutor, *yExecutor,
+                    *xExecutor, *yExecutor, sharedExecutor ? &*sharedExecutor : nullptr,
                     interpolate(*lower, *upper, SampleFraction{2, 3}, options.precisionBits));
                 segment.bezierControlPoints = parametricCubicBezierControlPoints(
                     segment.samples.front(), oneThird, twoThirds, segment.samples.back(),

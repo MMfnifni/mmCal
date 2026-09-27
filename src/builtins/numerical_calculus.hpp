@@ -18,7 +18,8 @@ namespace mmcal::builtins {
     const mathematics::AngleSemantics& angles);
 
 // nintegrate[expr, {x, a, b}] / nintegrate[expr, {x, a, b}, digits]
-// certifiableな有限実区間をt∈[0,1]へ写像し、9階導函数のinterval boundとexact Rationalな9点closed Newton-Cotes誤差包絡を用いたcertified enclosureを返す。
+// certifiableな有限実区間をt∈[-1,1]へ写像し，局所interval bound付き16次中心Taylor積分
+// （未対応時は9点closed Newton-Cotes）をadaptive subdivisionしてcertified enclosureを返す。
 [[nodiscard]] expression::Expr evaluateNumericIntegral(
     std::span<const expression::Expr> arguments,
     const evaluation::BuiltinRegistry& registry,

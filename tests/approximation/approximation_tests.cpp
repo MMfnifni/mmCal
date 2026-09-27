@@ -87,6 +87,56 @@ void runApproximationTests(TestRunner& tests) {
         std::string{"1.5574077246549022305069748074583601730872507723815200383839466056988613971517272895550999652022429838"},
         "CertifiedTrig: tan(1) is certified from sin/cos enclosures");
 
+    // 小角のPi不要経路とその境界を，独立に丸めた10進値で確認する。
+    const numeric::Rational half{BigInt{1}, BigInt{2}};
+    const numeric::Rational minusThreeQuarters{BigInt{-3}, BigInt{4}};
+    const numeric::Rational aboveThreeQuarters =
+        numeric::Rational{BigInt{3}, BigInt{4}}
+        + numeric::Rational{BigInt{1}, BigInt{1024}};
+    tests.expectEqual(
+        std::string{approximation::approximateSin(RealNumber{half}, 40).value.text()},
+        std::string{"0.4794255386042030002732879352155713880818"},
+        "CertifiedTrig: small positive sine retains certified decimal rounding");
+    tests.expectEqual(
+        std::string{approximation::approximateCos(RealNumber{minusThreeQuarters}, 40).value.text()},
+        std::string{"0.7316888688738208863118387530000845438405"},
+        "CertifiedTrig: negative small-angle cosine retains certified decimal rounding");
+    tests.expectEqual(
+        std::string{approximation::approximateTan(RealNumber{minusThreeQuarters}, 40).value.text()},
+        std::string{"-0.9315964599440724611652027565739364281887"},
+        "CertifiedTrig: negative small-angle tangent retains certified decimal rounding");
+    tests.expectEqual(
+        std::string{approximation::approximateTan(RealNumber{aboveThreeQuarters}, 40).value.text()},
+        std::string{"0.9334222152425827816468577893376195099194"},
+        "CertifiedTrig: just outside small-angle fast path retains certified rounding");
+    const auto narrowSine = approximation::encloseSinRadianInterval(
+        approximation::RealInterval::fromRationalBounds(
+            half,
+            half + numeric::Rational{BigInt{1}, BigInt{1} << 210},
+            200),
+        160);
+    tests.expect(narrowSine.interval.contains(numeric::Rational::parse(
+        "0.4794255386042030002732879352155713880818033679406006751886166131255350")),
+        "CertifiedTrig: narrow input interval still encloses an independent sine probe");
+
+    // tan/cot の共有縮約は，独立に評価した各包含区間を変えない。
+    for (const auto& input : {
+            approximation::RealInterval::fromRational(half, 120),
+            approximation::RealInterval::fromRational(numeric::Rational{BigInt{2}}, 120),
+            approximation::RealInterval::fromRationalBounds(
+                numeric::Rational{BigInt{6}},
+                numeric::Rational{BigInt{6}}
+                    + numeric::Rational{BigInt{1}, BigInt{1} << 100}, 120)}) {
+        const auto [sine, cosine] = approximation::encloseSinCosRadianInterval(input, 96);
+        const auto separateSine = approximation::encloseSinRadianInterval(input, 96).interval;
+        const auto separateCosine = approximation::encloseCosRadianInterval(input, 96).interval;
+        tests.expect(sine.lower().toRational() == separateSine.lower().toRational()
+                && sine.upper().toRational() == separateSine.upper().toRational()
+                && cosine.lower().toRational() == separateCosine.lower().toRational()
+                && cosine.upper().toRational() == separateCosine.upper().toRational(),
+            "CertifiedTrig: shared reduction matches both independent certified enclosures");
+    }
+
     const auto sinOneDegree = approximation::approximateSinTurns(
         numeric::Rational{BigInt{1}, BigInt{360}}, 100);
     tests.expectEqual(std::string{sinOneDegree.value.text()},

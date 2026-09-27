@@ -238,6 +238,7 @@ N[li[-2+I],20]=>0.35983768206786498306+3.8175912081992291774I
 # Numerical-calculus consumers may not invent precision beyond closed finite inputs.
 precision[diff[N[1,5]*x,x,2,20]]==>4
 precision[nintegrate[N[1,5],{x,0,1},20]]==>4
+precision[N[gamma[1/3],600]]==>599
 
 # Away from a branch cut, derivative-bounded mean-value tightening should retain input-scale precision.
 N[asin[2+I*N[1/100,5]],20]=>1.5650+1.3170I

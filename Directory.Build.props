@@ -1,0 +1,9 @@
+<Project>
+  <!-- mmPlot と WPF が生成する一時 project の中間生成物を repository の build/internal へ集約する。 -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'mmPlot' Or $([System.String]::Copy('$(MSBuildProjectName)').StartsWith('mmPlot_'))">
+    <MmPlotInternalBuildRoot>$(MSBuildThisFileDirectory)build\internal\mmPlot\</MmPlotInternalBuildRoot>
+    <BaseIntermediateOutputPath>$(MmPlotInternalBuildRoot)obj\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)$(Platform)\$(Configuration)\</MSBuildProjectExtensionsPath>
+    <BaseOutputPath>$(MmPlotInternalBuildRoot)bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

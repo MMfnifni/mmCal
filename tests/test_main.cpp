@@ -34,6 +34,8 @@
 #include "kernel/kernel_session_tests.hpp"
 #include "geometry/geometry_session_tests.hpp"
 #include "engine/circle_constraint_solver_tests.hpp"
+#include "engine/geometry_service_tests.hpp"
+#include "engine/export_service_tests.hpp"
 #include "mathematics/math_registry_tests.hpp"
 #include "mathematics/definedness_tests.hpp"
 #include "mathematics/value_facts_tests.hpp"
@@ -59,15 +61,34 @@
 #include <chrono>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <string_view>
 
 int main(int argc, char* argv[]) {
     try {
         bool timings = false;
+        std::optional<std::string_view> suite;
         for (int i = 1; i < argc; ++i) {
             const std::string_view argument = argv[i];
             if (argument == "--timings") {
                 timings = true;
+                continue;
+            }
+            if (argument == "--suite") {
+                if (i + 1 >= argc) {
+                    std::cerr << "--suite requires a suite name\n";
+                    return 2;
+                }
+                suite = std::string_view{argv[++i]};
+                continue;
+            }
+            constexpr std::string_view suitePrefix = "--suite=";
+            if (argument.starts_with(suitePrefix)) {
+                suite = argument.substr(suitePrefix.size());
+                if (suite->empty()) {
+                    std::cerr << "--suite requires a suite name\n";
+                    return 2;
+                }
                 continue;
             }
             std::cerr << "Unknown argument: " << argument << '\n';
@@ -75,7 +96,11 @@ int main(int argc, char* argv[]) {
         }
 
         mmcal::tests::TestRunner tests;
+        bool suiteMatched = false;
         const auto run = [&](std::string_view name, auto&& function) {
+            if (suite && *suite != name)
+                return;
+            suiteMatched = true;
             const auto started = std::chrono::steady_clock::now();
             function();
             if (timings) {
@@ -139,6 +164,12 @@ int main(int argc, char* argv[]) {
         run("KernelSession", [&] { mmcal::tests::runKernelSessionTests(tests); });
         run("GeometrySession", [&] { mmcal::tests::runGeometrySessionTests(tests); });
         run("CircleConstraintSolver", [&] { mmcal::tests::runCircleConstraintSolverTests(tests); });
+        run("GeometryService", [&] { mmcal::tests::runGeometryServiceTests(tests); });
+        run("ExportService", [&] { mmcal::tests::runExportServiceTests(tests); });
+        if (suite && !suiteMatched) {
+            std::cerr << "Unknown test suite: " << *suite << '\n';
+            return 2;
+        }
         return tests.result();
     }
     catch (const std::exception& error) {

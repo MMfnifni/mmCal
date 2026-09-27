@@ -14,12 +14,18 @@
 #include "numeric/big_int.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rounding_mode.hpp"
+#include "simplification/expression_ordering.hpp"
+#include "simplification/simplifier.hpp"
+#include "symbolic/algebraic_expression.hpp"
+#include "symbolic/algebraic_number.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
@@ -40,6 +46,40 @@ inline constexpr std::size_t maxPlotInstructions = 4096;
 inline constexpr std::size_t maxPlotConstants = 1024;
 inline constexpr std::size_t elementaryGuardBits = 16;
 
+// Ordinary on-screen curves are eventually projected to double viewport coordinates.
+// Keep the arbitrary-precision, certified Gamma path for high-precision callers and
+// difficult points, but avoid a fresh Stirling/log/exp enclosure for every visible
+// low-precision sample. This value is used only for plot geometry, never for N[gamma].
+[[nodiscard]] std::optional<BigFloat> fastPlotGamma(
+    const BigFloat& input,
+    std::size_t precisionBits) {
+    if (precisionBits > 64 || !std::numeric_limits<double>::is_iec559)
+        return std::nullopt;
+    const auto exponent = input.exponent();
+    if (exponent < -1022 || exponent > 1022)
+        return std::nullopt;
+    const double argument = std::ldexp(
+        static_cast<double>(std::stold(input.significand().toString())),
+        static_cast<int>(exponent));
+    if (!std::isfinite(argument) || argument < -32.0 || argument > 32.0)
+        return std::nullopt;
+
+    // The graph analyzer splits the poles exactly. Avoid the platform libm near
+    // those poles, where converting a dyadic plot sample to double may cross one.
+    if (argument <= 0.0 && std::abs(argument - std::round(argument)) < 1e-8)
+        return std::nullopt;
+    const double value = std::tgamma(argument);
+    if (!std::isfinite(value) || value == 0.0)
+        return std::nullopt;
+    int power = 0;
+    const double fraction = std::frexp(value, &power);
+    const auto significand = static_cast<std::int64_t>(
+        std::ldexp(fraction, std::numeric_limits<double>::digits));
+    return BigFloat::fromDyadic(
+        BigInt{significand}, power - std::numeric_limits<double>::digits,
+        precisionBits, RoundingMode::NearestEven);
+}
+
 struct CompileContext final {
     const expression::Symbol& variable;
     const evaluation::BuiltinRegistry& builtins;
@@ -47,6 +87,8 @@ struct CompileContext final {
     PlotProgram program;
     std::unordered_map<const void*, PlotRegister> registersByIdentity;
     PlotCompileStatus failure = PlotCompileStatus::Success;
+    std::map<Expr, PlotRegister, simplification::ExpressionLess> registersByStructure;
+    bool shareStructure = false;
 };
 
 [[nodiscard]] PlotRegister nextRegister(CompileContext& context, bool variableDependent) {
@@ -142,6 +184,7 @@ struct CompileContext final {
     case PlotOpcode::Acosh:
     case PlotOpcode::Atanh:
     case PlotOpcode::Sech:
+    case PlotOpcode::Gamma:
     case PlotOpcode::Erf:
     case PlotOpcode::Erfc:
     case PlotOpcode::FresnelC:
@@ -198,6 +241,7 @@ struct CompileContext final {
     case BuiltinId::Acosh: return PlotOpcode::Acosh;
     case BuiltinId::Atanh: return PlotOpcode::Atanh;
     case BuiltinId::Sech: return PlotOpcode::Sech;
+    case BuiltinId::Gamma: return PlotOpcode::Gamma;
     case BuiltinId::Erf: return PlotOpcode::Erf;
     case BuiltinId::Erfc: return PlotOpcode::Erfc;
     case BuiltinId::FresnelC: return PlotOpcode::FresnelC;
@@ -259,7 +303,7 @@ struct CompileContext final {
     return result;
 }
 
-[[nodiscard]] std::optional<PlotRegister> compileExpression(
+[[nodiscard]] std::optional<PlotRegister> compileExpressionImpl(
     CompileContext& context,
     const Expr& expression) {
     if (const auto found = context.registersByIdentity.find(expression.identity());
@@ -308,6 +352,48 @@ struct CompileContext final {
     if (!definition) {
         context.failure = PlotCompileStatus::UnsupportedExpression;
         return std::nullopt;
+    }
+
+    if (definition->id == BuiltinId::Root) {
+        const auto& call = expression.asCall();
+        if (call.arguments.size() != 2) {
+            context.failure = PlotCompileStatus::NonRealConstant;
+            return std::nullopt;
+        }
+        std::optional<symbolic::RealAlgebraicNumber> root;
+        if (call.algebraicValue) {
+            if (const auto* cached = call.algebraicValue->asReal())
+                root = *cached;
+            else {
+                context.failure = PlotCompileStatus::NonRealConstant;
+                return std::nullopt;
+            }
+        }
+        else {
+            auto coefficients = symbolic::rootPolynomialCoefficients(call.arguments[0]);
+            if (!coefficients) {
+                // Engineは式をevaluateせずparseExpressionから渡す。配列内の
+                // -231/4などだけexactに正規化してから係数を取り出す。
+                const simplification::SimplificationContext simplificationContext{
+                    context.builtins, context.mathematics,
+                    mathematics::defaultAngleSemantics()};
+                const auto normalized = simplification::Simplifier{}.simplify(
+                    call.arguments[0], simplificationContext);
+                coefficients = symbolic::rootPolynomialCoefficients(normalized);
+            }
+            const auto index = symbolic::positiveRootIndex(call.arguments[1]);
+            if (coefficients && index)
+                root = symbolic::RealAlgebraicNumber::create(*coefficients, *index);
+        }
+        if (!root) {
+            context.failure = PlotCompileStatus::UnsupportedExpression;
+            return std::nullopt;
+        }
+        // 根の同定はcompile時に一度だけ行い，executor内では保証された
+        // isolating intervalから指定precisionの定数を一度だけ作る。
+        return emitConstant(context,
+            PlotConstant{std::make_shared<const symbolic::RealAlgebraicNumber>(
+                std::move(*root))}, expression.identity());
     }
 
     if (definition->id == BuiltinId::Add)
@@ -458,6 +544,22 @@ struct CompileContext final {
     if (!lhs || !rhs)
         return std::nullopt;
     return emitBinary(context, *opcode, *lhs, *rhs, expression.identity());
+}
+
+[[nodiscard]] std::optional<PlotRegister> compileExpression(
+    CompileContext& context,
+    const Expr& expression) {
+    if (context.shareStructure) {
+        if (const auto found = context.registersByStructure.find(expression);
+            found != context.registersByStructure.end()) {
+            context.registersByIdentity.emplace(expression.identity(), found->second);
+            return found->second;
+        }
+    }
+    const auto result = compileExpressionImpl(context, expression);
+    if (result && context.shareStructure)
+        context.registersByStructure.emplace(expression, *result);
+    return result;
 }
 
 [[nodiscard]] PlotCurveGeometryKind classifyGeometry(const PlotProgram& program) {
@@ -769,6 +871,12 @@ struct CompileContext final {
     std::size_t bits) {
     if (const auto* rational = std::get_if<Rational>(&constant.value))
         return BigFloat::fromRational(*rational, bits, RoundingMode::NearestEven);
+    if (const auto* root = std::get_if<
+            std::shared_ptr<const symbolic::RealAlgebraicNumber>>(&constant.value)) {
+        const auto interval = (*root)->refined(bits + elementaryGuardBits);
+        return midpoint(approximation::RealInterval::fromRationalBounds(
+            interval.lower, interval.upper, bits + elementaryGuardBits), bits);
+    }
     const auto enclosure = approximation::encloseConstant(
         std::get<ConstantId>(constant.value), bits + elementaryGuardBits);
     if (!enclosure)
@@ -777,6 +885,21 @@ struct CompileContext final {
 }
 
 } // namespace
+
+bool PlotConstant::operator==(const PlotConstant& other) const {
+    if (value.index() != other.value.index())
+        return false;
+    const auto* lhs = std::get_if<
+        std::shared_ptr<const symbolic::RealAlgebraicNumber>>(&value);
+    if (!lhs)
+        return value == other.value;
+    const auto& rhs = std::get<
+        std::shared_ptr<const symbolic::RealAlgebraicNumber>>(other.value);
+    if (!*lhs || !rhs)
+        return *lhs == rhs;
+    return (*lhs)->rootIndex() == rhs->rootIndex()
+        && std::ranges::equal((*lhs)->polynomial(), rhs->polynomial());
+}
 
 PlotCompileResult compilePlotProgram(
     const Expr& expression,
@@ -789,6 +912,25 @@ PlotCompileResult compilePlotProgram(
         return PlotCompileResult{context.failure, std::nullopt};
     context.program.resultRegister = *result;
     context.program.geometryKind = classifyGeometry(context.program);
+    return PlotCompileResult{PlotCompileStatus::Success, std::move(context.program)};
+}
+
+PlotCompileResult compileParametricPlotProgram(
+    const Expr& xExpression,
+    const Expr& yExpression,
+    const expression::Symbol& parameter,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics) {
+    CompileContext context{parameter, builtins, mathematics, {}, {}, PlotCompileStatus::Success};
+    context.shareStructure = true;
+    const auto x = compileExpression(context, xExpression);
+    if (!x || context.failure != PlotCompileStatus::Success)
+        return PlotCompileResult{context.failure, std::nullopt};
+    const auto y = compileExpression(context, yExpression);
+    if (!y || context.failure != PlotCompileStatus::Success)
+        return PlotCompileResult{context.failure, std::nullopt};
+    context.program.resultRegister = *x;
+    context.program.secondResultRegister = *y;
     return PlotCompileResult{PlotCompileStatus::Success, std::move(context.program)};
 }
 
@@ -1057,17 +1199,18 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
                 const auto cosine = approximation::encloseCosRadianInterval(argument, workBits).interval;
                 return finite(midpoint(cosine, precisionBits_));
             }
-            const auto sine = approximation::encloseSinRadianInterval(argument, workBits).interval;
-            const auto cosine = approximation::encloseCosRadianInterval(argument, workBits).interval;
-            approximation::RealInterval enclosure = [&] {
-                switch (instruction.opcode) {
-                case PlotOpcode::Tan: return approximation::divide(sine, cosine, workBits);
-                case PlotOpcode::Cot: return approximation::divide(cosine, sine, workBits);
-                case PlotOpcode::Sec: return reciprocalInterval(cosine, workBits);
-                case PlotOpcode::Csc: return reciprocalInterval(sine, workBits);
-                default: return sine;
-                }
-            }();
+            if (instruction.opcode == PlotOpcode::Sec) {
+                const auto cosine = approximation::encloseCosRadianInterval(argument, workBits).interval;
+                return finite(midpoint(reciprocalInterval(cosine, workBits), precisionBits_));
+            }
+            if (instruction.opcode == PlotOpcode::Csc) {
+                const auto sine = approximation::encloseSinRadianInterval(argument, workBits).interval;
+                return finite(midpoint(reciprocalInterval(sine, workBits), precisionBits_));
+            }
+            const auto [sine, cosine] = approximation::encloseSinCosRadianInterval(argument, workBits);
+            const auto enclosure = instruction.opcode == PlotOpcode::Tan
+                ? approximation::divide(sine, cosine, workBits)
+                : approximation::divide(cosine, sine, workBits);
             return finite(midpoint(enclosure, precisionBits_));
         }
         case PlotOpcode::Asin:
@@ -1130,11 +1273,18 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
                 approximation::RealInterval::point(registers_[instruction.lhs]), workBits);
             return finite(midpoint(reciprocalInterval(cosine, workBits), precisionBits_));
         }
+        case PlotOpcode::Gamma:
         case PlotOpcode::Erf:
         case PlotOpcode::Erfc:
         case PlotOpcode::ExponentialIntegralEi:
         case PlotOpcode::SineIntegralSi:
         case PlotOpcode::CosineIntegralCi: {
+            if (instruction.opcode == PlotOpcode::Gamma
+                && program_.variableDependent[instruction.destination]) {
+                if (const auto sample = fastPlotGamma(
+                        registers_[instruction.lhs], precisionBits_))
+                    return finite(*sample);
+            }
             const auto input = approximation::RealInterval::point(registers_[instruction.lhs]);
             if (instruction.opcode == PlotOpcode::ExponentialIntegralEi
                 && registers_[instruction.lhs].isZero())
@@ -1147,6 +1297,15 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
             }
             approximation::RealInterval enclosure = [&] {
                 switch (instruction.opcode) {
+                case PlotOpcode::Gamma:
+                    // Plot samples are point-valued dyadic rationals.  On the
+                    // negative axis, preserve their exact turn in the Gamma
+                    // reflection formula; rounding Pi*x first can make sin's
+                    // enclosure span zero even at a regular quarter-integer.
+                    if (input.isPoint() && input.lower().isNegative())
+                        return approximation::encloseGammaRational(
+                            input.lower().toRational(), workBits);
+                    return approximation::encloseGammaReal(input, workBits);
                 case PlotOpcode::Erf: return approximation::encloseErfReal(input, workBits);
                 case PlotOpcode::Erfc: return approximation::encloseErfcReal(input, workBits);
                 case PlotOpcode::ExponentialIntegralEi:
@@ -1184,6 +1343,8 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
 }
 
 PlotNumericResult BigFloatPlotExecutor::evaluate(const BigFloat& variableValue) {
+    if (program_.secondResultRegister)
+        throw std::invalid_argument("A two-coordinate PlotProgram requires evaluatePair");
     for (const PlotInstruction& instruction : program_.instructions) {
         if (!program_.variableDependent[instruction.destination])
             continue;
@@ -1199,6 +1360,34 @@ PlotNumericResult BigFloatPlotExecutor::evaluate(const BigFloat& variableValue) 
     return PlotNumericResult{
         PlotNumericStatus::Finite,
         registers_[program_.resultRegister]};
+}
+
+PlotNumericPairResult BigFloatPlotExecutor::evaluatePair(const BigFloat& variableValue) {
+    if (!program_.secondResultRegister)
+        throw std::invalid_argument("A scalar PlotProgram requires evaluate");
+    bool xReady = !program_.variableDependent[program_.resultRegister];
+    for (const PlotInstruction& instruction : program_.instructions) {
+        if (!program_.variableDependent[instruction.destination])
+            continue;
+        if (instruction.opcode == PlotOpcode::Variable) {
+            registers_[instruction.destination] = variableValue.rounded(
+                precisionBits_, RoundingMode::NearestEven);
+        }
+        else {
+            const PlotNumericResult result = executeInstruction(instruction);
+            if (!result.finite()) {
+                if (!xReady)
+                    return PlotNumericPairResult{result, {}};
+                return PlotNumericPairResult{
+                    {PlotNumericStatus::Finite, registers_[program_.resultRegister]}, result};
+            }
+        }
+        if (instruction.destination == program_.resultRegister)
+            xReady = true;
+    }
+    return PlotNumericPairResult{
+        {PlotNumericStatus::Finite, registers_[program_.resultRegister]},
+        {PlotNumericStatus::Finite, registers_[*program_.secondResultRegister]}};
 }
 
 } // namespace mmcal::plot

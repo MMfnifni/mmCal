@@ -57,6 +57,60 @@ constexpr std::uint64_t maximumIntegerPowerMagnitude = 32;
     return AlgebraicNumber::create(polynomial, 2, AlgebraicRootDomain::Real);
 }
 
+[[nodiscard]] std::optional<AlgebraicNumber> positiveAlgebraicSquareRoot(
+    const AlgebraicNumber& value) {
+    if (value.domain() != AlgebraicRootDomain::Real)
+        return std::nullopt;
+
+    const auto zero = AlgebraicNumber::fromRational(Rational{});
+    if (!zero)
+        return std::nullopt;
+    const auto sign = value.exactRealCompare(*zero);
+    if (!sign)
+        return std::nullopt;
+    if (*sign == AlgebraicOrder::Less)
+        return std::nullopt;
+    if (*sign == AlgebraicOrder::Equal)
+        return zero;
+
+    // value の minimal polynomial p(y) に y=x^2 を代入する。q(x)=p(x^2) の
+    // 正の実根のうち，square が value と exact に一致するものだけを採用する。
+    // 数値近似から代数数を推測せず，最後の exactEquals が root identity を証明する。
+    const auto polynomial = value.polynomial();
+    if (polynomial.size() < 2)
+        return std::nullopt;
+    std::vector<Rational> lifted(polynomial.size() * 2 - 1, Rational{});
+    for (std::size_t i = 0; i < polynomial.size(); ++i)
+        lifted[2 * i] = polynomial[i];
+
+    const auto roots = RealAlgebraicNumber::isolateAll(lifted);
+    if (!roots)
+        return std::nullopt;
+
+    std::optional<AlgebraicNumber> matched;
+    for (const RealAlgebraicNumber& root : *roots) {
+        AlgebraicNumber candidate = AlgebraicNumber::fromRealRoot(root);
+        const auto candidateSign = candidate.exactRealCompare(*zero);
+        if (!candidateSign || *candidateSign != AlgebraicOrder::Greater)
+            continue;
+        const auto squared = AlgebraicNumber::combine(
+            candidate, candidate, AlgebraicBinaryOperation::Multiply);
+        if (!squared)
+            continue;
+        const auto equals = squared->exactEquals(value);
+        if (!equals || !*equals)
+            continue;
+        if (matched) {
+            const auto same = matched->exactEquals(candidate);
+            if (!same || !*same)
+                return std::nullopt;
+            continue;
+        }
+        matched = std::move(candidate);
+    }
+    return matched;
+}
+
 [[nodiscard]] std::optional<AlgebraicNumber> positiveRationalCubeRoot(
     const Rational& value) {
     if (value <= Rational{BigInt{0}})
@@ -245,12 +299,17 @@ constexpr std::uint64_t maximumIntegerPowerMagnitude = 32;
     }
 
     case BuiltinId::Sqrt: {
-        if (call.arguments.size() != 1
-            || !call.arguments[0].isNumber()
-            || !call.arguments[0].asNumber().isReal())
+        if (call.arguments.size() != 1)
             return std::nullopt;
-        const Rational value = call.arguments[0].asNumber().asReal().toRational();
-        return positiveRationalSquareRoot(value);
+        if (call.arguments[0].isNumber()
+            && call.arguments[0].asNumber().isReal()) {
+            const Rational value = call.arguments[0].asNumber().asReal().toRational();
+            if (value.isZero())
+                return rationalValue(value);
+            return positiveRationalSquareRoot(value);
+        }
+        const auto value = child(0);
+        return value ? positiveAlgebraicSquareRoot(*value) : std::nullopt;
     }
 
     case BuiltinId::Cbrt: {

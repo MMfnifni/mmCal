@@ -11,7 +11,9 @@
 #include "test_framework.hpp"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace mmcal::tests {
 namespace {
@@ -59,6 +61,26 @@ void runPlotProgramTests(TestRunner& tests) {
             && constantLine.program->geometryKind == plot::PlotCurveGeometryKind::Constant,
         "PlotProgram: recognizes constant functions as straight geometry");
 
+    // 接線の係数として導出されるexact Rootも，サンプルごとにCASへ戻さず
+    // precisionに応じた保証付き定数として扱う。
+    const auto rootLine = plot::compilePlotProgram(session.parseExpression(
+            "x root[{1, 3, -231/4, 1}, 1]+root[{5697/4, -1971/2, 657/4, 1}, 3]"),
+        x, session.builtinRegistry(), session.mathRegistry());
+    tests.expect(rootLine
+            && rootLine.program->geometryKind == plot::PlotCurveGeometryKind::Affine,
+        "PlotProgram: compiles exact algebraic tangent line as affine geometry");
+    if (rootLine) {
+        plot::BigFloatPlotExecutor executor{*rootLine.program, 128};
+        const auto atZero = executor.evaluate(exact(0, 128));
+        const auto atOne = executor.evaluate(exact(1, 128));
+        tests.expect(atZero.finite() && atOne.finite()
+                && near(atZero.value, Rational::parse("3.3242212855670929464"),
+                    Rational::parse("0.000000000000000001"))
+                && near(atOne.value, Rational::parse("3.2161475237113952976"),
+                    Rational::parse("0.000000000000000001")),
+            "PlotProgram: algebraic line preserves both real roots numerically");
+    }
+
     const auto floorStep = compile("floor[x]");
     tests.expect(floorStep
             && floorStep.program->geometryKind == plot::PlotCurveGeometryKind::PiecewiseConstant,
@@ -99,6 +121,54 @@ void runPlotProgramTests(TestRunner& tests) {
         const auto one = executor.evaluate(exact(1));
         tests.expect(one.status == plot::PlotNumericStatus::Finite,
             "PlotProgram: elementary pipeline evaluates a generic finite point");
+    }
+
+    {
+        const auto radius = "exp[cos[x]]-2cos[4x]-sin[x/12]^5";
+        const auto px = session.evaluate(std::string{"sin[x]*("} + radius + ")");
+        const auto py = session.evaluate(std::string{"cos[x]*("} + radius + ")");
+        const auto separateX = plot::compilePlotProgram(
+            px, x, session.builtinRegistry(), session.mathRegistry());
+        const auto separateY = plot::compilePlotProgram(
+            py, x, session.builtinRegistry(), session.mathRegistry());
+        const auto joint = plot::compileParametricPlotProgram(
+            px, py, x, session.builtinRegistry(), session.mathRegistry());
+        tests.expect(joint && separateX && separateY
+                && joint.program->secondResultRegister
+                && joint.program->instructions.size()
+                    < separateX.program->instructions.size()
+                        + separateY.program->instructions.size(),
+            "ParametricPlotProgram: structurally equal radius is evaluated once");
+        if (joint && separateX && separateY) {
+            plot::BigFloatPlotExecutor shared{*joint.program, 64};
+            plot::BigFloatPlotExecutor oldX{*separateX.program, 64};
+            plot::BigFloatPlotExecutor oldY{*separateY.program, 64};
+            bool equal = true;
+            for (const auto& parameter : {
+                     exact(0, 64), exact(1, 64), exact(3, 64), exact(11, 64)}) {
+                const auto values = shared.evaluatePair(parameter);
+                const auto oldXValue = oldX.evaluate(parameter);
+                const auto oldYValue = oldY.evaluate(parameter);
+                equal &= values.x.status == oldXValue.status
+                    && values.y.status == oldYValue.status
+                    && values.x.value == oldXValue.value
+                    && values.y.value == oldYValue.value;
+            }
+            tests.expect(equal,
+                "ParametricPlotProgram: shared butterfly values match both separate executors");
+        }
+
+        const auto partlyUndefined = plot::compileParametricPlotProgram(
+            session.evaluate("x+1"), session.evaluate("1/x"), x,
+            session.builtinRegistry(), session.mathRegistry());
+        if (partlyUndefined) {
+            plot::BigFloatPlotExecutor executor{*partlyUndefined.program, 64};
+            const auto value = executor.evaluatePair(exact(0, 64));
+            tests.expect(value.x.finite()
+                    && value.x.value == exact(1, 64)
+                    && value.y.status == plot::PlotNumericStatus::DivisionByZero,
+                "ParametricPlotProgram: undefined y does not erase finite x");
+        }
     }
 
     const auto invariant = compile("sqrt[2]+x");
@@ -205,6 +275,33 @@ void runPlotProgramTests(TestRunner& tests) {
     const auto reciprocalTrig = compile("cot[x]+sec[x]+csc[x]");
     tests.expect(static_cast<bool>(reciprocalTrig),
         "PlotProgram: reciprocal trigonometric functions compile without generic evaluation");
+    for (const auto& [source, expected] : {
+            std::pair{"tan[x]", "-2.185039863"},
+            std::pair{"cot[x]", "-0.457657554"},
+            std::pair{"sec[x]", "-2.402997962"},
+            std::pair{"csc[x]", "1.099750170"}}) {
+        const auto compiled = compile(source);
+        if (!compiled) {
+            tests.expect(false, "PlotProgram: reciprocal trig sample compiles");
+            continue;
+        }
+        plot::BigFloatPlotExecutor executor{*compiled.program, 96};
+        const auto result = executor.evaluate(exact(2));
+        tests.expect(result.status == plot::PlotNumericStatus::Finite
+                && near(result.value, Rational::parse(expected),
+                    Rational{BigInt{1}, BigInt{100000000}}),
+            "PlotProgram: reciprocal trigonometric sample has the correct value");
+    }
+    for (const auto& [source, status] : {
+            std::pair{"tan[x]", plot::PlotNumericStatus::Finite},
+            std::pair{"cot[x]", plot::PlotNumericStatus::Undefined},
+            std::pair{"sec[x]", plot::PlotNumericStatus::Finite},
+            std::pair{"csc[x]", plot::PlotNumericStatus::Undefined}}) {
+        const auto compiled = compile(source);
+        tests.expect(compiled && plot::BigFloatPlotExecutor{*compiled.program, 96}
+                .evaluate(exact(0)).status == status,
+            "PlotProgram: reciprocal trig at zero retains its pole classification");
+    }
 
     const auto specialReal = compile("fresnelc[x]+fresnels[x]");
     tests.expect(static_cast<bool>(specialReal),
@@ -314,9 +411,57 @@ void runPlotProgramTests(TestRunner& tests) {
             "PlotProgram: numerical constant pool is available to the executor");
     }
 
-    const auto unsupportedFunction = compile("gamma[x]");
-    tests.expect(unsupportedFunction.status == plot::PlotCompileStatus::UnsupportedExpression,
-        "PlotProgram: unsupported functions fail compilation instead of re-entering evaluator");
+    const auto gammaFunction = compile("gamma[x]");
+    tests.expect(static_cast<bool>(gammaFunction),
+        "PlotProgram: Gamma compiles into a dedicated certified real opcode");
+    if (gammaFunction) {
+        plot::BigFloatPlotExecutor executor{*gammaFunction.program, 96};
+        const auto positive = executor.evaluate(exact(1));
+        const auto negative = executor.evaluate(BigFloat::fromRational(
+            Rational{BigInt{-1}, BigInt{2}}, 96, RoundingMode::NearestEven));
+        const auto negativeQuarter = executor.evaluate(BigFloat::fromRational(
+            Rational{BigInt{-15}, BigInt{4}}, 96, RoundingMode::NearestEven));
+        const auto pole = executor.evaluate(exact(0));
+        tests.expect(positive.status == plot::PlotNumericStatus::Finite
+                && near(positive.value, Rational{BigInt{1}}, Rational{BigInt{1}, BigInt{100000}})
+                && negative.status == plot::PlotNumericStatus::Finite
+                && near(negative.value, Rational{BigInt{-354491}, BigInt{100000}},
+                    Rational{BigInt{1}, BigInt{100000}})
+                && negativeQuarter.status == plot::PlotNumericStatus::Finite
+                && pole.status == plot::PlotNumericStatus::Undefined,
+            "PlotProgram: Gamma evaluates on both real sides and rejects the integer pole");
+
+        plot::BigFloatPlotExecutor screen{*gammaFunction.program, 64};
+        bool screenMatchesCertified = true;
+        for (std::string_view source : {
+                "-9.875", "-7.25", "-2.5", "-0.5", "0.5", "1.5", "5.125", "6.875"}) {
+            const BigFloat argument = BigFloat::fromRational(
+                Rational::parse(source), 64, RoundingMode::NearestEven);
+            const auto quick = screen.evaluate(argument);
+            const auto certified = executor.evaluate(argument);
+            if (!quick.finite() || !certified.finite()) {
+                screenMatchesCertified = false;
+                break;
+            }
+            const Rational exactValue = certified.value.toRational();
+            const Rational magnitude = exactValue < Rational{BigInt{0}}
+                ? -exactValue : exactValue;
+            const Rational tolerance = (magnitude + Rational{BigInt{1}})
+                * Rational::parse("0.0000000001");
+            if (!near(quick.value, exactValue, tolerance)) {
+                screenMatchesCertified = false;
+                break;
+            }
+        }
+        tests.expect(screenMatchesCertified,
+            "PlotProgram: fast screen Gamma agrees with certified evaluation on positive and negative branches");
+        const auto screenPole = screen.evaluate(exact(-3, 64));
+        const auto closeToPole = screen.evaluate(BigFloat::fromDyadic(
+            BigInt{-3} * (BigInt{1} << 30) + BigInt{1}, -30, 64));
+        tests.expect(screenPole.status == plot::PlotNumericStatus::Undefined
+                && closeToPole.finite(),
+            "PlotProgram: fast Gamma keeps exact poles undefined and resolves nearby samples");
+    }
 
     const auto realPower = compile("2^x");
     tests.expect(static_cast<bool>(realPower),

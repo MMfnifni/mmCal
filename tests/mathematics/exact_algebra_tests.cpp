@@ -414,6 +414,62 @@ void runExactAlgebraTests(TestRunner& tests) {
     }
 
     {
+        using numeric::BigInt;
+        using numeric::Rational;
+        const std::array<Rational, 4> first{
+            Rational{BigInt{1}}, Rational{BigInt{3}},
+            Rational{BigInt{-231}, BigInt{4}}, Rational{BigInt{1}}};
+        const std::array<Rational, 4> second{
+            Rational{BigInt{5697}, BigInt{4}},
+            Rational{BigInt{-1971}, BigInt{2}},
+            Rational{BigInt{657}, BigInt{4}}, Rational{BigInt{1}}};
+        const auto a = symbolic::AlgebraicNumber::create(
+            first, 1, symbolic::AlgebraicRootDomain::Real);
+        const auto b = symbolic::AlgebraicNumber::create(
+            second, 3, symbolic::AlgebraicRootDomain::Real);
+        const auto sum = a && b ? symbolic::AlgebraicNumber::combine(
+            *a, *b, symbolic::AlgebraicBinaryOperation::Add) : std::nullopt;
+        const std::array<Rational, 4> expected{
+            Rational{BigInt{1937}, BigInt{2}}, Rational{BigInt{-654}},
+            Rational{BigInt{213}, BigInt{2}}, Rational{BigInt{1}}};
+        tests.expect(sum && sum->rootIndex() == 3
+                && std::equal(sum->polynomial().begin(), sum->polynomial().end(),
+                              expected.begin(), expected.end())
+                && sum->arithmeticElement(),
+            "Algebraic: affine-related cubic roots retain their exact cubic sum and index");
+
+        const std::array<Rational, 4> unrelatedFirst{
+            Rational{BigInt{-2}}, Rational{}, Rational{}, Rational{BigInt{1}}};
+        const std::array<Rational, 4> unrelatedSecond{
+            Rational{BigInt{-3}}, Rational{}, Rational{}, Rational{BigInt{1}}};
+        const auto unrelatedA = symbolic::AlgebraicNumber::create(
+            unrelatedFirst, 1, symbolic::AlgebraicRootDomain::Real);
+        const auto unrelatedB = symbolic::AlgebraicNumber::create(
+            unrelatedSecond, 1, symbolic::AlgebraicRootDomain::Real);
+        const auto unrelatedSum = unrelatedA && unrelatedB
+            ? symbolic::AlgebraicNumber::combine(
+                *unrelatedA, *unrelatedB, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        tests.expect(unrelatedSum && unrelatedSum->polynomial().size() == 10,
+            "Algebraic: unrelated cubic fields retain the general degree-nine composition");
+
+        std::vector<Rational> eighth(9);
+        eighth.front() = Rational{BigInt{-2}};
+        eighth.back() = Rational{BigInt{1}};
+        const auto root = symbolic::RealAlgebraicNumber::create(eighth, 2);
+        if (root) {
+            const auto firstInterval = root->refined(80);
+            const auto secondInterval = root->refined(160);
+            const auto copyInterval = symbolic::RealAlgebraicNumber::create(eighth, 2)->refined(320);
+            tests.expect(firstInterval.lower <= secondInterval.lower
+                    && secondInterval.lower <= copyInterval.lower
+                    && copyInterval.upper <= secondInterval.upper
+                    && secondInterval.upper <= firstInterval.upper,
+                "Algebraic: repeated refinement and a new object share nested certified intervals");
+        }
+    }
+
+    {
         const auto q = [](std::int64_t value) {
             return numeric::Rational{numeric::BigInt{value}};
         };

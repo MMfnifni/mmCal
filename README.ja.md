@@ -3,7 +3,7 @@
 © 2021–2026 mmKreutzef (aka Daiki.NIIMI)  
 Licensed under the BSD 3-Clause License
 
-**最新リリース: v1.6.0**
+**最新リリース: v1.6.1**
 
 [English](README.md) | [日本語](README.ja.md)
 
@@ -72,6 +72,10 @@ Out[13]> {1, 2, 3, 4, 5, 6, 7}
 以下では概要のみを示す。
 各函数の仕様や内部の詳細は[リファレンス](docs/reference.ja.md)または`docs`フォルダ内の文書を参照。
 
+## v1.6.1
+
+v1.6.1は，正しさと境界品質を主眼とするreleaseである。`sin` / `cos`高次冪のdirect積分にあった256→257の性能崖を解消し，`nintegrate`を単一global誤差上界からcertified adaptive subdivisionへ変更した。generic Gammaは旧500→600桁境界を越え，`expand`や整数論frontendがbackend上限でheld resultを返す場合は明示的なWarningを出す。全変更は[`CHANGELOG.ja.md`](CHANGELOG.ja.md)を参照。
+
 ## v1.6.0
 
 v1.6.0は，**描画・Export基盤を正式機能として追加し，exact symbolic coreを一般算法へ拡張した版**である。v1.5.xで固めたcertified numerical evaluationとbranch/domain安全性を維持したまま，Plot，因数分解，積分，記号和積，極限を一段広い入力へ接続した。
@@ -85,7 +89,7 @@ v1.6.0は，**描画・Export基盤を正式機能として追加し，exact sym
 - **記号和・積と極限**: `sum[expr,{i,a,b}]` / `prod[...]`のfinite symbolic iterator，bounded Abramov型有理差分求解，無限遠有理函数・`1^Infinity`・radical相殺等のLimit規則を追加・強化した
 - **性能**: `factor`は有限体算法・good prime・Hensel・再結合を入力構造に応じて選択し，`fullSimplify`は構造hash memoと展開量予測で巨大候補を生成前に抑止する。Plotは共通部分式register，変数非依存値の一度だけ評価，exact geometry / 周期短縮，Fresnel奇対称cacheでsampling workを削減する
 
-詳細な変更履歴は[`CHANGELOG.ja.md`](CHANGELOG.ja.md)の**v1.6.0**を参照。README，Reference，Cheatsheetはv1.6.0の現行仕様を記述し，旧版固有の変更説明はCHANGELOGへ集約する。
+当該版の詳細な変更履歴は[`CHANGELOG.ja.md`](CHANGELOG.ja.md)の**v1.6.0**を参照。README，Reference，Cheatsheetは現行v1.6.1仕様を記述し，旧版固有の変更説明はCHANGELOGへ集約する。
 
 ## 1. まず使う
 
@@ -393,7 +397,7 @@ aliasを含む現在の名前一覧は`:help functions`を参照。
 
 ## 16. テスト・制作環境
 
-v1.6.0では，Release（LTO off）検証buildで内部回帰テスト **3938 / 3938**，ブラックボックステスト **2512 / 2512**，CLI automation contract **19 / 19** の通過を確認している。
+v1.6.1では，Release（LTO off）検証buildで内部回帰テスト **4269 / 4269**，ブラックボックステスト **2559 / 2559**，CLI automation contract **22 / 22** の通過を確認している。
 exact算術，境界値，定義域，エラー分類，formatterの再入力性，数値近似の保証区間などを重点的に検証している。
 さらに`mmCal.Benchmarks`を独立projectとして用意し，固定seedのランダム正当性試験，算法閾値 sweep，巨大数・高精度函数の性能比較を通常testから分離して実行できる。
 

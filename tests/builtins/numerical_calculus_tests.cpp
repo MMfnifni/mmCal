@@ -66,6 +66,15 @@ void runNumericalCalculusTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "nintegrate[exp[x],{x,0,1},12]"),
         std::string{"1.718281828459"},
         "Numerical calculus: transcendental integral is certified");
+    tests.expectEqual(eval(session, "nintegrate[exp[-x^2],{x,-1,1},30]"),
+        std::string{"1.493648265624854050798934872264"},
+        "Numerical calculus: Gaussian on [-1,1] is certified beyond the former global-bound cliff");
+    tests.expectEqual(eval(session, "nintegrate[exp[-x^2],{x,-5,5},12]"),
+        std::string{"1.772453850903"},
+        "Numerical calculus: Gaussian on [-5,5] certifies center and tails without uniform over-refinement");
+    tests.expectEqual(eval(session, "nintegrate[exp[-x^2],{x,-10,10},12]"),
+        std::string{"1.772453850906"},
+        "Numerical calculus: Gaussian on [-10,10] uses a certified wide-interval strategy");
     tests.expectEqual(eval(session, "precision[nintegrate[1,{x,N[1,5],2},20]]"),
         std::string{"4"},
         "Numerical calculus: nintegrate preserves finite bound InformationEnclosure");

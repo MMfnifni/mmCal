@@ -1,6 +1,6 @@
 # mmCal Cheatsheet
 
-v1.6.0基準。詳細は `docs/reference.ja.md`。その場での確認は `:help <函数名>`。
+v1.6.1基準。詳細は `docs/reference.ja.md`。その場での確認は `:help <函数名>`。
 
 ## 1. 入力規則
 

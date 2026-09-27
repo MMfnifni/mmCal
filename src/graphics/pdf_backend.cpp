@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -52,20 +53,35 @@ struct PdfId final {
 }
 
 [[nodiscard]] std::string number(double value) {
+    // PDFのreal tokenは指数表記を許さない。defaultfloatは極小値を
+    // "3.9e-31" のように出すため，Acrobatでは修復できてもIllustrator等で壊れる。
+    // fixed指定のto_charsで，指数を使わずround-trip可能な最短表現にする。
     if (value == 0.0)
-        value = 0.0;
+        value = 0.0; // canonicalize -0
+    std::array<char, 768> buffer{};
+    const auto converted = std::to_chars(
+        buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::fixed);
+    if (converted.ec == std::errc{})
+        return std::string(buffer.data(), converted.ptr);
+
+    // finite doubleのfixed表記は数百文字以内なので通常ここへは来ない。
+    // 標準library側の想定外に備えたfallbackだけ残す。
     std::ostringstream out;
-    out << std::setprecision(15) << value;
-    return out.str();
+    out << std::fixed << std::setprecision(15) << value;
+    std::string text = out.str();
+    while (text.size() > 1 && text.back() == '0')
+        text.pop_back();
+    if (!text.empty() && text.back() == '.')
+        text.pop_back();
+    if (text == "-0")
+        text = "0";
+    return text;
 }
 
 [[nodiscard]] std::string rgb(const GraphicsColor& color) {
-    std::ostringstream out;
-    out << std::setprecision(9)
-        << static_cast<double>(color.red) / 255.0 << ' '
-        << static_cast<double>(color.green) / 255.0 << ' '
-        << static_cast<double>(color.blue) / 255.0;
-    return out.str();
+    return number(static_cast<double>(color.red) / 255.0) + ' '
+        + number(static_cast<double>(color.green) / 255.0) + ' '
+        + number(static_cast<double>(color.blue) / 255.0);
 }
 
 [[nodiscard]] int lineCap(GraphicsLineCap value) noexcept {
@@ -573,10 +589,10 @@ void beginClip(std::ostringstream& out, const GraphicsRectMm& rect) {
     const PdfTimestamp& timestamp,
     const PdfId& documentId,
     const PdfId& instanceId,
-    const std::optional<std::string>& userName) {
+    const std::optional<std::string>& userName,
+    std::string_view creatorTool) {
     const std::string version = MMCAL_VERSION_STRING;
     const std::string title = "mmCal " + version + " Plot";
-    const std::string creatorTool = "mmCal " + version;
     const std::string producer = "mmCal " + version + " PDF Plotter";
 
     std::ostringstream out;
@@ -629,16 +645,16 @@ void beginClip(std::ostringstream& out, const GraphicsRectMm& rect) {
     const PdfTimestamp& timestamp,
     const PdfId& documentId,
     const PdfId& instanceId,
-    const std::optional<std::string>& userName) {
+    const std::optional<std::string>& userName,
+    std::string_view creatorTool) {
     const std::string version = MMCAL_VERSION_STRING;
     const std::string title = "mmCal " + version + " Plot";
-    const std::string creator = "mmCal " + version;
     const std::string producer = "mmCal " + version + " PDF Plotter";
     const auto titlePdf = pdfAsciiString(title).value();
-    const auto creatorPdf = pdfAsciiString(creator).value();
+    const auto creatorPdf = pdfAsciiString(creatorTool).value();
     const auto producerPdf = pdfAsciiString(producer).value();
 
-    const std::string xmp = xmpPacket(timestamp, documentId, instanceId, userName);
+    const std::string xmp = xmpPacket(timestamp, documentId, instanceId, userName, creatorTool);
     const double widthPt = scene.extent.widthMm * pointsPerMillimeter;
     const double heightPt = scene.extent.heightMm * pointsPerMillimeter;
 
@@ -747,10 +763,16 @@ PdfRenderResult renderPdf(
     const PdfId instanceId = makeId(options.deterministic, 2);
     const std::optional<std::string> userName = options.userName
         ? options.userName : currentUserName();
+    const std::string creatorTool = options.creatorTool.value_or(
+        "mmCal " MMCAL_VERSION_STRING);
+    if (!pdfAsciiString(creatorTool)) {
+        result.status = PdfRenderStatus::RenderFailed;
+        return result;
+    }
 
     try {
         result.pdf = buildPdf(
-            scene, content.str(), timestamp, documentId, instanceId, userName);
+            scene, content.str(), timestamp, documentId, instanceId, userName, creatorTool);
         result.status = PdfRenderStatus::Success;
     }
     catch (...) {

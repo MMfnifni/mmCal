@@ -1,6 +1,6 @@
 # mmCal Cheatsheet
 
-Based on v1.6.0. For details, see `docs/reference.md`. For quick in-session lookup, use `:help <function-name>`.
+Based on v1.6.1. For details, see `docs/reference.md`. For quick in-session lookup, use `:help <function-name>`.
 
 ## 1. Input syntax
 

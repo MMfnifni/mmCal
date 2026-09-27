@@ -15,6 +15,8 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<McepFrame>> _pending = new();
     private readonly ConcurrentDictionary<ulong, RequestTrace> _requestTraces = new();
     private readonly SessionEventLog _eventLog;
+    private readonly long _documentId;
+    private int? _lastProcessId;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -28,11 +30,20 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
     private bool _disposed;
 
     public EngineHello? Hello { get; private set; }
+    public long DocumentId => _documentId;
+    public int? ProcessId => _process is { HasExited: false } process ? process.Id : _lastProcessId;
     public event Action<string>? Diagnostic;
 
-    public MmCalEngineClient(SessionEventLog eventLog)
+    public MmCalEngineClient(SessionEventLog eventLog, long documentId)
     {
         _eventLog = eventLog;
+        _documentId = documentId;
+    }
+
+    private void Log(string category, string message)
+    {
+        var pid = ProcessId?.ToString() ?? "-";
+        _eventLog.Write(category, $"[doc={_documentId} engine={pid}] {message}");
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -89,7 +100,8 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         if (!process.Start())
             throw new InvalidOperationException("Failed to start mmCal.Engine.");
 
-        _eventLog.Write("ENGINE", $"mmCal.Engine process started; pid={process.Id}");
+        _lastProcessId = process.Id;
+        Log("ENGINE", $"mmCal.Engine process started; pid={process.Id}");
         var lifetime = new CancellationTokenSource();
         var readStream = process.StandardOutput.BaseStream;
         var writeStream = process.StandardInput.BaseStream;
@@ -207,6 +219,26 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 throw new McepException(McepProtocol.DecodeError(frame.Payload));
             RequireType(frame, McepMessageType.PlotResult);
             return McepProtocol.DecodePlotResult(frame.Payload);
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    public async Task<string> NormalizeExpressionAsync(
+        string expression,
+        CancellationToken cancellationToken = default)
+    {
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var frame = await RequestAsync(
+                McepMessageType.NormalizeExpression,
+                McepProtocol.NormalizeExpressionPayload(expression),
+                cancellationToken).ConfigureAwait(false);
+            RequireType(frame, McepMessageType.NormalizeExpressionResult);
+            return McepProtocol.DecodeNormalizeExpressionResult(frame.Payload);
         }
         finally
         {
@@ -416,6 +448,26 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 firstExpression, secondExpression, variable, range),
             cancellationToken);
 
+    public Task<GeometryQueryResult> QueryFormulaFeaturesAsync(
+        GeometryQueryOperation operation,
+        string expression,
+        string variable,
+        PlotViewRange range,
+        CancellationToken cancellationToken = default) =>
+        QueryGeometryAsync(
+            McepProtocol.FormulaFeatureQueryPayload(operation, expression, variable, range),
+            cancellationToken);
+
+    public Task<GeometryQueryResult> QueryFormulaPointAtXAsync(
+        string expression,
+        string variable,
+        string coordinate,
+        PlotViewRange range,
+        CancellationToken cancellationToken = default) =>
+        QueryGeometryAsync(
+            McepProtocol.FormulaPointAtXQueryPayload(expression, variable, coordinate, range),
+            cancellationToken);
+
     public Task<GeometryQueryResult> QueryFormulaGeometryIntersectionsAsync(
         string expression,
         string variable,
@@ -425,6 +477,15 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         QueryGeometryAsync(
             McepProtocol.FormulaGeometryIntersectionQueryPayload(
                 expression, variable, geometryObjectId, range),
+            cancellationToken);
+
+    public Task<GeometryQueryResult> QueryExplicitLineIntersectionsAsync(
+        GeometryLineGeometry line,
+        LineSupportInput target,
+        PlotViewRange range,
+        CancellationToken cancellationToken = default) =>
+        QueryGeometryAsync(
+            McepProtocol.ExplicitLineIntersectionQueryPayload(line, target, range),
             cancellationToken);
 
     public Task<GeometryQueryResult> QueryLinearFunctionConstructionAsync(
@@ -442,6 +503,14 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         QueryGeometryAsync(
             McepProtocol.CircleThreeConstraintsQueryPayload(constraints, searchRange),
             cancellationToken);
+    public Task<GeometryQueryResult> QueryCircleCenterTangentAsync(
+        CircleCenterTangentInput input,
+        PlotViewRange searchRange,
+        CancellationToken cancellationToken = default) =>
+        QueryGeometryAsync(
+            McepProtocol.CircleCenterTangentQueryPayload(input, searchRange),
+            cancellationToken);
+
 
     private async Task<GeometryMutationResult> MutateGeometryAsync(
         byte[] payload,
@@ -580,7 +649,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
             await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                _eventLog.Write(
+                Log(
                     "MCEP TX",
                     $"#{requestId} {type} {detail} payload={payload.Length} B");
                 _requestTraces[requestId] = new RequestTrace(
@@ -601,7 +670,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         {
             _pending.TryRemove(requestId, out _);
             _requestTraces.TryRemove(requestId, out _);
-            _eventLog.Write("MCEP FAIL", $"#{requestId} {type}: {exception.GetType().Name}: {exception.Message}");
+            Log("MCEP FAIL", $"#{requestId} {type}: {exception.GetType().Name}: {exception.Message}");
             throw;
         }
     }
@@ -671,13 +740,13 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 if (_requestTraces.TryRemove(response.RequestId, out var trace))
                 {
                     var elapsed = Stopwatch.GetElapsedTime(trace.StartedTimestamp).TotalMilliseconds;
-                    _eventLog.Write(
+                    Log(
                         "MCEP RX",
                         $"#{response.RequestId} {response.Type} <- {trace.Type} {DescribeResponse(response)} payload={response.Payload.Length} B elapsed={elapsed:F3} ms");
                 }
                 else
                 {
-                    _eventLog.Write(
+                    Log(
                         "MCEP RX",
                         $"#{response.RequestId} {response.Type} payload={response.Payload.Length} B (no matching trace)");
                 }
@@ -698,7 +767,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
 
         if (failure is not null)
         {
-            _eventLog.Write("ENGINE", $"MCEP read loop stopped: {failure.GetType().Name}: {failure.Message}");
+            Log("ENGINE", $"MCEP read loop stopped: {failure.GetType().Name}: {failure.Message}");
             foreach (var pair in _pending)
                 if (_pending.TryRemove(pair.Key, out var completion))
                 {
@@ -717,7 +786,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 var line = await process.StandardError.ReadLineAsync(cancellationToken).ConfigureAwait(false);
                 if (line is null)
                     break;
-                _eventLog.Write("ENGINE STDERR", line);
+                Log("ENGINE STDERR", line);
                 Diagnostic?.Invoke(line);
             }
         }
@@ -798,7 +867,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 if (_requestTraces.TryRemove(pair.Key, out var trace))
                 {
                     var elapsed = Stopwatch.GetElapsedTime(trace.StartedTimestamp).TotalMilliseconds;
-                    _eventLog.Write(
+                    Log(
                         "MCEP ABORT",
                         $"#{pair.Key} {trace.Type} elapsed={elapsed:F3} ms reason={pendingFailure.Message}");
                 }
@@ -811,11 +880,11 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
 
         if (process is { HasExited: false })
         {
-            _eventLog.Write("ENGINE", $"Stopping mmCal.Engine; pid={process.Id}; reason={pendingFailure.Message}");
+            Log("ENGINE", $"Stopping mmCal.Engine; pid={process.Id}; reason={pendingFailure.Message}");
             try { process.Kill(entireProcessTree: true); }
             catch (Exception exception)
             {
-                _eventLog.Write("ENGINE", $"Process kill failed: {exception.Message}");
+                Log("ENGINE", $"Process kill failed: {exception.Message}");
             }
         }
 
@@ -838,7 +907,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
 
     private void ReportDiagnostic(string message)
     {
-        _eventLog.Write("ENGINE", message);
+        Log("ENGINE", message);
         Diagnostic?.Invoke(message);
     }
 
@@ -873,6 +942,12 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                 var yMin = reader.ReadDouble();
                 var yMax = reader.ReadDouble();
                 return $"object={objectId} x={Quote(xExpression)} y={Quote(yExpression)} parameter={parameter} domain=[{Quote(lower)},{Quote(upper)}] view=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
+            }
+
+            if (type == McepMessageType.NormalizeExpression)
+            {
+                var reader = new McepPayloadReader(payload);
+                return $"expr={Quote(reader.ReadString())}";
             }
 
             if (type == McepMessageType.GeometryMutation && payload.Length != 0)
@@ -947,6 +1022,34 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                         var yMax = reader.ReadDouble();
                         return $"operation={operation} first={Quote(first)} second={Quote(second)} var={variable} range=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
                     }
+                    case GeometryQueryOperation.FormulaMaximum:
+                    case GeometryQueryOperation.FormulaMinimum:
+                    case GeometryQueryOperation.FormulaIsolated:
+                    case GeometryQueryOperation.FormulaHole:
+                    case GeometryQueryOperation.FormulaVerticalAsymptote:
+                    case GeometryQueryOperation.FormulaDiscontinuity:
+                    case GeometryQueryOperation.FormulaAsymptote:
+                    case GeometryQueryOperation.FormulaExtremum:
+                    {
+                        var expression = reader.ReadString();
+                        var variable = reader.ReadString();
+                        var xMin = reader.ReadDouble();
+                        var xMax = reader.ReadDouble();
+                        var yMin = reader.ReadDouble();
+                        var yMax = reader.ReadDouble();
+                        return $"operation={operation} expr={Quote(expression)} var={variable} range=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
+                    }
+                    case GeometryQueryOperation.FormulaPointAtX:
+                    {
+                        var expression = reader.ReadString();
+                        var variable = reader.ReadString();
+                        var coordinate = reader.ReadString();
+                        var xMin = reader.ReadDouble();
+                        var xMax = reader.ReadDouble();
+                        var yMin = reader.ReadDouble();
+                        var yMax = reader.ReadDouble();
+                        return $"operation={operation} expr={Quote(expression)} var={variable} x={Quote(coordinate)} range=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
+                    }
                     case GeometryQueryOperation.FormulaGeometryIntersection:
                     {
                         var expression = reader.ReadString();
@@ -957,6 +1060,25 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
                         var yMin = reader.ReadDouble();
                         var yMax = reader.ReadDouble();
                         return $"operation={operation} expr={Quote(expression)} var={variable} geometry={objectId} range=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
+                    }
+                    case GeometryQueryOperation.ExplicitLineIntersection:
+                    {
+                        var x1 = reader.ReadString();
+                        var y1 = reader.ReadString();
+                        var x2 = reader.ReadString();
+                        var y2 = reader.ReadString();
+                        var targetKind = (LineSupportKind)reader.ReadByte();
+                        var target = targetKind switch
+                        {
+                            LineSupportKind.GeometryObject => $"Geometry({reader.ReadUInt64()})",
+                            LineSupportKind.Formula => $"Formula({Quote(reader.ReadString())},{reader.ReadString()})",
+                            _ => $"Unknown({(byte)targetKind})"
+                        };
+                        var xMin = reader.ReadDouble();
+                        var xMax = reader.ReadDouble();
+                        var yMin = reader.ReadDouble();
+                        var yMax = reader.ReadDouble();
+                        return $"operation={operation} line=(({Quote(x1)},{Quote(y1)}),({Quote(x2)},{Quote(y2)})) target={target} range=[{xMin:G8},{xMax:G8}]x[{yMin:G8},{yMax:G8}]";
                     }
                     case GeometryQueryOperation.CircleThreeConstraints:
                     {

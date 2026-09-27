@@ -81,8 +81,17 @@ def main():
         == "Usage: mmCal [--fix <0..1000>] [--angle <deg|rad|grad>] [--layout <auto|single|multi>]\n"
         "       mmCal [options] --eval <expression>\n"
         "       mmCal [options] --batch\n"
+        "       mmCal -v | --version\n"
         "Interactive help: :help [function]\n",
         "--help is no longer the concise startup summary",
+    )
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--version"])
+    clean_stdout(stdout)
+    require(
+        (code, stdout, stderr) == (0, "mmCal 1.6.1\n", ""),
+        "--version is not synchronized with the release contract",
     )
     checked += 1
 
@@ -112,6 +121,29 @@ def main():
     clean_stdout(stdout)
     require(code == 0 and stdout == "D[f[x], x]\n", "warning-bearing result changed")
     require(stderr.startswith("WARN:"), "warning was not isolated on stderr")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--eval", "expand[(x+1)^4096]"])
+    clean_stdout(stdout)
+    require(code == 0 and stdout == "(x+1)^4096\n", "held expand value changed")
+    require(
+        stderr.startswith("WARN:") and "resource limit" in stderr and "held" in stderr,
+        "resource-limited expand did not expose a held warning on stderr",
+    )
+    checked += 1
+
+    code, stdout, stderr = run(
+        executable, ["--eval", "isprime[18446744073709551616]"]
+    )
+    clean_stdout(stdout)
+    require(
+        code == 0 and stdout == "isprime[18446744073709551616]\n",
+        "held isprime value changed",
+    )
+    require(
+        stderr.startswith("WARN:") and "certified backend" in stderr and "held" in stderr,
+        "unsupported isprime did not expose a held warning on stderr",
+    )
     checked += 1
 
     code, stdout, stderr = run(executable, ["--eval", "log[0]"])

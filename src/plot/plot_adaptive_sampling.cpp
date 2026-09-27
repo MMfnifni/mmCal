@@ -1,4 +1,5 @@
 #include "plot_adaptive_sampling.hpp"
+#include "evaluation/evaluation_budget.hpp"
 
 #include "approximation/certified_constants.hpp"
 #include "numeric/big_int.hpp"
@@ -338,12 +339,22 @@ public:
     ParametricCurveEvaluator(
         BigFloatPlotExecutor& xExecutor,
         BigFloatPlotExecutor& yExecutor,
-        AdaptiveSamplingStatistics& statistics)
-        : xExecutor_(xExecutor), yExecutor_(yExecutor), statistics_(statistics) {}
+        AdaptiveSamplingStatistics& statistics,
+        BigFloatPlotExecutor* sharedExecutor = nullptr)
+        : xExecutor_(xExecutor), yExecutor_(yExecutor),
+          statistics_(statistics), sharedExecutor_(sharedExecutor) {}
 
     [[nodiscard]] CurveSample2D evaluate(
         BigFloat parameter, PlotPointTag tags) override {
         statistics_.evaluations += 2;
+        if (sharedExecutor_) {
+            auto values = sharedExecutor_->evaluatePair(parameter);
+            const PlotNumericStatus status = !values.x.finite()
+                ? values.x.status : values.y.status;
+            return CurveSample2D{
+                std::move(parameter), std::move(values.x.value),
+                std::move(values.y.value), status, tags};
+        }
         auto x = xExecutor_.evaluate(parameter);
         auto y = yExecutor_.evaluate(parameter);
         const PlotNumericStatus status = !x.finite() ? x.status : y.status;
@@ -364,6 +375,7 @@ private:
     BigFloatPlotExecutor& xExecutor_;
     BigFloatPlotExecutor& yExecutor_;
     AdaptiveSamplingStatistics& statistics_;
+    BigFloatPlotExecutor* sharedExecutor_ = nullptr;
 };
 
 [[nodiscard]] double pointSegmentDistance(
@@ -404,6 +416,8 @@ struct RefineContext final {
     PhaseRefinementEvaluator* phaseRefinement = nullptr;
     std::vector<AdaptiveUnresolvedSpan>* unresolvedSpans = nullptr;
     bool resourceLimit = false;
+    bool cancelled = false;
+    const evaluation::EvaluationCancellationToken* cancellation = nullptr;
 };
 
 [[nodiscard]] bool needsForcedRefinement(
@@ -486,8 +500,12 @@ void refinePair(
     std::size_t depth,
     RefineContext& context,
     std::vector<CurveSample2D>& output) {
-    if (context.resourceLimit)
+    if (context.resourceLimit || context.cancelled)
         return;
+    if (context.cancellation && context.cancellation->cancellationRequested()) {
+        context.cancelled = true;
+        return;
+    }
     if (context.totalSamples >= context.options.maxTotalSamples) {
         context.resourceLimit = true;
         return;
@@ -1173,18 +1191,27 @@ AdaptiveSamplingResult refineParametricPlotSamples(
     const SampledCurve2D& coarse,
     const PlotViewTransform& transform,
     mathematics::AngleSemantics angles,
-    const AdaptiveSamplingOptions& options) {
+    const AdaptiveSamplingOptions& options,
+    const PlotProgram* sharedProgram,
+    const evaluation::EvaluationCancellationToken* cancellation) {
     if (coarse.precisionBits < 8 || options.maxRecursion == 0
         || options.maxTotalSamples == 0 || !(options.chordToleranceMm > 0.0)
         || !(options.minimumSpanMm > 0.0)
         || !(options.openBoundaryApproachMm > 0.0))
         return {};
 
+    if (cancellation && cancellation->cancellationRequested())
+        return AdaptiveSamplingResult{
+            AdaptiveSamplingStatus::Cancelled, std::nullopt, {}, {}};
+
     std::optional<BigFloatPlotExecutor> xExecutor;
     std::optional<BigFloatPlotExecutor> yExecutor;
+    std::optional<BigFloatPlotExecutor> sharedExecutor;
     try {
         xExecutor.emplace(xProgram, coarse.precisionBits, angles);
         yExecutor.emplace(yProgram, coarse.precisionBits, angles);
+        if (sharedProgram)
+            sharedExecutor.emplace(*sharedProgram, coarse.precisionBits, angles);
     }
     catch (...) {
         return AdaptiveSamplingResult{
@@ -1192,7 +1219,9 @@ AdaptiveSamplingResult refineParametricPlotSamples(
     }
 
     AdaptiveSamplingStatistics statistics;
-    ParametricCurveEvaluator evaluator{*xExecutor, *yExecutor, statistics};
+    ParametricCurveEvaluator evaluator{
+        *xExecutor, *yExecutor, statistics,
+        sharedExecutor ? &*sharedExecutor : nullptr};
     SampledCurve2D refined;
     refined.precisionBits = coarse.precisionBits;
     refined.segments.reserve(coarse.segments.size());
@@ -1206,6 +1235,9 @@ AdaptiveSamplingResult refineParametricPlotSamples(
 
     bool resourceLimit = false;
     for (const auto& source : coarse.segments) {
+        if (cancellation && cancellation->cancellationRequested())
+            return AdaptiveSamplingResult{
+                AdaptiveSamplingStatus::Cancelled, std::nullopt, statistics, {}};
         SampledCurveSegment2D target = source;
         target.samples.clear();
         if (source.samples.empty()) {
@@ -1220,9 +1252,13 @@ AdaptiveSamplingResult refineParametricPlotSamples(
                 continue;
             RefineContext context{
                 evaluator, transform, options, statistics,
-                coarse.precisionBits, totalSamples, 0, nullptr, nullptr, false};
+                coarse.precisionBits, totalSamples, 0, nullptr, nullptr,
+                false, false, cancellation};
             refinePair(source.samples[i], source.samples[i + 1], 0, context, target.samples);
             totalSamples = context.totalSamples;
+            if (context.cancelled)
+                return AdaptiveSamplingResult{
+                    AdaptiveSamplingStatus::Cancelled, std::nullopt, statistics, {}};
             if (context.resourceLimit) {
                 resourceLimit = true;
                 break;
@@ -1255,6 +1291,9 @@ AdaptiveSamplingResult refineParametricPlotSamples(
             break;
     }
 
+    if (cancellation && cancellation->cancellationRequested())
+        return AdaptiveSamplingResult{
+            AdaptiveSamplingStatus::Cancelled, std::nullopt, statistics, {}};
     if (resourceLimit)
         return AdaptiveSamplingResult{
             AdaptiveSamplingStatus::ResourceLimit, std::nullopt, statistics, {}};

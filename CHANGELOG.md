@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## Unreleased(v1.6.1)
+
+- Reduced interval-width growth in complex `hypergeometric2F1` and `polylog` series by changing how complex powers are enclosed. Extended real `erf` / `erfc` interval summation and certified asymptotic and convergent integral paths for complex arguments, retaining precision for small complementary tails.
+- Emitted PDF real-number tokens without exponent notation to improve compatibility for tiny coordinates.
+- Removed the order-256/257 performance cliff in direct `sin` / `cos` power integration by materializing the exact recurrence as a flat sum, including bounded-depth canonical formatting.
+- Replaced the single global `nintegrate` Newton–Cotes bound with certified adaptive subdivision. A centered `[-1,1]` map, canonicalized derivative tower, and degree-16 centered-Taylor rule certify Gaussian intervals `[-1,1]`, `[-5,5]`, and `[-10,10]` directly from local error bounds. Scaled quadratic exponentials reuse their exact repeated-derivative recurrence instead of repeatedly invoking generic high-order factorization.
+- Extended bounded, branch-safe simplification for signed integer powers, powers and products of principal square roots, exact `Phi` identities, and exact algebraic ordering in `abs` / `sign`. `fullSimplify` can now denest certified quadratic surds and rationalize two-term exact surd denominators; symbolic or unproved branch-sensitive forms remain unchanged.
+- Redesigned generic high-precision Gamma planning with lazily generated exact Bernoulli numbers and precision-dependent Stirling order, crossing the former 500-to-600-digit boundary and retaining 1000-digit-class certified enclosures.
+- Added explicit held-result warnings for resource-limited `expand` and unsupported/certification-limited number-theory frontends including `isprime`, `nextprime`, `prevprime`, `factorint`, and `totient`.
 - Added `minimalPolynomial`, `seriesCoefficient`, `residue`, and `characteristicPolynomial`. The CLI also supports `-v` / `--version`.
 - Extended `eigenvalues`, `eigenvectors`, and `eigensystem` for general exact Rational matrices, including exact algebraic eigenvalues and diagonalizable repeated roots. Defective matrices remain unevaluated.
 - Connected `cases` / `SolutionSet` with `at` / `toNormal`, preserving conditions across branch selection, normalization, and reuse in later symbolic operations.

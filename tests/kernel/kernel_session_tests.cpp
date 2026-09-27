@@ -10,6 +10,7 @@
 #include "kernel/kernel_session.hpp"
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +41,21 @@ namespace {
     }
 
     throw std::logic_error("Expected CalcError was not thrown");
+}
+
+[[nodiscard]] std::size_t maximumParenthesisDepth(std::string_view text) {
+    std::size_t depth = 0;
+    std::size_t maximum = 0;
+    for (const char character : text) {
+        if (character == '(') {
+            ++depth;
+            maximum = std::max(maximum, depth);
+        }
+        else if (character == ')' && depth != 0) {
+            --depth;
+        }
+    }
+    return maximum;
 }
 
 } // namespace
@@ -1446,6 +1462,18 @@ void runKernelSessionTests(TestRunner& tests) {
             "fullSimplify[D[integrate[sin[x]^-257,x],x]-sin[x]^-257,sin[x]!=0]"),
         std::string{"0"},
         "KernelSession: reciprocal trigonometric power reduction uses the integration budget beyond order 256");
+    for (const std::string_view function : std::array<std::string_view, 2>{"sin", "cos"}) {
+        for (const int exponent : std::array<int, 4>{255, 256, 257, 258}) {
+            const std::string source = "integrate[" + std::string{function}
+                + "[x]^" + std::to_string(exponent) + ",x]";
+            const std::string formatted = evaluateAndFormat(session, source);
+            tests.expect(
+                formatted.find("integrate[") == std::string::npos
+                    && formatted.size() < 30'000
+                    && maximumParenthesisDepth(formatted) <= 4,
+                "KernelSession: sin/cos powers 255--258 materialize and format as a bounded-depth exact sum");
+        }
+    }
     tests.expectEqual(
         evaluateAndFormat(session, "D[x,{x,1000000}]"),
         std::string{"0"},

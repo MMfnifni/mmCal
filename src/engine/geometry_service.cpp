@@ -6,8 +6,11 @@
 #include "error/error_message.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "symbolic/polynomial.hpp"
+#include "symbolic/algebraic_expression.hpp"
 #include "symbolic/differentiation.hpp"
+#include "symbolic/limit.hpp"
 #include "symbolic/substitution.hpp"
+#include "mathematics/value_facts.hpp"
 #include "solver/solution_set.hpp"
 #include "solver/polynomial_solver.hpp"
 #include "solver/transcendental_solver.hpp"
@@ -62,7 +65,18 @@ enum class GeometryQueryOperation : std::uint8_t {
     FormulaIntersection = 2,
     FormulaGeometryIntersection = 3,
     CircleThreeConstraints = 4,
-    LinearFunctionConstruction = 5
+    LinearFunctionConstruction = 5,
+    CircleCenterTangent = 6,
+    ExplicitLineIntersection = 7,
+    FormulaMaximum = 8,
+    FormulaMinimum = 9,
+    FormulaIsolated = 10,
+    FormulaHole = 11,
+    FormulaVerticalAsymptote = 12,
+    FormulaExtremum = 13,
+    FormulaPointAtX = 14,
+    FormulaDiscontinuity = 15,
+    FormulaAsymptote = 16
 };
 
 enum class LinearFunctionConstraintKind : std::uint8_t {
@@ -107,7 +121,8 @@ enum class WireGeometryValueKind : std::uint8_t {
     Point = 1,
     Segment = 2,
     Line = 3,
-    Circle = 4
+    Circle = 4,
+    CircleWithRadius = 5
 };
 
 [[nodiscard]] double bigFloatToDouble(const numeric::BigFloat& value) {
@@ -257,9 +272,13 @@ void writeSnapshot(
         return;
     }
     if (const auto* circle = std::get_if<geometry::ExactCircle2D>(&value)) {
-        writer.writeU8(static_cast<std::uint8_t>(WireGeometryValueKind::Circle));
+        writer.writeU8(static_cast<std::uint8_t>(
+            circle->positiveRadius ? WireGeometryValueKind::CircleWithRadius
+                                   : WireGeometryValueKind::Circle));
         writePoint(writer, circle->center, kernel);
         writeScalar(writer, circle->radiusSquared, kernel);
+        if (circle->positiveRadius)
+            writeScalar(writer, *circle->positiveRadius, kernel);
         return;
     }
     throw ProtocolError{"Unsupported geometry value kind"};
@@ -287,9 +306,13 @@ void writeGeometryValue(
         return;
     }
     if (const auto* circle = std::get_if<geometry::ExactCircle2D>(&value)) {
-        writer.writeU8(static_cast<std::uint8_t>(WireGeometryValueKind::Circle));
+        writer.writeU8(static_cast<std::uint8_t>(
+            circle->positiveRadius ? WireGeometryValueKind::CircleWithRadius
+                                   : WireGeometryValueKind::Circle));
         writePoint(writer, circle->center, kernel);
         writeScalar(writer, circle->radiusSquared, kernel);
+        if (circle->positiveRadius)
+            writeScalar(writer, *circle->positiveRadius, kernel);
         return;
     }
     throw ProtocolError{"Unsupported geometry query value kind"};
@@ -317,6 +340,45 @@ void writeGeometryValue(
     if (!value.isNumber() || !value.asNumber().isReal())
         return std::nullopt;
     return value.asNumber().asReal().toRational();
+}
+
+[[nodiscard]] std::optional<bool> positiveFixedRadius(
+    const Expr& radius, const kernel::KernelSession& kernel) {
+    if (const auto rational = exactRationalValue(radius))
+        return rational->numerator().isPositive();
+    const auto& builtins = kernel.builtinRegistry();
+    const auto& mathematics = kernel.mathRegistry();
+    const mathematics::ValueFacts facts = mathematics::inferValueFacts(
+        radius, builtins, mathematics);
+    switch (facts.sign) {
+    case mathematics::RealSign::Positive: return true;
+    case mathematics::RealSign::Negative:
+    case mathematics::RealSign::Zero: return false;
+    default: break;
+    }
+    if (auto algebraic = symbolic::exactAlgebraicValue(radius, builtins, mathematics)) {
+        const auto zero = symbolic::AlgebraicNumber::fromRational(
+            numeric::Rational{numeric::BigInt{0}});
+        const auto order = zero ? algebraic->exactRealCompare(*zero) : std::nullopt;
+        if (order)
+            return *order == symbolic::AlgebraicOrder::Greater;
+    }
+    // 非代数的な半径でもcertified enclosureが0から分離できれば符号は確定する。
+    // 近似値の丸めだけでは判定せず，境界が0に触れた場合は未解決とする。
+    try {
+        approximation::CertifiedEvaluator evaluator{
+            builtins, mathematics, kernel.angleSemantics()};
+        const auto enclosed = evaluator.enclose(radius, 128);
+        if (enclosed && enclosed->isReal()) {
+            const auto& interval = enclosed->asReal();
+            if (interval.lower().isPositive()) return true;
+            if (interval.upper().isNegative() || interval.upper().isZero()) return false;
+        }
+    }
+    catch (...) {
+        // 数値包囲が構成できなければqueryの未解決入力として上位へ返す。
+    }
+    return std::nullopt;
 }
 
 [[nodiscard]] Expr exactRationalExpression(const numeric::Rational& value) {
@@ -404,6 +466,38 @@ void writeGeometryValue(
         {std::move(numerator), std::move(denominator)});
 }
 
+// PlotAnalysis has already split each proven step boundary into continuous intervals.
+// Evaluate step subexpressions at a point inside one interval before taking its endpoint
+// limit: substituting the boundary itself would turn floor[x] at 0 into 0 on BOTH sides.
+[[nodiscard]] std::optional<Expr> freezeStepsOnInterval(
+    const Expr& expression, const expression::Symbol& variable,
+    const Expr& interior, kernel::KernelSession& kernel) {
+    if (!expression.isCall())
+        return expression;
+    const auto* definition = kernel.builtinRegistry().find(expression.asCall().head);
+    if (definition && (definition->id == evaluation::BuiltinId::Floor
+            || definition->id == evaluation::BuiltinId::Ceil
+            || definition->id == evaluation::BuiltinId::Sign
+            || definition->id == evaluation::BuiltinId::Trunc
+            || definition->id == evaluation::BuiltinId::Round
+            || definition->id == evaluation::BuiltinId::Frac)) {
+        Expr evaluated = kernel.evaluate(formatting::formatExpr(
+            symbolic::substituteSymbol(expression, variable, interior)));
+        if (!approximateReal(evaluated, kernel))
+            return std::nullopt;
+        return evaluated;
+    }
+    std::vector<Expr> arguments;
+    arguments.reserve(expression.asCall().arguments.size());
+    for (const auto& argument : expression.asCall().arguments) {
+        auto frozen = freezeStepsOnInterval(argument, variable, interior, kernel);
+        if (!frozen)
+            return std::nullopt;
+        arguments.push_back(std::move(*frozen));
+    }
+    return Expr::rebuildCall(expression.asCall(), std::move(arguments));
+}
+
 [[nodiscard]] Expr exactSquare(Expr value, const evaluation::BuiltinRegistry& builtins) {
     if (const auto rational = exactRationalValue(value))
         return exactRationalExpression(*rational * *rational);
@@ -411,6 +505,73 @@ void writeGeometryValue(
         builtins.symbol(evaluation::BuiltinId::Power),
         {std::move(value), integerExpression(2)});
 }
+
+struct PolynomialExponentialFormula final {
+    Expr polynomialFactor;
+    Expr exponent;
+};
+
+[[nodiscard]] bool builtinCallIs(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    evaluation::BuiltinId id) {
+    if (!expression.isCall())
+        return false;
+    const auto* definition = builtins.find(expression.asCall().head);
+    return definition && definition->id == id;
+}
+
+// P(x) exp[Q(x)] は実軸上で exp[Q(x)] != 0 なので，y=0上の点を通る接線条件
+//   f(t) + f'(t)(px-t) = 0
+// から指数因子を厳密に除去し，
+//   P(t) + (P'(t)+P(t)Q'(t))(px-t) = 0
+// という多項式だけを解ける。一般solveへ巨大な積和式を渡さないためのfast path。
+[[nodiscard]] std::optional<PolynomialExponentialFormula> recognizePolynomialExponentialFormula(
+    const Expr& expression,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    Expr polynomialFactor = integerExpression(1);
+    std::optional<Expr> exponent;
+
+    const auto consumeFactor = [&](const Expr& factor) -> bool {
+        if (builtinCallIs(factor, builtins, evaluation::BuiltinId::Exp)
+            && factor.asCall().arguments.size() == 1) {
+            if (exponent)
+                return false;
+            exponent = factor.asCall().arguments.front();
+            return true;
+        }
+        polynomialFactor = exactMultiply(std::move(polynomialFactor), factor, builtins);
+        return true;
+    };
+
+    if (builtinCallIs(expression, builtins, evaluation::BuiltinId::Multiply)) {
+        for (const Expr& factor : expression.asCall().arguments)
+            if (!consumeFactor(factor))
+                return std::nullopt;
+    }
+    else if (!consumeFactor(expression)) {
+        return std::nullopt;
+    }
+
+    if (!exponent)
+        return std::nullopt;
+
+    const symbolic::PolynomialConversionOptions budget{
+        .maximumDegree = 64, .maximumTerms = 512};
+    const auto polynomial = symbolic::toExpressionPolynomial(
+        polynomialFactor, variable, builtins, mathematics, angles, budget);
+    const auto exponentPolynomial = symbolic::toExpressionPolynomial(
+        *exponent, variable, builtins, mathematics, angles, budget);
+    if (!polynomial || !exponentPolynomial)
+        return std::nullopt;
+
+    return PolynomialExponentialFormula{
+        std::move(polynomialFactor), std::move(*exponent)};
+}
+
 
 // exact rootをcanonicalizeするためだけにEvaluator全体へ戻すと，巨大なsurd係数では
 // 交点一個に秒単位を費やす。Geometry queryではexact ASTそのものをsource of truthとし，
@@ -620,6 +781,670 @@ void appendVisiblePoint(
     return kernel.parseExpression(finiteDoubleSource(value));
 }
 
+// Feature queries are deliberately bounded to the visible plot.  A singleton is an
+// isolated *domain* point only if no other interval approaches the same abscissa;
+// this excludes ordinary jump endpoints such as floor[x].
+[[nodiscard]] std::vector<geometry::GeometryValue> formulaFeaturePoints(
+    kernel::KernelSession& kernel,
+    std::string_view source,
+    std::string_view variableSource,
+    GeometryQueryOperation operation,
+    double xMinimum, double xMaximum, double yMinimum, double yMaximum,
+    const evaluation::EvaluationCancellationToken& cancellation,
+    bool& incomplete,
+    bool& approximate) {
+    const Expr variableExpression = kernel.parseExpression(variableSource);
+    if (!variableExpression.isSymbol())
+        throw ProtocolError{"Feature query variable must be a symbol"};
+    const auto variable = variableExpression.asSymbol();
+    const Expr expression = kernel.parseExpression(source);
+    const auto* infinity = kernel.symbolRegistry().find("Infinity");
+    if (!infinity)
+        throw ProtocolError{"Infinity symbol is unavailable"};
+
+    plot::PlotRequestOptions requestOptions;
+    requestOptions.plotRange = plot::PlotRangeOption{
+        exactDecimalFromDouble(yMinimum, kernel), exactDecimalFromDouble(yMaximum, kernel)};
+    const plot::PlotRequest request{
+        expression, variable, exactDecimalFromDouble(xMinimum, kernel),
+        exactDecimalFromDouble(xMaximum, kernel), requestOptions};
+    std::vector<geometry::GeometryValue> points;
+    constexpr std::size_t maximumCandidates = 256;
+
+    if (operation == GeometryQueryOperation::FormulaHole
+        || operation == GeometryQueryOperation::FormulaVerticalAsymptote
+        || operation == GeometryQueryOperation::FormulaAsymptote) {
+        const auto analysis = plot::analyzePlotRequest(
+            request, kernel.builtinRegistry(), kernel.mathRegistry(),
+            kernel.angleSemantics(), infinity->symbol);
+        incomplete = analysis.domain.coverage != plot::PlotDomainCoverage::Complete;
+        for (const auto& landmark : analysis.landmarks) {
+            if (cancellation.cancellationRequested())
+                break;
+            if (landmark.confidence != plot::PlotLandmarkConfidence::Proven)
+                continue;
+            const bool asymptote = operation != GeometryQueryOperation::FormulaHole;
+            if (asymptote) {
+                bool vertical = landmark.kind == plot::PlotLandmarkKind::VerticalAsymptote;
+                if (!vertical && operation == GeometryQueryOperation::FormulaAsymptote
+                    && landmark.kind == plot::PlotLandmarkKind::UndefinedPoint
+                    && !std::any_of(analysis.landmarks.begin(), analysis.landmarks.end(),
+                        [&](const plot::PlotLandmark& other) {
+                            return other.position == landmark.position
+                                && other.kind == plot::PlotLandmarkKind::VerticalAsymptote
+                                && other.confidence == plot::PlotLandmarkConfidence::Proven;
+                        })) {
+                    // Composite expressions such as 1/x+100 may retain a proven
+                    // undefined cut without a dedicated Pole landmark. Prove at
+                    // least one divergent one-sided limit before adding its line.
+                    for (const auto direction : {
+                            symbolic::LimitDirection::Left, symbolic::LimitDirection::Right}) {
+                        try {
+                            const Expr value = kernel.evaluate(formatting::formatExpr(
+                                symbolic::limitExpression(
+                                    expression, variable, landmark.position, direction,
+                                    kernel.builtinRegistry(), kernel.mathRegistry(),
+                                    kernel.angleSemantics(), infinity->symbol)));
+                            if (value == Expr{infinity->symbol}
+                                || value == kernel.evaluate(formatting::formatExpr(
+                                    exactNegate(Expr{infinity->symbol}, kernel.builtinRegistry())))) {
+                                vertical = true;
+                                break;
+                            }
+                        }
+                        catch (const error::CalcError& error) {
+                            if (error.type() == error::CalcErrorType::ResourceLimit)
+                                throw;
+                        }
+                    }
+                }
+                if (!vertical)
+                    continue;
+            }
+            else if (landmark.kind != plot::PlotLandmarkKind::UndefinedPoint
+                && landmark.kind != plot::PlotLandmarkKind::RemovableSingularity)
+                continue;
+            const Expr x = kernel.evaluate(formatting::formatExpr(landmark.position));
+            const auto xApproximation = approximateReal(x, kernel);
+            if (!xApproximation || !inClosedRange(*xApproximation, xMinimum, xMaximum))
+                continue;
+            const auto duplicate = std::any_of(points.begin(), points.end(), [&](const auto& value) {
+                const Expr* existingX = nullptr;
+                if (const auto* point = std::get_if<geometry::ExactPoint2D>(&value))
+                    existingX = &point->x;
+                if (const auto* line = std::get_if<geometry::ExactLine2D>(&value))
+                    existingX = &line->first.x;
+                if (!existingX)
+                    return false;
+                const auto existing = approximateReal(*existingX, kernel);
+                return existing && std::abs(*existing - *xApproximation)
+                    <= 1e-11 * std::max(1.0, std::abs(*xApproximation));
+            });
+            if (duplicate)
+                continue;
+            if (asymptote) {
+                points.emplace_back(geometry::ExactLine2D{
+                    {x, integerExpression(0)}, {x, integerExpression(1)}});
+            }
+            else {
+                // A finite value at an undefined abscissa is not automatically a
+                // hole: require matching proven one-sided limits, and reject poles.
+                if (std::any_of(analysis.landmarks.begin(), analysis.landmarks.end(),
+                        [&](const plot::PlotLandmark& other) {
+                            return other.position == landmark.position
+                                && other.kind == plot::PlotLandmarkKind::VerticalAsymptote
+                                && other.confidence == plot::PlotLandmarkConfidence::Proven;
+                        }))
+                    continue;
+                std::optional<Expr> left;
+                std::optional<Expr> right;
+                const auto limitAt = [&](symbolic::LimitDirection direction) -> std::optional<Expr> {
+                    try {
+                        return kernel.evaluate(formatting::formatExpr(symbolic::limitExpression(
+                            expression, variable, landmark.position, direction,
+                            kernel.builtinRegistry(), kernel.mathRegistry(),
+                            kernel.angleSemantics(), infinity->symbol)));
+                    }
+                    catch (const error::CalcError& error) {
+                        if (error.type() == error::CalcErrorType::ResourceLimit)
+                            throw;
+                        return std::nullopt;
+                    }
+                };
+                for (const auto& interval : analysis.domain.intervals) {
+                    if (interval.lower == landmark.position
+                        && interval.lowerInclusion == plot::PlotEndpointInclusion::Open)
+                        right = landmark.finiteLimit ? landmark.finiteLimit : limitAt(symbolic::LimitDirection::Right);
+                    if (interval.upper == landmark.position
+                        && interval.upperInclusion == plot::PlotEndpointInclusion::Open)
+                        left = landmark.finiteLimit ? landmark.finiteLimit : limitAt(symbolic::LimitDirection::Left);
+                }
+                if ((!left && !right) || (left && right && *left != *right))
+                    continue;
+                const Expr y = kernel.evaluate(formatting::formatExpr(left ? *left : *right));
+                const auto yApproximation = approximateReal(y, kernel);
+                if (!yApproximation || !inClosedRange(*yApproximation, yMinimum, yMaximum))
+                    continue;
+                points.emplace_back(geometry::ExactPoint2D{x, y});
+            }
+            if (points.size() >= maximumCandidates) {
+                incomplete = true;
+                break;
+            }
+        }
+        if (operation == GeometryQueryOperation::FormulaAsymptote
+            && points.size() < maximumCandidates) {
+            // A line y=m*x+b is an asymptote only when BOTH limits exist as finite
+            // real values.  A finite-window fit would misclassify e.g. sin[x].
+            const auto finiteLimit = [&](const Expr& target, const Expr& destination)
+                -> std::optional<Expr> {
+                try {
+                    Expr value = kernel.evaluate(formatting::formatExpr(
+                        symbolic::limitExpression(
+                            target, variable, destination, symbolic::LimitDirection::TwoSided,
+                            kernel.builtinRegistry(), kernel.mathRegistry(),
+                            kernel.angleSemantics(), infinity->symbol)));
+                    if (!approximateReal(value, kernel))
+                        return std::nullopt;
+                    return value;
+                }
+                catch (const error::CalcError& error) {
+                    if (error.type() == error::CalcErrorType::ResourceLimit)
+                        throw;
+                    return std::nullopt;
+                }
+            };
+            for (int direction : {1, -1}) {
+                if (cancellation.cancellationRequested())
+                    break;
+                const Expr destination = direction > 0
+                    ? Expr{infinity->symbol}
+                    : exactNegate(Expr{infinity->symbol}, kernel.builtinRegistry());
+                const Expr quotient = exactDivide(expression, Expr{variable}, kernel.builtinRegistry());
+                const auto slope = finiteLimit(quotient, destination);
+                if (!slope)
+                    continue;
+                const Expr residual = exactSubtract(expression,
+                    exactMultiply(*slope, Expr{variable}, kernel.builtinRegistry()),
+                    kernel.builtinRegistry());
+                const auto intercept = finiteLimit(residual, destination);
+                if (!intercept)
+                    continue;
+                const auto m = approximateReal(*slope, kernel);
+                const auto b = approximateReal(*intercept, kernel);
+                if (!m || !b)
+                    continue;
+                const long double yLeft = static_cast<long double>(*m) * xMinimum + *b;
+                const long double yRight = static_cast<long double>(*m) * xMaximum + *b;
+                if (std::max(yLeft, yRight) < yMinimum
+                    || std::min(yLeft, yRight) > yMaximum)
+                    continue;
+                const auto duplicate = std::any_of(points.begin(), points.end(), [&](const auto& value) {
+                    const auto* line = std::get_if<geometry::ExactLine2D>(&value);
+                    if (!line || line->first.x != integerExpression(0)
+                        || line->second.x != integerExpression(1))
+                        return false;
+                    return exactZero(kernel.evaluate(formatting::formatExpr(
+                            exactSubtract(line->first.y, *intercept, kernel.builtinRegistry()))))
+                        && exactZero(kernel.evaluate(formatting::formatExpr(
+                            exactSubtract(line->second.y,
+                                exactAdd(*intercept, *slope, kernel.builtinRegistry()),
+                                kernel.builtinRegistry()))));
+                });
+                if (!duplicate)
+                    points.emplace_back(geometry::ExactLine2D{
+                        {integerExpression(0), *intercept},
+                        {integerExpression(1), kernel.evaluate(formatting::formatExpr(
+                            exactAdd(*intercept, *slope, kernel.builtinRegistry())))}});
+                if (points.size() >= maximumCandidates) {
+                    incomplete = true;
+                    break;
+                }
+            }
+        }
+        return points;
+    }
+
+    if (operation == GeometryQueryOperation::FormulaDiscontinuity) {
+        const auto analysis = plot::analyzePlotRequest(
+            request, kernel.builtinRegistry(), kernel.mathRegistry(),
+            kernel.angleSemantics(), infinity->symbol);
+        incomplete = analysis.domain.coverage != plot::PlotDomainCoverage::Complete
+            || analysis.samplingSafety != plot::PlotSamplingSafety::Safe;
+        if (incomplete)
+            return points; // A partial step decomposition cannot prove an entire side is continuous.
+        for (const auto& landmark : analysis.landmarks) {
+            if (cancellation.cancellationRequested())
+                break;
+            // Composite step expressions are marked Candidate by PlotAnalysis:
+            // multiplying by zero may erase the jump.  The two computed limits
+            // below, rather than the landmark confidence, decide whether it exists.
+            if (landmark.kind != plot::PlotLandmarkKind::JumpDiscontinuity)
+                continue;
+            const Expr x = kernel.evaluate(formatting::formatExpr(landmark.position));
+            const auto xApproximation = approximateReal(x, kernel);
+            if (!xApproximation || !inClosedRange(*xApproximation, xMinimum, xMaximum))
+                continue;
+            const auto sideLimit = [&](bool left) -> std::optional<Expr> {
+                for (const auto& interval : analysis.domain.intervals) {
+                    const Expr& boundary = left ? interval.upper : interval.lower;
+                    const Expr& opposite = left ? interval.lower : interval.upper;
+                    if (boundary != landmark.position || opposite == boundary)
+                        continue;
+                    const auto end = approximateReal(opposite, kernel);
+                    if (!end)
+                        continue;
+                    const double interior = (*end + *xApproximation) * 0.5;
+                    if (!(left ? interior < *xApproximation : interior > *xApproximation))
+                        continue;
+                    try {
+                        const auto frozen = freezeStepsOnInterval(expression, variable,
+                            exactDecimalFromDouble(interior, kernel), kernel);
+                        if (!frozen)
+                            return std::nullopt;
+                        Expr limit = kernel.evaluate(formatting::formatExpr(
+                            symbolic::limitExpression(
+                                *frozen, variable, landmark.position,
+                                left ? symbolic::LimitDirection::Left
+                                     : symbolic::LimitDirection::Right,
+                                kernel.builtinRegistry(), kernel.mathRegistry(),
+                                kernel.angleSemantics(), infinity->symbol)));
+                        return approximateReal(limit, kernel) ? std::optional<Expr>{std::move(limit)}
+                                                              : std::nullopt;
+                    }
+                    catch (const error::CalcError& error) {
+                        if (error.type() == error::CalcErrorType::ResourceLimit)
+                            throw;
+                        return std::nullopt;
+                    }
+                }
+                return std::nullopt;
+            };
+            const auto left = sideLimit(true);
+            const auto right = sideLimit(false);
+            if (!left || !right)
+                continue; // A viewport endpoint alone cannot establish a two-sided jump.
+            const auto difference = kernel.evaluate(formatting::formatExpr(
+                exactSubtract(*left, *right, kernel.builtinRegistry())));
+            const auto separation = approximateReal(difference, kernel);
+            if (!separation || *separation == 0.0)
+                continue; // Tangential integer crossings can be split without a jump.
+            const auto appendLimit = [&](const Expr& y) {
+                if (points.size() >= maximumCandidates) {
+                    incomplete = true;
+                    return;
+                }
+                const auto approximation = approximateReal(y, kernel);
+                if (!approximation || !inClosedRange(*approximation, yMinimum, yMaximum))
+                    return;
+                const auto duplicate = std::any_of(points.begin(), points.end(), [&](const auto& value) {
+                    const auto* point = std::get_if<geometry::ExactPoint2D>(&value);
+                    if (!point || point->x != x)
+                        return false;
+                    return point->y == y || exactZero(kernel.evaluate(formatting::formatExpr(
+                        exactSubtract(point->y, y, kernel.builtinRegistry()))));
+                });
+                if (!duplicate)
+                    points.emplace_back(geometry::ExactPoint2D{x, y});
+            };
+            appendLimit(*left);
+            appendLimit(*right);
+            // sign[x] is defined at the boundary at a third ordinate. Preserve it.
+            Expr atPoint = symbolic::substituteSymbol(expression, variable, x);
+            try {
+                atPoint = kernel.evaluate(formatting::formatExpr(atPoint));
+                if (approximateReal(atPoint, kernel))
+                    appendLimit(atPoint);
+            }
+            catch (const error::CalcError& error) {
+                if (error.type() == error::CalcErrorType::ResourceLimit)
+                    throw;
+            }
+            if (points.size() >= maximumCandidates) {
+                incomplete = true;
+                break;
+            }
+        }
+        return points;
+    }
+
+    if (operation == GeometryQueryOperation::FormulaIsolated) {
+        const auto analysis = plot::analyzePlotRequest(
+            request, kernel.builtinRegistry(), kernel.mathRegistry(),
+            kernel.angleSemantics(), infinity->symbol);
+        incomplete = analysis.domain.coverage != plot::PlotDomainCoverage::Complete;
+        for (const auto& interval : analysis.domain.intervals) {
+            if (cancellation.cancellationRequested())
+                break;
+            if (interval.lower != interval.upper
+                || interval.lowerInclusion != plot::PlotEndpointInclusion::Closed
+                || interval.upperInclusion != plot::PlotEndpointInclusion::Closed)
+                continue;
+            const bool adjacent = std::any_of(
+                analysis.domain.intervals.begin(), analysis.domain.intervals.end(),
+                [&](const plot::PlotInterval& other) {
+                    return &other != &interval
+                        && (other.lower == interval.lower || other.upper == interval.lower);
+                });
+            if (adjacent)
+                continue;
+            appendVisiblePoint(points, interval.lower, expression, variable, kernel,
+                xMinimum, xMaximum, yMinimum, yMaximum);
+            if (points.size() >= maximumCandidates) {
+                incomplete = true;
+                break;
+            }
+        }
+        return points;
+    }
+
+    // A rational quadratic has exactly one stationary point; its coordinates
+    // can be retained as rational expressions without any sampled refinement.
+    const auto polynomial = symbolic::toExpressionPolynomial(
+        expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
+        kernel.angleSemantics(), {.maximumDegree = 2, .maximumTerms = 16});
+    if (polynomial && polynomial->degree() == 2) {
+        const auto a = exactRationalValue(polynomial->coefficient(2));
+        const auto b = exactRationalValue(polynomial->coefficient(1));
+        const auto c = exactRationalValue(polynomial->coefficient(0));
+        if (a && b && c && !a->isZero()) {
+            const bool maximum = a->numerator().isNegative();
+            if (operation == GeometryQueryOperation::FormulaExtremum
+                || (operation == GeometryQueryOperation::FormulaMaximum) == maximum) {
+                const numeric::Rational two{numeric::BigInt{2}};
+                appendVisiblePoint(points, exactRationalExpression(-*b / (two * *a)),
+                    expression, variable, kernel,
+                    xMinimum, xMaximum, yMinimum, yMaximum);
+            }
+            approximate = false;
+            return points;
+        }
+    }
+
+    // For low-degree rational polynomials, solving f'(x)=0 gives exact
+    // stationary abscissae.  The first nonzero higher derivative determines
+    // whether each root is a strict extremum or a stationary inflection.
+    const auto exactPolynomial = symbolic::toExpressionPolynomial(
+        expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
+        kernel.angleSemantics(), {.maximumDegree = 4, .maximumTerms = 24});
+    if (exactPolynomial && exactPolynomial->degree() >= 3
+        && exactPolynomial->degree() <= 4) {
+        bool rationalCoefficients = true;
+        for (std::size_t degree = 0; degree <= exactPolynomial->degree(); ++degree)
+            rationalCoefficients &= exactRationalValue(exactPolynomial->coefficient(degree)).has_value();
+        if (rationalCoefficients) {
+            const auto& builtins = kernel.builtinRegistry();
+            const Expr derivative = symbolic::differentiateExpression(
+                expression, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics());
+            const Expr stationaryEquation = Expr::call(
+                builtins.symbol(evaluation::BuiltinId::Equal),
+                {derivative, integerExpression(0)});
+            const solver::SolutionSet solved = solver::solveUnivariatePolynomialRelation(
+                stationaryEquation, variable, builtins,
+                kernel.mathRegistry(), kernel.angleSemantics());
+            if (solved.kind() == solver::SolutionSetKind::Finite
+                && solved.conditions().empty()) {
+                const auto candidates = solutionPointsInView(
+                    solved, expression, variable, kernel,
+                    xMinimum, xMaximum, yMinimum, yMaximum);
+                Expr higherDerivative = derivative;
+                std::vector<Expr> derivatives;
+                for (std::size_t order = 2; order <= exactPolynomial->degree(); ++order) {
+                    higherDerivative = symbolic::differentiateExpression(
+                        higherDerivative, variable, builtins,
+                        kernel.mathRegistry(), kernel.angleSemantics());
+                    derivatives.push_back(higherDerivative);
+                }
+                bool classified = true;
+                for (const auto& candidate : candidates) {
+                    if (cancellation.cancellationRequested()) {
+                        incomplete = true;
+                        return {};
+                    }
+                    const auto* point = std::get_if<geometry::ExactPoint2D>(&candidate);
+                    if (!point) {
+                        classified = false;
+                        break;
+                    }
+                    bool resolved = false;
+                    for (std::size_t index = 0; index < derivatives.size(); ++index) {
+                        const Expr atRoot = symbolic::substituteSymbol(
+                            derivatives[index], variable, point->x);
+                        const Expr evaluated = kernel.evaluate(formatting::formatExpr(atRoot));
+                        const auto value = exactRationalValue(evaluated);
+                        if (!value) {
+                            classified = false;
+                            break;
+                        }
+                        if (value->isZero())
+                            continue;
+                        resolved = true;
+                        if (index % 2 == 0) {
+                            const bool maximum = value->numerator().isNegative();
+                            if (operation == GeometryQueryOperation::FormulaExtremum
+                                || (operation == GeometryQueryOperation::FormulaMaximum) == maximum)
+                                points.push_back(candidate);
+                        }
+                        break;
+                    }
+                    if (!resolved || !classified)
+                        break;
+                }
+                if (classified) {
+                    incomplete = points.size() > maximumCandidates;
+                    if (incomplete)
+                        points.erase(points.begin() + maximumCandidates, points.end());
+                    approximate = false;
+                    return points;
+                }
+                points.clear();
+            }
+        }
+    }
+
+    // Affine sin/cos and their positive integer powers have exact periodic
+    // extrema.  Even powers also have minima at the trigonometric zeros.
+    {
+        const auto& builtins = kernel.builtinRegistry();
+        const Expr* base = &expression;
+        bool evenPower = false;
+        if (builtins.isCallTo(expression, evaluation::BuiltinId::Power)
+            && expression.asCall().arguments.size() == 2) {
+            const auto& arguments = expression.asCall().arguments;
+            const auto power = exactRationalValue(arguments[1]);
+            if (power && power->isInteger()
+                && power->numerator() > numeric::BigInt{0}
+                && power->numerator() <= numeric::BigInt{16}) {
+                base = &arguments[0];
+                evenPower = (power->numerator() % numeric::BigInt{2}).isZero();
+            }
+        }
+        const auto* function = base->isCall() && base->asCall().arguments.size() == 1
+            ? builtins.find(base->asCall().head) : nullptr;
+        if (function && (function->id == evaluation::BuiltinId::Sin
+                || function->id == evaluation::BuiltinId::Cos)) {
+            const Expr& phase = base->asCall().arguments.front();
+            const auto affine = symbolic::toExpressionPolynomial(
+                phase, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics(),
+                {.maximumDegree = 1, .maximumTerms = 8});
+            const auto slope = affine && affine->degree() == 1
+                ? exactRationalValue(affine->coefficient(1)) : std::nullopt;
+            if (slope && !slope->isZero()) {
+                const auto complement = function->id == evaluation::BuiltinId::Sin
+                    ? evaluation::BuiltinId::Cos : evaluation::BuiltinId::Sin;
+                const auto zeros = [&](evaluation::BuiltinId trig) ->
+                    std::optional<std::vector<geometry::GeometryValue>> {
+                    const Expr stationary = Expr::call(builtins.symbol(trig), {phase});
+                    const Expr relation = Expr::call(
+                        builtins.symbol(evaluation::BuiltinId::Equal),
+                        {stationary, integerExpression(0)});
+                    const auto solved = solver::solveRealPeriodicFunctionRelation(
+                        relation, variable, builtins,
+                        kernel.mathRegistry(), kernel.angleSemantics());
+                    if (!solved || solved->kind() != solver::SolutionSetKind::Finite
+                        || !solved->conditions().empty())
+                        return std::nullopt;
+                    return solutionPointsInView(*solved, expression, variable, kernel,
+                        xMinimum, xMaximum, yMinimum, yMaximum);
+                };
+                const auto peaks = zeros(complement);
+                const auto minimaAtZero = evenPower ? zeros(function->id) :
+                    std::optional<std::vector<geometry::GeometryValue>>{
+                        std::vector<geometry::GeometryValue>{}};
+                if (peaks && minimaAtZero) {
+                    bool classified = true;
+                    for (const auto& candidate : *peaks) {
+                        if (cancellation.cancellationRequested()) {
+                            incomplete = true;
+                            return {};
+                        }
+                        const auto* point = std::get_if<geometry::ExactPoint2D>(&candidate);
+                        const auto y = point ? approximateReal(point->y, kernel) : std::nullopt;
+                        if (!y || (std::abs(*y - 1.0) > 1e-8
+                                && std::abs(*y + 1.0) > 1e-8)) {
+                            classified = false;
+                            break;
+                        }
+                        const bool maximum = *y > 0.0;
+                        if (operation == GeometryQueryOperation::FormulaExtremum
+                            || (operation == GeometryQueryOperation::FormulaMaximum) == maximum)
+                            points.push_back(candidate);
+                    }
+                    if (classified)
+                        for (const auto& candidate : *minimaAtZero) {
+                            const auto* point = std::get_if<geometry::ExactPoint2D>(&candidate);
+                            const auto value = point ? exactRationalValue(point->y) : std::nullopt;
+                            if (!value || !value->isZero()) {
+                                classified = false;
+                                break;
+                            }
+                            if (operation != GeometryQueryOperation::FormulaMaximum)
+                                points.push_back(candidate);
+                        }
+                    if (classified) {
+                        std::sort(points.begin(), points.end(), [&](const auto& lhs, const auto& rhs) {
+                            const auto& x1 = std::get<geometry::ExactPoint2D>(lhs).x;
+                            const auto& x2 = std::get<geometry::ExactPoint2D>(rhs).x;
+                            return approximateReal(x1, kernel).value_or(0.0)
+                                < approximateReal(x2, kernel).value_or(0.0);
+                        });
+                        incomplete = points.size() > maximumCandidates;
+                        if (incomplete)
+                            points.erase(points.begin() + maximumCandidates, points.end());
+                        approximate = false;
+                        return points;
+                    }
+                    points.clear();
+                }
+            }
+        }
+    }
+
+    // Normal interactive plots skip extremum anchors.  Recompute them only for
+    // this explicit query; force sampling even for exact quadratic Bezier curves.
+    plot::PlotPipelineOptions options;
+    options.forceSampledGeometry = true;
+    options.preserveCurveIntersections = false;
+    options.cancellation = &cancellation;
+    options.coarseSampling.precisionBits = 96;
+    options.coarseSampling.samplesPerInterval = 129;
+    options.coarseSampling.maxTotalSamples = 4096;
+    options.adaptiveSampling.maxTotalSamples = 16384;
+    options.adaptiveSampling.maxRecursion = 11;
+    options.adaptiveSampling.preserveAxisIntersections = false;
+    options.adaptiveSampling.preserveLocalExtrema = true;
+    options.adaptiveSampling.landmarkToleranceMm = 0.001;
+    const std::vector<plot::PlotRequest> requests{request};
+    const auto result = plot::buildPlotGeometryPipeline(
+        requests, kernel.builtinRegistry(), kernel.mathRegistry(),
+        kernel.angleSemantics(), infinity->symbol, {}, options);
+    if (!result || !result.output || result.output->curves.empty()) {
+        incomplete = true;
+        return points;
+    }
+    incomplete = result.output->analyses.front().domain.coverage
+        != plot::PlotDomainCoverage::Complete;
+    std::vector<double> acceptedX;
+    for (const auto& segment : result.output->curves.front().segments) {
+        const auto& samples = segment.samples;
+        // A closed endpoint of the true domain can be a one-sided local
+        // extremum (sqrt[x] at x=0).  Ignore viewport edges and partitions
+        // that touch another domain interval (for example, floor[x]).
+        const auto endpointExtremum = [&](bool lower) {
+            if (samples.size() < 2)
+                return;
+            const auto& interval = segment.sourceInterval;
+            const Expr& position = lower ? interval.lower : interval.upper;
+            if (position == (lower ? request.lower : request.upper)
+                || (lower ? interval.lowerInclusion : interval.upperInclusion)
+                    != plot::PlotEndpointInclusion::Closed)
+                return;
+            const bool touchesAnotherInterval = std::any_of(
+                result.output->analyses.front().domain.intervals.begin(),
+                result.output->analyses.front().domain.intervals.end(),
+                [&](const plot::PlotInterval& other) {
+                    return other != interval
+                        && (other.lower == position || other.upper == position);
+                });
+            if (touchesAnotherInterval)
+                return;
+            const auto& endpoint = lower ? samples.front() : samples.back();
+            const auto& neighbor = lower ? samples[1] : samples[samples.size() - 2];
+            if (!endpoint.finite() || !neighbor.finite()
+                || !(operation == GeometryQueryOperation::FormulaMaximum
+                    ? endpoint.y > neighbor.y
+                    : operation == GeometryQueryOperation::FormulaMinimum
+                        ? endpoint.y < neighbor.y : endpoint.y != neighbor.y))
+                return;
+            appendVisiblePoint(points, position, expression, variable, kernel,
+                xMinimum, xMaximum, yMinimum, yMaximum);
+        };
+        if (points.size() < maximumCandidates)
+            endpointExtremum(true);
+        if (points.size() < maximumCandidates)
+            endpointExtremum(false);
+        for (std::size_t index = 1; index + 1 < samples.size(); ++index) {
+            if (cancellation.cancellationRequested())
+                return points;
+            const auto& sample = samples[index];
+            if (!sample.finite()
+                || !plot::hasPlotPointTag(sample.tags, plot::PlotPointTag::LocalExtremum))
+                continue;
+            // The refined anchor sits between its original coarse neighbors.
+            // Require a strict turn to reject stationary inflections and plateaus.
+            const auto& left = samples[index - 1];
+            const auto& right = samples[index + 1];
+            if (!left.finite() || !right.finite())
+                continue;
+            const bool maximum = sample.y > left.y && sample.y > right.y;
+            const bool minimum = sample.y < left.y && sample.y < right.y;
+            const bool matches = operation == GeometryQueryOperation::FormulaMaximum
+                ? maximum : operation == GeometryQueryOperation::FormulaMinimum
+                    ? minimum : maximum || minimum;
+            if (!matches)
+                continue;
+            const double x = bigFloatToDouble(sample.x);
+            const double y = bigFloatToDouble(sample.y);
+            if (!inClosedRange(x, xMinimum, xMaximum)
+                || !inClosedRange(y, yMinimum, yMaximum))
+                continue;
+            const double tolerance = 1e-9 * std::max(1.0, std::abs(x));
+            if (std::any_of(acceptedX.begin(), acceptedX.end(), [&](double previous) {
+                    return std::abs(previous - x) <= tolerance;
+                }))
+                continue;
+            acceptedX.push_back(x);
+            points.emplace_back(geometry::ExactPoint2D{
+                exactDecimalFromDouble(x, kernel), exactDecimalFromDouble(y, kernel)});
+            if (points.size() >= maximumCandidates) {
+                incomplete = true;
+                return points;
+            }
+        }
+    }
+    return points;
+}
+
 // Symbolic solverでexactな有限列挙が得られない場合だけ使う数値fallback。
 // frontendで表示polyline同士を交差させるのではなく，CoreのPlotProgramを同一view上で
 // 再評価し，BigFloat bracket/tangency refinementで交点を求める。返却時だけdecimalへ
@@ -785,7 +1610,8 @@ fastLowDegreeFormulaIntersections(
     double xMinimum,
     double xMaximum,
     double yMinimum,
-    double yMaximum) {
+    double yMaximum,
+    bool* approximate = nullptr) {
     const Expr variableExpression = kernel.parseExpression(variableSource);
     if (!variableExpression.isSymbol())
         throw ProtocolError{"Formula intersection variable must be a symbol"};
@@ -895,9 +1721,114 @@ fastLowDegreeFormulaIntersections(
     // exact solverが有限列挙できない場合の第二経路。
     // WPF上の描画polyline交差ではなく，CoreのPlotProgramを96-bitで再評価して
     // bracket/tangencyをrefineする。これでも求まらない場合にのみfrontend fallbackへ進む。
+    if (approximate)
+        *approximate = true;
     return refinedNumericFormulaIntersections(
         kernel, firstExpression, secondExpression, variable,
         xMinimum, xMaximum, yMinimum, yMaximum);
+}
+
+[[nodiscard]] bool exactScalarEqual(Expr lhs, Expr rhs, kernel::KernelSession& kernel);
+
+[[nodiscard]] std::vector<geometry::GeometryValue> centerFormulaTangentCircles(
+    kernel::KernelSession& kernel,
+    const geometry::GeometrySession& geometrySession,
+    GeometryObjectId centerId,
+    std::string_view formulaSource,
+    std::string_view variableSource,
+    double xMinimum,
+    double xMaximum,
+    double yMinimum,
+    double yMaximum) {
+    const GeometryObject* centerObject = geometrySession.find(centerId);
+    if (!centerObject || centerObject->evaluation.status != GeometryEvaluationStatus::Defined
+        || !centerObject->evaluation.value)
+        throw ProtocolError{"Center point is not defined"};
+    const auto* center = std::get_if<geometry::ExactPoint2D>(&*centerObject->evaluation.value);
+    if (!center)
+        throw ProtocolError{"Center+tangent construction requires a Point center"};
+
+    const Expr variableExpression = kernel.parseExpression(variableSource);
+    if (!variableExpression.isSymbol())
+        throw ProtocolError{"Formula tangent variable must be a symbol"};
+    const expression::Symbol variable = variableExpression.asSymbol();
+    const Expr formulaExpression = kernel.parseExpression(formulaSource);
+    const auto& builtins = kernel.builtinRegistry();
+    const Expr derivative = symbolic::differentiateExpression(
+        formulaExpression, variable,
+        builtins, kernel.mathRegistry(), kernel.angleSemantics());
+
+    // C=(h,k)を中心とする円が y=f(x) に x=t で接する条件は，
+    // radius vector (t-h, f(t)-k) と接線方向 (1,f'(t)) が直交すること。
+    // (t-h)+(f(t)-k)f'(t)=0 を解けば，接点parameterだけの一変数問題になる。
+    Expr residual = exactAdd(
+        exactSubtract(variableExpression, center->x, builtins),
+        exactMultiply(
+            exactSubtract(formulaExpression, center->y, builtins),
+            derivative,
+            builtins),
+        builtins);
+
+    const std::string residualSource = formatting::formatExpr(residual);
+    // residualの縦軸は元のplot y-rangeとは無関係なので，0を確実に含む固定rangeで
+    // root refinementする。実際の接点がviewport内かは後段でf(t)を使って判定する。
+    const auto roots = formulaIntersections(
+        kernel, residualSource, "0", variableSource,
+        xMinimum, xMaximum, -1.0, 1.0);
+
+    std::vector<geometry::GeometryValue> contacts;
+    contacts.reserve(roots.size());
+    for (const geometry::GeometryValue& rootValue : roots) {
+        const auto* root = std::get_if<geometry::ExactPoint2D>(&rootValue);
+        if (!root)
+            continue;
+        appendRawVisiblePoint(
+            contacts, root->x, formulaExpression, variable, kernel,
+            xMinimum, xMaximum, yMinimum, yMaximum);
+    }
+
+    std::vector<geometry::GeometryValue> circles;
+    circles.reserve(contacts.size());
+    std::vector<Expr> acceptedRadiusSquared;
+    acceptedRadiusSquared.reserve(contacts.size());
+    for (const geometry::GeometryValue& contactValue : contacts) {
+        const auto* contact = std::get_if<geometry::ExactPoint2D>(&contactValue);
+        if (!contact)
+            continue;
+        Expr dx = exactSubtract(contact->x, center->x, builtins);
+        Expr dy = exactSubtract(contact->y, center->y, builtins);
+        Expr radiusSquared = exactAdd(
+            exactSquare(std::move(dx), builtins),
+            exactSquare(std::move(dy), builtins),
+            builtins);
+        const auto radiusSquaredApproximation = approximateReal(radiusSquared, kernel);
+        if (!radiusSquaredApproximation || !std::isfinite(*radiusSquaredApproximation)
+            || *radiusSquaredApproximation <= 0.0)
+            continue;
+
+        // 同じ接円への複数接点だけを統合する。曲線と中心の配置によっては
+        // 異なる正の半径の二乗がdouble上で1e-12程度しか離れない。
+        // 表示用近似の許容幅を同一円の証明に使うと実在する候補を失う。
+        if (std::any_of(
+                acceptedRadiusSquared.begin(), acceptedRadiusSquared.end(),
+                [&](const Expr& existing) {
+                    return exactScalarEqual(existing, radiusSquared, kernel);
+                }))
+            continue;
+        acceptedRadiusSquared.push_back(radiusSquared);
+        circles.emplace_back(geometry::ExactCircle2D{*center, std::move(radiusSquared)});
+    }
+
+    std::sort(circles.begin(), circles.end(), [&](const auto& lhs, const auto& rhs) {
+        const auto* left = std::get_if<geometry::ExactCircle2D>(&lhs);
+        const auto* right = std::get_if<geometry::ExactCircle2D>(&rhs);
+        if (!left || !right)
+            return false;
+        const auto leftRadius = approximateReal(left->radiusSquared, kernel);
+        const auto rightRadius = approximateReal(right->radiusSquared, kernel);
+        return leftRadius && rightRadius && *leftRadius < *rightRadius;
+    });
+    return circles;
 }
 
 [[nodiscard]] std::optional<geometry::ExactLine2D> affineFormulaLine(
@@ -957,6 +1888,48 @@ using LinearFunctionConstraint = std::variant<
     LinearPerpendicularConstraint,
     LinearCircleTangentConstraint,
     LinearFormulaTangentConstraint>;
+
+
+[[nodiscard]] std::optional<Expr> polynomialExponentialPointTangentResidual(
+    const LinearFormulaTangentConstraint& formula,
+    const LinearPointConstraint& point,
+    const Expr& parameterExpression,
+    kernel::KernelSession& kernel) {
+    if (!exactZero(point.point.y))
+        return std::nullopt;
+
+    const auto& builtins = kernel.builtinRegistry();
+    const auto family = recognizePolynomialExponentialFormula(
+        formula.expression, formula.variable, builtins, kernel.mathRegistry(),
+        kernel.angleSemantics());
+    if (!family)
+        return std::nullopt;
+
+    const Expr polynomialDerivative = symbolic::differentiateExpression(
+        family->polynomialFactor, formula.variable, builtins, kernel.mathRegistry(),
+        kernel.angleSemantics());
+    const Expr exponentDerivative = symbolic::differentiateExpression(
+        family->exponent, formula.variable, builtins, kernel.mathRegistry(),
+        kernel.angleSemantics());
+
+    const auto atParameter = [&](const Expr& value) {
+        return symbolic::substituteSymbol(value, formula.variable, parameterExpression);
+    };
+    Expr p = atParameter(family->polynomialFactor);
+    Expr pPrime = atParameter(polynomialDerivative);
+    Expr qPrime = atParameter(exponentDerivative);
+    Expr logarithmicNumerator = exactAdd(
+        std::move(pPrime),
+        exactMultiply(p, std::move(qPrime), builtins),
+        builtins);
+    Expr horizontalOffset = exactSubtract(
+        point.point.x, parameterExpression, builtins);
+    return exactAdd(
+        std::move(p),
+        exactMultiply(
+            std::move(logarithmicNumerator), std::move(horizontalOffset), builtins),
+        builtins);
+}
 
 struct LinearFunctionSolveResult final {
     std::vector<geometry::GeometryValue> candidates;
@@ -1197,12 +2170,116 @@ void materializeLinearFunctionSolutions(
 
 [[nodiscard]] LinearFunctionSolveResult solveLinearFunctionConstraints(
     const std::array<LinearFunctionConstraint, 2>& constraints,
+    const geometry::GeometrySession& geometrySession,
     kernel::KernelSession& kernel,
     std::uint64_t requestId,
     double xMinimum,
     double xMaximum) {
     LinearFunctionSolveResult result;
     const auto& builtins = kernel.builtinRegistry();
+
+    // Point/Circleだけで閉じる直線作図は一般solveへ送らない。
+    // 多段quadratic towerを含むCircleでもGeometrySessionのexact field arithmeticで
+    // 直接構成し，Functionを含む場合だけ下のsymbolic solverへ残す。
+    const auto consumePrimitiveLines = [&](geometry::GeometryQueryResult query) {
+        if (query.status == geometry::GeometryQueryStatus::Unresolved)
+            return false; // 一般solverへfallback
+        if (query.status == geometry::GeometryQueryStatus::Degenerate) {
+            result.degenerateFamilies = true;
+            return true;
+        }
+        if (query.status != geometry::GeometryQueryStatus::Success) {
+            result.incomplete = true;
+            return true;
+        }
+        for (auto& candidate : query.candidates) {
+            const auto* line = std::get_if<geometry::ExactLine2D>(&candidate);
+            if (!line)
+                continue;
+            result.candidates.push_back(std::move(candidate));
+        }
+        return true;
+    };
+
+    if (const auto* firstPoint = std::get_if<LinearPointConstraint>(&constraints[0])) {
+        if (const auto* secondPoint = std::get_if<LinearPointConstraint>(&constraints[1])) {
+            if (consumePrimitiveLines(geometrySession.lineThroughPoints(
+                    firstPoint->point, secondPoint->point)))
+                return result;
+        }
+        if (const auto* secondCircle = std::get_if<LinearCircleTangentConstraint>(&constraints[1])) {
+            if (consumePrimitiveLines(geometrySession.tangentsThroughPoint(
+                    firstPoint->point, secondCircle->circle)))
+                return result;
+        }
+    }
+    if (const auto* firstCircle = std::get_if<LinearCircleTangentConstraint>(&constraints[0])) {
+        if (const auto* secondPoint = std::get_if<LinearPointConstraint>(&constraints[1])) {
+            if (consumePrimitiveLines(geometrySession.tangentsThroughPoint(
+                    secondPoint->point, firstCircle->circle)))
+                return result;
+        }
+        if (const auto* secondCircle = std::get_if<LinearCircleTangentConstraint>(&constraints[1])) {
+            if (consumePrimitiveLines(geometrySession.commonTangents(
+                    firstCircle->circle, secondCircle->circle)))
+                return result;
+        }
+    }
+
+    // Point + direction reference は2変数Solveへ送る必要がない。
+    // 特に y-axis 平行，x-axis 垂直，および同一x座標の2点直線は
+    // y=f(x)では表現できないが，Geometry Lineとしては完全に正当である。
+    // ここでverticalも含むExactLine2Dを直接返し，GUI側で非verticalだけ
+    // 従来どおり一次Functionへ，verticalはExplicitLineへmaterializeする。
+    const auto directPointDirection = [&](
+        const LinearPointConstraint& point,
+        const LinearDirectionSupport& direction,
+        bool perpendicular) -> bool {
+        bool vertical = false;
+        Expr slope = integerExpression(0);
+        if (!perpendicular) {
+            vertical = direction.vertical;
+            slope = direction.slope;
+        }
+        else if (direction.vertical) {
+            // y-axisに垂直 -> horizontal
+            slope = integerExpression(0);
+        }
+        else if (exactZero(direction.slope)) {
+            // x-axisに垂直 -> vertical
+            vertical = true;
+        }
+        else {
+            slope = exactDivide(
+                integerExpression(-1), direction.slope, builtins);
+        }
+
+        geometry::ExactPoint2D second = point.point;
+        if (vertical) {
+            second.y = exactAdd(second.y, integerExpression(1), builtins);
+        }
+        else {
+            second.x = exactAdd(second.x, integerExpression(1), builtins);
+            second.y = exactAdd(second.y, slope, builtins);
+        }
+        result.candidates.emplace_back(geometry::ExactLine2D{point.point, std::move(second)});
+        return true;
+    };
+
+    for (std::size_t pointIndex = 0; pointIndex < constraints.size(); ++pointIndex) {
+        const auto* point = std::get_if<LinearPointConstraint>(&constraints[pointIndex]);
+        if (!point)
+            continue;
+        const auto& other = constraints[1 - pointIndex];
+        if (const auto* parallel = std::get_if<LinearParallelConstraint>(&other)) {
+            directPointDirection(*point, parallel->direction, false);
+            return result;
+        }
+        if (const auto* perpendicular = std::get_if<LinearPerpendicularConstraint>(&other)) {
+            directPointDirection(*point, perpendicular->direction, true);
+            return result;
+        }
+    }
 
     const std::string suffix = std::to_string(requestId);
 
@@ -1244,11 +2321,18 @@ void materializeLinearFunctionSolutions(
 
             std::optional<Expr> residual;
             if (const auto* point = std::get_if<LinearPointConstraint>(&other)) {
-                residual = exactSubtract(
-                    exactAdd(
-                        exactMultiply(slope, point->point.x, builtins),
-                        intercept, builtins),
-                    point->point.y, builtins);
+                // P(x) exp[Q(x)] と y=0上の点ではexp因子を先に除去すると
+                // tangent locationが純多項式になる。例えば
+                // (2x-1)exp[-x/3] と (0,0) は 2t^2-t-3=0 へ落ちる。
+                residual = polynomialExponentialPointTangentResidual(
+                    formula, *point, parameterExpression, kernel);
+                if (!residual) {
+                    residual = exactSubtract(
+                        exactAdd(
+                            exactMultiply(slope, point->point.x, builtins),
+                            intercept, builtins),
+                        point->point.y, builtins);
+                }
             }
             else {
                 const auto& circle = std::get<LinearCircleTangentConstraint>(other).circle;
@@ -1311,19 +2395,34 @@ void materializeLinearFunctionSolutions(
                     return result;
                 }
 
-                // y=0 のdummy点として既存のperiodic-family materializerを流用する。
-                // Formula接点は現在のX表示範囲で有限化するというGeometryQuery契約。
-                const auto roots = solutionPointsInView(
-                    solutions, integerExpression(0), parameterSymbol, kernel,
-                    xMinimum, xMaximum, -1.0, 1.0);
-                for (const geometry::GeometryValue& rootValue : roots) {
-                    const auto* root = std::get_if<geometry::ExactPoint2D>(&rootValue);
-                    if (!root)
+                std::vector<Expr> contactParameters;
+                for (const solver::SolutionBranch& branch : solutions.branches()) {
+                    if (!branch.unconditional())
                         continue;
+                    // 有限のexact接点は画面外でも可視の接線を定める。
+                    // 整数parameterを持つ周期族だけ従来どおり表示範囲で有限化する。
+                    if (branch.freeVariables.empty()) {
+                        if (const auto* binding = findBinding(branch, parameterSymbol))
+                            contactParameters.push_back(binding->value);
+                        else
+                            result.incomplete = true;
+                        continue;
+                    }
+                    const solver::SolutionSet family = solver::SolutionSet::finite(
+                        {solutions.variables().begin(), solutions.variables().end()}, {branch});
+                    const auto roots = solutionPointsInView(
+                        family, integerExpression(0), parameterSymbol, kernel,
+                        xMinimum, xMaximum, -1.0, 1.0);
+                    for (const geometry::GeometryValue& rootValue : roots) {
+                        if (const auto* root = std::get_if<geometry::ExactPoint2D>(&rootValue))
+                            contactParameters.push_back(root->x);
+                    }
+                }
+                for (const Expr& parameter : contactParameters) {
                     Expr candidateSlope = symbolic::substituteSymbol(
-                        slope, parameterSymbol, root->x);
+                        slope, parameterSymbol, parameter);
                     Expr candidateIntercept = symbolic::substituteSymbol(
-                        intercept, parameterSymbol, root->x);
+                        intercept, parameterSymbol, parameter);
                     appendLinearFunctionCandidate(
                         result.candidates, std::move(candidateSlope),
                         std::move(candidateIntercept), kernel);
@@ -1476,20 +2575,955 @@ void materializeLinearFunctionSolutions(
 }
 
 
-[[nodiscard]] bool rationalPoint(const geometry::ExactPoint2D& point) {
-    return exactRationalValue(point.x).has_value() && exactRationalValue(point.y).has_value();
-}
-
-[[nodiscard]] bool rationalLine(const geometry::ExactLine2D& line) {
-    return rationalPoint(line.first) && rationalPoint(line.second);
-}
 
 struct CompiledTangentFormula final {
     plot::PlotProgram program;
+    Expr expression;
+    expression::Symbol variable;
+    std::size_t supportIdentity = 0;
 };
 
 using ThreeConstraintOperand =
     std::variant<geometry::CircleThreeConstraint, CompiledTangentFormula>;
+
+// CircleThreeConstraintsの意味論はここで一度だけ式系へlowerする。
+// 個別fast pathは候補生成器に留め，最終的な解の意味（半径正，重複接点，
+// support circle自身の除外）はこのIRとvalidatorへ集約する。
+struct CircleConstraintContactVariable final {
+    std::size_t operandIndex = 0;
+    std::size_t supportIdentity = 0;
+    Expr expression;
+    expression::Symbol symbol;
+};
+
+enum class CircleConstraintSideConditionKind : std::uint8_t {
+    PositiveRadiusSquared,
+    DistinctContactParameters,
+    ExcludeSupportCircle
+};
+
+// 方程式を多項式化するための平方操作などで失われる幾何学的意味を，
+// solver固有ロジックではなくIR上の明示的なside conditionとして保持する。
+// exact / numericの両経路が同じcondition setを検証することを目的とする。
+struct CircleConstraintSideCondition final {
+    CircleConstraintSideConditionKind kind =
+        CircleConstraintSideConditionKind::PositiveRadiusSquared;
+    std::size_t firstOperand = std::numeric_limits<std::size_t>::max();
+    std::size_t secondOperand = std::numeric_limits<std::size_t>::max();
+};
+
+struct CircleConstraintSupportCircle final {
+    std::size_t operandIndex = 0;
+    geometry::ExactCircle2D circle;
+};
+
+struct CircleConstraintSystem final {
+    Expr centerX;
+    Expr centerY;
+    Expr radiusSquared;
+    expression::Symbol centerXSymbol;
+    expression::Symbol centerYSymbol;
+    expression::Symbol radiusSquaredSymbol;
+    std::vector<expression::Symbol> unknowns;
+    std::vector<Expr> equations;
+    std::vector<CircleConstraintContactVariable> contacts;
+    std::vector<CircleConstraintSupportCircle> supportCircles;
+    std::vector<CircleConstraintSideCondition> sideConditions;
+    std::size_t formulaCount = 0;
+    std::size_t maximumFormulaDegree = 0;
+    bool algebraic = true;
+};
+
+enum class ExactCircleSystemStatus : std::uint8_t {
+    NotApplicable,
+    Complete,
+    Unresolved
+};
+
+struct ExactCircleSystemResult final {
+    ExactCircleSystemStatus status = ExactCircleSystemStatus::NotApplicable;
+    std::vector<geometry::GeometryValue> candidates;
+};
+
+[[nodiscard]] Expr canonicalCircleScalar(Expr value, kernel::KernelSession& kernel) {
+    if (auto canonical = geometry::canonicalQuadraticSurdExpression(
+            value, kernel.builtinRegistry()))
+        value = std::move(*canonical);
+    try {
+        value = kernel.evaluate(formatting::formatExpr(value));
+    }
+    catch (...) {
+        // canonicalizationは能力拡張であり，元のexact式を失わせない。
+    }
+    if (auto canonical = geometry::canonicalQuadraticSurdExpression(
+            value, kernel.builtinRegistry()))
+        value = std::move(*canonical);
+    return value;
+}
+
+[[nodiscard]] bool exactScalarEqual(
+    Expr lhs,
+    Expr rhs,
+    kernel::KernelSession& kernel) {
+    if (lhs == rhs)
+        return true;
+    Expr difference = exactSubtract(
+        canonicalCircleScalar(std::move(lhs), kernel),
+        canonicalCircleScalar(std::move(rhs), kernel),
+        kernel.builtinRegistry());
+    difference = canonicalCircleScalar(std::move(difference), kernel);
+    return exactZero(difference);
+}
+
+[[nodiscard]] const geometry::GeometryValue* circleConstraintSupportValue(
+    const geometry::CircleThreeConstraint& constraint,
+    const geometry::GeometrySession& geometrySession) {
+    if (const auto* tangent = std::get_if<geometry::CircleTangentConstraint>(&constraint)) {
+        const GeometryObject* object = geometrySession.find(tangent->object);
+        if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
+            || !object->evaluation.value)
+            return nullptr;
+        return &*object->evaluation.value;
+    }
+    if (const auto* transient =
+            std::get_if<geometry::CircleTangentGeometryConstraint>(&constraint))
+        return &transient->support;
+    return nullptr;
+}
+
+[[nodiscard]] std::optional<CircleConstraintSystem> lowerCircleConstraintSystem(
+    const std::array<ThreeConstraintOperand, 3>& constraints,
+    const geometry::GeometrySession& geometrySession,
+    kernel::KernelSession& kernel,
+    std::uint64_t requestId) {
+    const auto& builtins = kernel.builtinRegistry();
+    const std::string suffix = std::to_string(requestId);
+    const auto makeSymbol = [&](std::string_view prefix) -> std::pair<Expr, expression::Symbol> {
+        Expr value = kernel.parseExpression(std::string{prefix} + suffix);
+        if (!value.isSymbol())
+            throw ProtocolError{"Could not allocate internal circle-constraint symbol"};
+        return {value, value.asSymbol()};
+    };
+
+    auto [hx, hxSymbol] = makeSymbol("mmpCircleHx");
+    auto [ky, kySymbol] = makeSymbol("mmpCircleKy");
+    auto [r2, r2Symbol] = makeSymbol("mmpCircleR2");
+    CircleConstraintSystem system{
+        hx, ky, r2,
+        hxSymbol, kySymbol, r2Symbol,
+        {hxSymbol, kySymbol, r2Symbol}, {}, {}, {}, {},
+        0, 0, true};
+    system.sideConditions.push_back(CircleConstraintSideCondition{
+        CircleConstraintSideConditionKind::PositiveRadiusSquared});
+
+    std::size_t tangentOrdinal = 0;
+    for (std::size_t index = 0; index < constraints.size(); ++index) {
+        const ThreeConstraintOperand& operand = constraints[index];
+        if (const auto* formula = std::get_if<CompiledTangentFormula>(&operand)) {
+            ++system.formulaCount;
+            const auto polynomial = symbolic::toExpressionPolynomial(
+                formula->expression, formula->variable,
+                builtins, kernel.mathRegistry(), kernel.angleSemantics(),
+                {.maximumDegree = 16, .maximumTerms = 256});
+            if (!polynomial) {
+                system.algebraic = false;
+                continue;
+            }
+            system.maximumFormulaDegree = std::max(
+                system.maximumFormulaDegree, polynomial->degree());
+
+            Expr t = kernel.parseExpression(
+                "mmpCircleT" + suffix + "_" + std::to_string(tangentOrdinal++));
+            if (!t.isSymbol())
+                throw ProtocolError{"Could not allocate circle tangent parameter"};
+            const expression::Symbol tSymbol = t.asSymbol();
+            system.unknowns.push_back(tSymbol);
+            system.contacts.push_back(CircleConstraintContactVariable{
+                index, formula->supportIdentity, t, tSymbol});
+
+            Expr value = symbolic::substituteSymbol(
+                formula->expression, formula->variable, t);
+            Expr derivative = symbolic::differentiateExpression(
+                formula->expression, formula->variable,
+                builtins, kernel.mathRegistry(), kernel.angleSemantics());
+            derivative = symbolic::substituteSymbol(
+                derivative, formula->variable, t);
+
+            // radius vectorと接線方向の直交条件。
+            system.equations.push_back(exactAdd(
+                exactSubtract(t, hx, builtins),
+                exactMultiply(
+                    exactSubtract(value, ky, builtins),
+                    derivative, builtins),
+                builtins));
+
+            Expr dx = exactSubtract(t, hx, builtins);
+            Expr dy = exactSubtract(std::move(value), ky, builtins);
+            system.equations.push_back(exactSubtract(
+                exactAdd(
+                    exactSquare(std::move(dx), builtins),
+                    exactSquare(std::move(dy), builtins),
+                    builtins),
+                r2, builtins));
+            continue;
+        }
+
+        const auto* constraint = std::get_if<geometry::CircleThreeConstraint>(&operand);
+        if (!constraint)
+            return std::nullopt;
+
+        if (const auto* pointConstraint =
+                std::get_if<geometry::CirclePointConstraint>(constraint)) {
+            const GeometryObject* object = geometrySession.find(pointConstraint->point);
+            const auto* point = object
+                    && object->evaluation.status == GeometryEvaluationStatus::Defined
+                    && object->evaluation.value
+                ? std::get_if<geometry::ExactPoint2D>(&*object->evaluation.value)
+                : nullptr;
+            if (!point)
+                return std::nullopt;
+            Expr px = canonicalCircleScalar(point->x, kernel);
+            Expr py = canonicalCircleScalar(point->y, kernel);
+            Expr dx = exactSubtract(hx, std::move(px), builtins);
+            Expr dy = exactSubtract(ky, std::move(py), builtins);
+            system.equations.push_back(exactSubtract(
+                exactAdd(
+                    exactSquare(std::move(dx), builtins),
+                    exactSquare(std::move(dy), builtins),
+                    builtins),
+                r2, builtins));
+            continue;
+        }
+
+        if (const auto* radius = std::get_if<geometry::CircleRadiusConstraint>(constraint)) {
+            Expr exactRadius = canonicalCircleScalar(radius->radius, kernel);
+            system.equations.push_back(exactSubtract(
+                r2, exactSquare(std::move(exactRadius), builtins), builtins));
+            continue;
+        }
+
+        const geometry::GeometryValue* support =
+            circleConstraintSupportValue(*constraint, geometrySession);
+        if (!support)
+            return std::nullopt;
+
+        if (const auto* line = std::get_if<geometry::ExactLine2D>(support)) {
+            Expr x0 = canonicalCircleScalar(line->first.x, kernel);
+            Expr y0 = canonicalCircleScalar(line->first.y, kernel);
+            Expr x1 = canonicalCircleScalar(line->second.x, kernel);
+            Expr y1 = canonicalCircleScalar(line->second.y, kernel);
+            Expr a = exactSubtract(y0, y1, builtins);
+            Expr b = exactSubtract(x1, x0, builtins);
+            Expr c = exactSubtract(
+                exactMultiply(x0, y1, builtins),
+                exactMultiply(x1, y0, builtins), builtins);
+            Expr signedDistance = exactAdd(
+                exactAdd(
+                    exactMultiply(a, hx, builtins),
+                    exactMultiply(b, ky, builtins),
+                    builtins),
+                c, builtins);
+            Expr normSquared = exactAdd(
+                exactSquare(a, builtins), exactSquare(b, builtins), builtins);
+            system.equations.push_back(exactSubtract(
+                exactSquare(std::move(signedDistance), builtins),
+                exactMultiply(r2, std::move(normSquared), builtins), builtins));
+            continue;
+        }
+
+        if (const auto* circle = std::get_if<geometry::ExactCircle2D>(support)) {
+            geometry::ExactCircle2D exactCircle{
+                {canonicalCircleScalar(circle->center.x, kernel),
+                 canonicalCircleScalar(circle->center.y, kernel)},
+                canonicalCircleScalar(circle->radiusSquared, kernel)};
+            system.supportCircles.push_back(CircleConstraintSupportCircle{index, exactCircle});
+            system.sideConditions.push_back(CircleConstraintSideCondition{
+                CircleConstraintSideConditionKind::ExcludeSupportCircle, index});
+            Expr dx = exactSubtract(hx, exactCircle.center.x, builtins);
+            Expr dy = exactSubtract(ky, exactCircle.center.y, builtins);
+            Expr distanceSquared = exactAdd(
+                exactSquare(std::move(dx), builtins),
+                exactSquare(std::move(dy), builtins), builtins);
+            // (d^2-r^2-R^2)^2=4r^2R^2 は外接・内接を同じexact多項式で表す。
+            // coincident circleはside conditionで除外する。
+            Expr radialResidual = exactSubtract(
+                exactSubtract(std::move(distanceSquared), r2, builtins),
+                exactCircle.radiusSquared, builtins);
+            system.equations.push_back(exactSubtract(
+                exactSquare(std::move(radialResidual), builtins),
+                exactMultiply(
+                    integerExpression(4),
+                    exactMultiply(r2, exactCircle.radiusSquared, builtins),
+                    builtins),
+                builtins));
+            continue;
+        }
+        return std::nullopt;
+    }
+
+    for (std::size_t first = 0; first < system.contacts.size(); ++first) {
+        const auto& left = system.contacts[first];
+        if (left.supportIdentity == 0)
+            continue;
+        for (std::size_t second = first + 1; second < system.contacts.size(); ++second) {
+            const auto& right = system.contacts[second];
+            if (right.supportIdentity != left.supportIdentity)
+                continue;
+            system.sideConditions.push_back(CircleConstraintSideCondition{
+                CircleConstraintSideConditionKind::DistinctContactParameters,
+                left.operandIndex, right.operandIndex});
+        }
+    }
+
+    // 非多項式Functionも同じIRへlower済みだが，exact algebraic solverの対象ではない。
+    // numeric solverは元のoperandから別途lowerし，同じside-condition意味論を使う。
+    return system;
+}
+
+[[nodiscard]] const CircleConstraintContactVariable* findCircleContact(
+    const CircleConstraintSystem& system,
+    std::size_t operandIndex) {
+    const auto found = std::find_if(
+        system.contacts.begin(), system.contacts.end(),
+        [&](const CircleConstraintContactVariable& contact) {
+            return contact.operandIndex == operandIndex;
+        });
+    return found == system.contacts.end() ? nullptr : &*found;
+}
+
+[[nodiscard]] const geometry::ExactCircle2D* findCircleSupport(
+    const CircleConstraintSystem& system,
+    std::size_t operandIndex) {
+    const auto found = std::find_if(
+        system.supportCircles.begin(), system.supportCircles.end(),
+        [&](const CircleConstraintSupportCircle& support) {
+            return support.operandIndex == operandIndex;
+        });
+    return found == system.supportCircles.end() ? nullptr : &found->circle;
+}
+
+[[nodiscard]] bool exactCircleCandidateSideConditions(
+    const CircleConstraintSystem& system,
+    const solver::SolutionBranch& branch,
+    Expr centerX,
+    Expr centerY,
+    Expr radiusSquared,
+    kernel::KernelSession& kernel) {
+    centerX = canonicalCircleScalar(std::move(centerX), kernel);
+    centerY = canonicalCircleScalar(std::move(centerY), kernel);
+    radiusSquared = canonicalCircleScalar(std::move(radiusSquared), kernel);
+
+    for (const CircleConstraintSideCondition& condition : system.sideConditions) {
+        switch (condition.kind) {
+        case CircleConstraintSideConditionKind::PositiveRadiusSquared: {
+            if (auto algebraic = symbolic::exactAlgebraicValue(
+                    radiusSquared, kernel.builtinRegistry(), kernel.mathRegistry())) {
+                const auto zero = symbolic::AlgebraicNumber::fromRational(
+                    numeric::Rational{numeric::BigInt{0}});
+                const auto order = zero ? algebraic->exactRealCompare(*zero) : std::nullopt;
+                if (!order || *order != symbolic::AlgebraicOrder::Greater)
+                    return false;
+                break;
+            }
+            const auto radiusApproximation = approximateReal(radiusSquared, kernel);
+            if (!radiusApproximation || !std::isfinite(*radiusApproximation)
+                || *radiusApproximation <= 0.0)
+                return false;
+            break;
+        }
+        case CircleConstraintSideConditionKind::DistinctContactParameters: {
+            const auto* left = findCircleContact(system, condition.firstOperand);
+            const auto* right = findCircleContact(system, condition.secondOperand);
+            if (!left || !right
+                || !findBinding(branch, left->symbol)
+                || !findBinding(branch, right->symbol))
+                return false;
+            Expr leftValue = canonicalCircleScalar(
+                resolveBranchBinding(branch, left->symbol), kernel);
+            Expr rightValue = canonicalCircleScalar(
+                resolveBranchBinding(branch, right->symbol), kernel);
+            if (exactScalarEqual(leftValue, rightValue, kernel))
+                return false;
+            // 接点parameterが近接していても代数的に異なれば別の接触。
+            // binary64の固定閾値で棄却すると真の解を失う。
+            Expr difference = canonicalCircleScalar(
+                exactSubtract(leftValue, rightValue, kernel.builtinRegistry()), kernel);
+            if (auto algebraic = symbolic::exactAlgebraicValue(
+                    difference, kernel.builtinRegistry(), kernel.mathRegistry())) {
+                const auto zero = symbolic::AlgebraicNumber::fromRational(
+                    numeric::Rational{numeric::BigInt{0}});
+                const auto order = zero ? algebraic->exactRealCompare(*zero) : std::nullopt;
+                if (!order || *order == symbolic::AlgebraicOrder::Equal)
+                    return false;
+                break;
+            }
+            const auto l = approximateReal(leftValue, kernel);
+            const auto r = approximateReal(rightValue, kernel);
+            if (!l || !r || !std::isfinite(*l) || !std::isfinite(*r))
+                return false;
+            const double scale = std::max({1.0, std::abs(*l), std::abs(*r)});
+            // exactに差を証明できないほど近い場合は，偽の二重点接触を採用しない。
+            if (std::abs(*l - *r) <= 1.0e-12 * scale)
+                return false;
+            break;
+        }
+        case CircleConstraintSideConditionKind::ExcludeSupportCircle: {
+            const auto* support = findCircleSupport(system, condition.firstOperand);
+            if (!support)
+                return false;
+            if (exactScalarEqual(centerX, support->center.x, kernel)
+                && exactScalarEqual(centerY, support->center.y, kernel)
+                && exactScalarEqual(radiusSquared, support->radiusSquared, kernel))
+                return false;
+            break;
+        }
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool numericCircleCandidateSideConditions(
+    const CircleConstraintSystem& system,
+    const NumericCircleCandidate& candidate,
+    kernel::KernelSession& kernel) {
+    for (const CircleConstraintSideCondition& condition : system.sideConditions) {
+        switch (condition.kind) {
+        case CircleConstraintSideConditionKind::PositiveRadiusSquared:
+            if (!std::isfinite(candidate.radius) || !(candidate.radius > 0.0))
+                return false;
+            break;
+        case CircleConstraintSideConditionKind::DistinctContactParameters: {
+            if (condition.firstOperand >= candidate.contacts.size()
+                || condition.secondOperand >= candidate.contacts.size())
+                return false;
+            const NumericCircleContact& left = candidate.contacts[condition.firstOperand];
+            const NumericCircleContact& right = candidate.contacts[condition.secondOperand];
+            if (!std::isfinite(left.formulaParameter)
+                || !std::isfinite(right.formulaParameter))
+                return false;
+            const double scale = std::max({
+                1.0,
+                std::abs(left.formulaParameter),
+                std::abs(right.formulaParameter)});
+            const double tolerance = std::max(
+                8.0 * candidate.uncertainty,
+                2.0e-9 * scale);
+            if (std::abs(left.formulaParameter - right.formulaParameter) <= tolerance)
+                return false;
+            break;
+        }
+        case CircleConstraintSideConditionKind::ExcludeSupportCircle: {
+            const auto* support = findCircleSupport(system, condition.firstOperand);
+            if (!support)
+                return false;
+            const auto sx = approximateReal(support->center.x, kernel);
+            const auto sy = approximateReal(support->center.y, kernel);
+            const auto sr2 = approximateReal(support->radiusSquared, kernel);
+            if (!sx || !sy || !sr2 || !std::isfinite(*sx) || !std::isfinite(*sy)
+                || !std::isfinite(*sr2) || *sr2 < 0.0)
+                return false;
+            const double candidateR2 = candidate.radius * candidate.radius;
+            const double scale = std::max({
+                1.0,
+                std::abs(candidate.centerX), std::abs(candidate.centerY), std::abs(candidateR2),
+                std::abs(*sx), std::abs(*sy), std::abs(*sr2)});
+            const double tolerance = std::max(
+                8.0 * candidate.uncertainty,
+                2.0e-9 * scale);
+            if (std::abs(candidate.centerX - *sx) <= tolerance
+                && std::abs(candidate.centerY - *sy) <= tolerance
+                && std::abs(candidateR2 - *sr2) <= tolerance)
+                return false;
+            break;
+        }
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool sameExactCircleCandidate(
+    const geometry::ExactCircle2D& lhs,
+    const geometry::ExactCircle2D& rhs,
+    kernel::KernelSession& kernel) {
+    return exactScalarEqual(lhs.center.x, rhs.center.x, kernel)
+        && exactScalarEqual(lhs.center.y, rhs.center.y, kernel)
+        && exactScalarEqual(lhs.radiusSquared, rhs.radiusSquared, kernel);
+}
+
+// 共通IRを意味論のsource of truthとした上でのexact optimizer。
+// 同一の二次Functionへ異なる2点で接する場合だけ，一般Groebner系を一変数Kへ
+// 縮約する。返した候補は後段の共通validatorへ必ず通し，この関数自身は
+// support circle除外・dedup等の意味論を持たない。
+//
+// f(x)=a(x-s)^2+v とすると，二重接触円の中心は必ず (s,v+K) にあり，
+//   q^2 = K/a - 1/(2a^2),   r^2 = K/a - 1/(4a^2)
+// で接点は x=s±q。第三拘束はKだけの多項式へ変換できる。
+[[nodiscard]] std::optional<std::vector<geometry::GeometryValue>>
+optimizeRepeatedQuadraticTangentSystem(
+    const std::array<ThreeConstraintOperand, 3>& constraints,
+    const geometry::GeometrySession& geometrySession,
+    kernel::KernelSession& kernel,
+    std::uint64_t requestId) {
+    std::array<const CompiledTangentFormula*, 2> formulas{};
+    std::size_t formulaCount = 0;
+    const geometry::CircleThreeConstraint* thirdConstraint = nullptr;
+
+    for (const ThreeConstraintOperand& operand : constraints) {
+        if (const auto* formula = std::get_if<CompiledTangentFormula>(&operand)) {
+            if (formulaCount >= formulas.size())
+                return std::nullopt;
+            formulas[formulaCount++] = formula;
+            continue;
+        }
+        const auto* geometryConstraint = std::get_if<geometry::CircleThreeConstraint>(&operand);
+        if (!geometryConstraint || thirdConstraint)
+            return std::nullopt;
+        thirdConstraint = geometryConstraint;
+    }
+    if (formulaCount != 2 || !thirdConstraint
+        || formulas[0]->supportIdentity == 0
+        || formulas[0]->supportIdentity != formulas[1]->supportIdentity
+        || !formulas[0]->variable.sameIdentity(formulas[1]->variable))
+        return std::nullopt;
+
+    const auto& builtins = kernel.builtinRegistry();
+    const auto polynomial = symbolic::toExpressionPolynomial(
+        formulas[0]->expression, formulas[0]->variable,
+        builtins, kernel.mathRegistry(), kernel.angleSemantics(),
+        {.maximumDegree = 2, .maximumTerms = 16});
+    if (!polynomial || polynomial->degree() != 2)
+        return std::nullopt;
+
+    const auto a = exactRationalValue(polynomial->coefficient(2));
+    const auto b = exactRationalValue(polynomial->coefficient(1));
+    const auto c = exactRationalValue(polynomial->coefficient(0));
+    if (!a || !b || !c || a->isZero())
+        return std::nullopt;
+
+    using numeric::BigInt;
+    using numeric::Rational;
+    const Rational one{BigInt{1}};
+    const Rational two{BigInt{2}};
+    const Rational four{BigInt{4}};
+    const Rational s = -*b / (two * *a);
+    const Rational v = *c - (*b * *b) / (four * *a);
+    const Rational inv2a = one / (two * *a);
+    const Rational inv4a2 = one / (four * *a * *a);
+    const Rational inv2a2 = one / (two * *a * *a);
+
+    const auto tangentSupport = [&]() -> const geometry::GeometryValue* {
+        if (const auto* tangent = std::get_if<geometry::CircleTangentConstraint>(thirdConstraint)) {
+            const GeometryObject* object = geometrySession.find(tangent->object);
+            if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
+                || !object->evaluation.value)
+                return nullptr;
+            return &*object->evaluation.value;
+        }
+        if (const auto* transient =
+                std::get_if<geometry::CircleTangentGeometryConstraint>(thirdConstraint))
+            return &transient->support;
+        return nullptr;
+    };
+
+    std::vector<geometry::GeometryValue> result;
+    const auto appendK = [&](Expr k) {
+        Expr kOverA = exactDivide(k, exactRationalExpression(*a), builtins);
+        Expr qSquared = exactSubtract(kOverA, exactRationalExpression(inv2a2), builtins);
+        Expr radiusSquared = exactSubtract(kOverA, exactRationalExpression(inv4a2), builtins);
+
+        const auto q2Approx = approximateReal(qSquared, kernel);
+        const auto r2Approx = approximateReal(radiusSquared, kernel);
+        if (!q2Approx || !r2Approx || !std::isfinite(*q2Approx) || !std::isfinite(*r2Approx)
+            || *q2Approx <= 0.0 || *r2Approx <= 0.0)
+            return;
+
+        Expr centerY = exactAdd(exactRationalExpression(v), std::move(k), builtins);
+        if (auto canonical = geometry::canonicalQuadraticSurdExpression(centerY, builtins))
+            centerY = std::move(*canonical);
+        if (auto canonical = geometry::canonicalQuadraticSurdExpression(radiusSquared, builtins))
+            radiusSquared = std::move(*canonical);
+
+        result.emplace_back(geometry::ExactCircle2D{
+            {exactRationalExpression(s), std::move(centerY)}, std::move(radiusSquared)});
+    };
+
+    if (const auto* pointConstraint =
+            std::get_if<geometry::CirclePointConstraint>(thirdConstraint)) {
+        const GeometryObject* pointObject = geometrySession.find(pointConstraint->point);
+        const auto* point = pointObject
+                && pointObject->evaluation.status == GeometryEvaluationStatus::Defined
+                && pointObject->evaluation.value
+            ? std::get_if<geometry::ExactPoint2D>(&*pointObject->evaluation.value)
+            : nullptr;
+        if (!point)
+            return std::nullopt;
+        const auto px = exactRationalValue(point->x);
+        const auto py = exactRationalValue(point->y);
+        if (!px || !py)
+            return std::nullopt;
+
+        const Rational xOffset = *px - s;
+        const Rational yOffset = *py - v;
+        const Rational radicand = yOffset / *a - xOffset * xOffset;
+        if (radicand.numerator().isNegative())
+            return std::vector<geometry::GeometryValue>{};
+        const Rational baseK = yOffset + inv2a;
+        Expr root = Expr::call(
+            builtins.symbol(evaluation::BuiltinId::Sqrt),
+            {exactRationalExpression(radicand)});
+        appendK(exactSubtract(exactRationalExpression(baseK), root, builtins));
+        if (!radicand.isZero())
+            appendK(exactAdd(exactRationalExpression(baseK), root, builtins));
+    }
+    else if (const auto* radius =
+            std::get_if<geometry::CircleRadiusConstraint>(thirdConstraint)) {
+        // r^2=K/a-1/(4a^2) => K=a*r^2+1/(4a)
+        Expr radiusSquared = exactSquare(radius->radius, builtins);
+        Expr k = exactAdd(
+            exactMultiply(exactRationalExpression(*a), std::move(radiusSquared), builtins),
+            exactDivide(exactRationalExpression(one),
+                        exactRationalExpression(four * *a), builtins),
+            builtins);
+        appendK(std::move(k));
+    }
+    else {
+        const geometry::GeometryValue* support = tangentSupport();
+        if (!support)
+            return std::nullopt;
+
+        const Expr kExpression = kernel.parseExpression(
+            "mmpQuadraticCircleK" + std::to_string(requestId));
+        if (!kExpression.isSymbol())
+            throw ProtocolError{"Could not allocate quadratic-circle reduction symbol"};
+        const expression::Symbol kSymbol = kExpression.asSymbol();
+        Expr centerY = exactAdd(exactRationalExpression(v), kExpression, builtins);
+        Expr radiusSquared = exactSubtract(
+            exactDivide(kExpression, exactRationalExpression(*a), builtins),
+            exactRationalExpression(inv4a2), builtins);
+        Expr residual = integerExpression(0);
+
+        if (const auto* line = std::get_if<geometry::ExactLine2D>(support)) {
+            Expr lineA = exactSubtract(line->first.y, line->second.y, builtins);
+            Expr lineB = exactSubtract(line->second.x, line->first.x, builtins);
+            Expr lineC = exactSubtract(
+                exactMultiply(line->first.x, line->second.y, builtins),
+                exactMultiply(line->second.x, line->first.y, builtins), builtins);
+            Expr signedDistance = exactAdd(
+                exactAdd(
+                    exactMultiply(lineA, exactRationalExpression(s), builtins),
+                    exactMultiply(lineB, std::move(centerY), builtins), builtins),
+                lineC, builtins);
+            Expr normalSquared = exactAdd(
+                exactSquare(lineA, builtins), exactSquare(lineB, builtins), builtins);
+            residual = exactSubtract(
+                exactSquare(std::move(signedDistance), builtins),
+                exactMultiply(std::move(radiusSquared), std::move(normalSquared), builtins),
+                builtins);
+        }
+        else if (const auto* circle = std::get_if<geometry::ExactCircle2D>(support)) {
+            const geometry::ExactCircle2D exactCircle{
+                {canonicalCircleScalar(circle->center.x, kernel),
+                 canonicalCircleScalar(circle->center.y, kernel)},
+                canonicalCircleScalar(circle->radiusSquared, kernel)};
+            // support Circle 自身も同じ repeated-quadratic family に属する場合は，
+            // algebraic coefficient を含む4次式へ膨らませない。family parameter K0 を
+            // exact に復元すると，他の接円は
+            //   K=(a*K0+1 ± sqrt[4*a*K0-1])/a
+            // で直接得られる。x^2,x^2,Circle の典型ケースではこれにより
+            // decimal由来Rationalへのfallbackを完全に避けられる。
+            Expr supportXOffset = exactSubtract(exactCircle.center.x, exactRationalExpression(s), builtins);
+            Expr k0 = exactSubtract(exactCircle.center.y, exactRationalExpression(v), builtins);
+            Expr expectedSupportRadiusSquared = exactSubtract(
+                exactDivide(k0, exactRationalExpression(*a), builtins),
+                exactRationalExpression(inv4a2), builtins);
+            Expr familyRadiusResidual = exactSubtract(
+                exactCircle.radiusSquared, expectedSupportRadiusSquared, builtins);
+            const auto canonicalX = geometry::canonicalQuadraticSurdExpression(
+                supportXOffset, builtins);
+            const auto canonicalRadiusResidual = geometry::canonicalQuadraticSurdExpression(
+                familyRadiusResidual, builtins);
+            if (canonicalX && canonicalRadiusResidual
+                && exactZero(*canonicalX) && exactZero(*canonicalRadiusResidual)) {
+                Expr aK0 = exactMultiply(exactRationalExpression(*a), k0, builtins);
+                Expr familyDiscriminant = exactSubtract(
+                    exactMultiply(integerExpression(4), aK0, builtins),
+                    integerExpression(1), builtins);
+                if (auto canonical = geometry::canonicalQuadraticSurdExpression(
+                        familyDiscriminant, builtins))
+                    familyDiscriminant = std::move(*canonical);
+                const auto discriminantApprox = approximateReal(familyDiscriminant, kernel);
+                if (!discriminantApprox || !std::isfinite(*discriminantApprox)
+                    || *discriminantApprox < 0.0)
+                    return std::vector<geometry::GeometryValue>{};
+
+                Expr familyRoot = geometry::canonicalQuadraticSurdSquareRootExpression(
+                    familyDiscriminant, builtins, kernel.mathRegistry()).value_or(
+                        Expr::call(
+                            builtins.symbol(evaluation::BuiltinId::Sqrt),
+                            {familyDiscriminant}));
+                Expr base = exactAdd(std::move(aK0), integerExpression(1), builtins);
+                appendK(exactDivide(
+                    exactSubtract(base, familyRoot, builtins),
+                    exactRationalExpression(*a), builtins));
+                appendK(exactDivide(
+                    exactAdd(std::move(base), std::move(familyRoot), builtins),
+                    exactRationalExpression(*a), builtins));
+
+                std::sort(result.begin(), result.end(), [&](const auto& lhs, const auto& rhs) {
+                    const auto* left = std::get_if<geometry::ExactCircle2D>(&lhs);
+                    const auto* right = std::get_if<geometry::ExactCircle2D>(&rhs);
+                    const auto lr = left ? approximateReal(left->radiusSquared, kernel) : std::nullopt;
+                    const auto rr = right ? approximateReal(right->radiusSquared, kernel) : std::nullopt;
+                    return lr && rr && *lr < *rr;
+                });
+                return result;
+            }
+
+            Expr dx = exactSubtract(exactRationalExpression(s), exactCircle.center.x, builtins);
+            Expr dy = exactSubtract(std::move(centerY), exactCircle.center.y, builtins);
+            Expr distanceSquared = exactAdd(
+                exactSquare(std::move(dx), builtins),
+                exactSquare(std::move(dy), builtins), builtins);
+            Expr radialResidual = exactSubtract(
+                exactSubtract(std::move(distanceSquared), radiusSquared, builtins),
+                exactCircle.radiusSquared, builtins);
+            residual = exactSubtract(
+                exactSquare(std::move(radialResidual), builtins),
+                exactMultiply(
+                    integerExpression(4),
+                    exactMultiply(radiusSquared, exactCircle.radiusSquared, builtins),
+                    builtins),
+                builtins);
+        }
+        else {
+            return std::nullopt;
+        }
+
+        const auto polynomialResidual = symbolic::toRationalPolynomial(
+            residual, kSymbol, builtins, {.maximumDegree = 4, .maximumTerms = 64});
+        if (!polynomialResidual)
+            return std::nullopt;
+        const Expr equation = Expr::call(
+            builtins.symbol(evaluation::BuiltinId::Equal),
+            {residual, integerExpression(0)});
+        const solver::SolutionSet solutions = solver::solvePolynomialEquation(
+            equation, kSymbol, builtins, kernel.mathRegistry(), kernel.angleSemantics());
+        if (solutions.kind() == solver::SolutionSetKind::Empty)
+            return std::vector<geometry::GeometryValue>{};
+        if (solutions.kind() != solver::SolutionSetKind::Finite || !solutions.conditions().empty())
+            return std::nullopt;
+        for (const solver::SolutionBranch& branch : solutions.branches()) {
+            if (!branch.unconditional() || !branch.freeVariables.empty())
+                return std::nullopt;
+            const solver::SolutionBinding* binding = findBinding(branch, kSymbol);
+            if (!binding)
+                return std::nullopt;
+            appendK(binding->value);
+        }
+    }
+
+    std::sort(result.begin(), result.end(), [&](const auto& lhs, const auto& rhs) {
+        const auto* left = std::get_if<geometry::ExactCircle2D>(&lhs);
+        const auto* right = std::get_if<geometry::ExactCircle2D>(&rhs);
+        const auto lr = left ? approximateReal(left->radiusSquared, kernel) : std::nullopt;
+        const auto rr = right ? approximateReal(right->radiusSquared, kernel) : std::nullopt;
+        return lr && rr && *lr < *rr;
+    });
+    return result;
+}
+
+
+
+[[nodiscard]] ExactCircleSystemResult solveExactCircleConstraintSystem(
+    const CircleConstraintSystem& system,
+    kernel::KernelSession& kernel) {
+    ExactCircleSystemResult result;
+    if (!system.algebraic) {
+        result.status = ExactCircleSystemStatus::NotApplicable;
+        return result;
+    }
+
+    // interactive Groebnerを無制限に走らせない。これは意味論ではなくsolver budget。
+    // 現行backendには時間budget/cancellationが無いため，5変数以上の一般系はここでは
+    // 投げない。repeated quadratic等は前段optimizerが低次元化してから処理する。
+    // IR自体は次数に依存せず同一であり，backendが強化された時はこの制限だけを緩める。
+    if (system.unknowns.size() > 4
+        || (system.formulaCount == 1 && system.maximumFormulaDegree > 6)
+        || (system.formulaCount == 2 && system.maximumFormulaDegree > 3)
+        || (system.formulaCount == 3 && system.maximumFormulaDegree > 2)) {
+        result.status = ExactCircleSystemStatus::Unresolved;
+        return result;
+    }
+
+    if (system.equations.size() != system.unknowns.size()) {
+        result.status = ExactCircleSystemStatus::Unresolved;
+        return result;
+    }
+
+    const auto& builtins = kernel.builtinRegistry();
+    std::vector<Expr> normalizedEquations;
+    normalizedEquations.reserve(system.equations.size());
+    for (const Expr& equation : system.equations) {
+        Expr normalized = canonicalCircleScalar(equation, kernel);
+        if (!symbolic::toMultivariateRationalPolynomial(
+                normalized, builtins,
+                {.maximumDegree = 14, .maximumTerms = 4096})) {
+            // 現行coreのGroebner backendはQ係数。IRは代数係数を保持したままなので，
+            // NumberField対応が増えた時はここだけを拡張すればよい。
+            result.status = ExactCircleSystemStatus::Unresolved;
+            return result;
+        }
+        normalizedEquations.push_back(std::move(normalized));
+    }
+
+    std::vector<Expr> relations;
+    relations.reserve(normalizedEquations.size());
+    for (const Expr& equation : normalizedEquations)
+        relations.push_back(Expr::call(
+            builtins.symbol(evaluation::BuiltinId::Equal),
+            {equation, integerExpression(0)}));
+
+    const auto solutions = solver::solvePolynomialSystem(
+        relations, system.unknowns, mathematics::NumericDomain::Real,
+        builtins, kernel.mathRegistry(), kernel.angleSemantics());
+    if (!solutions || solutions->kind() == solver::SolutionSetKind::Unresolved) {
+        result.status = ExactCircleSystemStatus::Unresolved;
+        return result;
+    }
+    if (solutions->kind() == solver::SolutionSetKind::Empty) {
+        result.status = ExactCircleSystemStatus::Complete;
+        return result;
+    }
+    if (solutions->kind() != solver::SolutionSetKind::Finite
+        || !solutions->conditions().empty()) {
+        result.status = ExactCircleSystemStatus::Unresolved;
+        return result;
+    }
+
+    for (const solver::SolutionBranch& branch : solutions->branches()) {
+        if (!branch.unconditional() || !branch.freeVariables.empty()
+            || !findBinding(branch, system.centerXSymbol)
+            || !findBinding(branch, system.centerYSymbol)
+            || !findBinding(branch, system.radiusSquaredSymbol)) {
+            result.status = ExactCircleSystemStatus::Unresolved;
+            result.candidates.clear();
+            return result;
+        }
+
+        Expr centerX = canonicalCircleScalar(
+            resolveBranchBinding(branch, system.centerXSymbol), kernel);
+        Expr centerY = canonicalCircleScalar(
+            resolveBranchBinding(branch, system.centerYSymbol), kernel);
+        Expr radiusSquared = canonicalCircleScalar(
+            resolveBranchBinding(branch, system.radiusSquaredSymbol), kernel);
+        if (!exactCircleCandidateSideConditions(
+                system, branch, centerX, centerY, radiusSquared, kernel))
+            continue;
+
+        geometry::ExactCircle2D candidate{
+            {std::move(centerX), std::move(centerY)}, std::move(radiusSquared)};
+        bool duplicate = false;
+        for (const geometry::GeometryValue& existingValue : result.candidates) {
+            const auto* existing = std::get_if<geometry::ExactCircle2D>(&existingValue);
+            if (existing && sameExactCircleCandidate(*existing, candidate, kernel)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+            result.candidates.emplace_back(std::move(candidate));
+    }
+
+    std::sort(result.candidates.begin(), result.candidates.end(), [&](const auto& lhs, const auto& rhs) {
+        const auto* left = std::get_if<geometry::ExactCircle2D>(&lhs);
+        const auto* right = std::get_if<geometry::ExactCircle2D>(&rhs);
+        if (!left || !right)
+            return false;
+        const auto lr = approximateReal(left->radiusSquared, kernel);
+        const auto rr = approximateReal(right->radiusSquared, kernel);
+        return lr && rr && *lr < *rr;
+    });
+    result.status = ExactCircleSystemStatus::Complete;
+    return result;
+}
+
+bool validateExactGeneratedCandidates(
+    const CircleConstraintSystem& system,
+    std::vector<geometry::GeometryValue>& candidates,
+    kernel::KernelSession& kernel) {
+    // optimizerの候補にも共通の半径・support circle・dedup規則を適用する。
+    std::vector<geometry::GeometryValue> filtered;
+    filtered.reserve(candidates.size());
+    for (geometry::GeometryValue& value : candidates) {
+        auto* circle = std::get_if<geometry::ExactCircle2D>(&value);
+        if (!circle)
+            continue;
+        circle->center.x = canonicalCircleScalar(std::move(circle->center.x), kernel);
+        circle->center.y = canonicalCircleScalar(std::move(circle->center.y), kernel);
+        circle->radiusSquared = canonicalCircleScalar(std::move(circle->radiusSquared), kernel);
+        // algebraic primitive系では半径正をexact orderで判定する。
+        // exact solverの候補をdouble近似だけで採否判定しない。
+        bool positiveRadius = false;
+        if (auto algebraic = symbolic::exactAlgebraicValue(
+                circle->radiusSquared, kernel.builtinRegistry(), kernel.mathRegistry())) {
+            const auto zero = symbolic::AlgebraicNumber::fromRational(numeric::Rational{numeric::BigInt{0}});
+            if (zero) {
+                const auto order = algebraic->exactRealCompare(*zero);
+                positiveRadius = order && *order == symbolic::AlgebraicOrder::Greater;
+            }
+        }
+        else {
+            const auto rr = approximateReal(circle->radiusSquared, kernel);
+            positiveRadius = rr && std::isfinite(*rr) && *rr > 0.0;
+        }
+        if (!positiveRadius)
+            continue;
+
+        // Formula parameterを持たないprimitive systemでは，optimizerが返した円を
+        // IRの元方程式すべてへexactに再代入する。branch列挙や平方化で生じた偽解は
+        // この共通certification gateを通過できない。
+        if (system.formulaCount == 0) {
+            bool equationsSatisfied = true;
+            for (const Expr& equation : system.equations) {
+                Expr residual = symbolic::substituteSymbol(
+                    equation, system.centerXSymbol, circle->center.x);
+                residual = symbolic::substituteSymbol(
+                    residual, system.centerYSymbol, circle->center.y);
+                residual = symbolic::substituteSymbol(
+                    residual, system.radiusSquaredSymbol, circle->radiusSquared);
+                residual = canonicalCircleScalar(std::move(residual), kernel);
+                if (!exactZero(residual)) {
+                    equationsSatisfied = false;
+                    break;
+                }
+            }
+            if (!equationsSatisfied)
+                continue;
+        }
+
+        bool coincident = false;
+        for (const CircleConstraintSupportCircle& support : system.supportCircles) {
+            if (sameExactCircleCandidate(*circle, support.circle, kernel)) {
+                coincident = true;
+                break;
+            }
+        }
+        if (coincident)
+            continue;
+        bool duplicate = false;
+        for (const geometry::GeometryValue& existingValue : filtered) {
+            const auto* existing = std::get_if<geometry::ExactCircle2D>(&existingValue);
+            if (existing && sameExactCircleCandidate(*existing, *circle, kernel)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+            filtered.push_back(std::move(value));
+    }
+    candidates = std::move(filtered);
+    return true;
+}
 
 [[nodiscard]] Expr finiteDoubleExpression(double value, kernel::KernelSession& kernel) {
     std::array<char, 64> buffer{};
@@ -1504,7 +3538,8 @@ using ThreeConstraintOperand =
 
 [[nodiscard]] std::optional<NumericCircleConstraint> numericSupportConstraint(
     const geometry::GeometryValue& support,
-    kernel::KernelSession& kernel) {
+    kernel::KernelSession& kernel,
+    std::size_t supportIdentity = 0) {
     if (const auto* line = std::get_if<geometry::ExactLine2D>(&support)) {
         const auto x0 = approximateReal(line->first.x, kernel);
         const auto y0 = approximateReal(line->first.y, kernel);
@@ -1518,7 +3553,7 @@ using ThreeConstraintOperand =
         const double norm = std::hypot(a, b);
         if (!std::isfinite(norm) || norm == 0.0)
             return std::nullopt;
-        return NumericCircleLineConstraint{a / norm, b / norm, c / norm};
+        return NumericCircleLineConstraint{a / norm, b / norm, c / norm, supportIdentity};
     }
     if (const auto* circle = std::get_if<geometry::ExactCircle2D>(&support)) {
         const auto x = approximateReal(circle->center.x, kernel);
@@ -1526,7 +3561,7 @@ using ThreeConstraintOperand =
         const auto radiusSquared = approximateReal(circle->radiusSquared, kernel);
         if (!x || !y || !radiusSquared || *radiusSquared <= 0.0)
             return std::nullopt;
-        return NumericCircleCircleConstraint{*x, *y, std::sqrt(*radiusSquared)};
+        return NumericCircleCircleConstraint{*x, *y, std::sqrt(*radiusSquared), supportIdentity};
     }
     return std::nullopt;
 }
@@ -1536,7 +3571,8 @@ using ThreeConstraintOperand =
     const geometry::GeometrySession& geometrySession,
     kernel::KernelSession& kernel) {
     if (const auto* formula = std::get_if<CompiledTangentFormula>(&wrapped))
-        return NumericCircleFormulaConstraint{formula->program, kernel.angleSemantics()};
+        return NumericCircleFormulaConstraint{
+            formula->program, kernel.angleSemantics(), formula->supportIdentity};
     const auto* constraint = std::get_if<geometry::CircleThreeConstraint>(&wrapped);
     if (!constraint)
         return std::nullopt;
@@ -1561,73 +3597,28 @@ using ThreeConstraintOperand =
         return NumericCircleRadiusConstraint{*value};
     }
     const geometry::GeometryValue* support = nullptr;
+    std::size_t supportIdentity = 0;
     if (const auto* tangent = std::get_if<geometry::CircleTangentConstraint>(constraint)) {
         const GeometryObject* object = geometrySession.find(tangent->object);
         if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
             || !object->evaluation.value)
             return std::nullopt;
         support = &*object->evaluation.value;
+        supportIdentity = static_cast<std::size_t>(tangent->object);
     }
     else if (const auto* tangentGeometry =
             std::get_if<geometry::CircleTangentGeometryConstraint>(constraint)) {
         support = &tangentGeometry->support;
     }
-    return support ? numericSupportConstraint(*support, kernel) : std::nullopt;
+    return support ? numericSupportConstraint(*support, kernel, supportIdentity) : std::nullopt;
 }
 
-[[nodiscard]] bool safeExactThreeConstraintSet(
-    const std::array<ThreeConstraintOperand, 3>& constraints,
-    const geometry::GeometrySession& geometrySession) {
-    std::size_t points = 0;
-    std::size_t lines = 0;
-    std::size_t radii = 0;
-    for (const auto& wrapped : constraints) {
-        const auto* constraint = std::get_if<geometry::CircleThreeConstraint>(&wrapped);
-        if (!constraint)
-            return false;
-        if (const auto* pointConstraint = std::get_if<geometry::CirclePointConstraint>(constraint)) {
-            const GeometryObject* object = geometrySession.find(pointConstraint->point);
-            const auto* point = object
-                    && object->evaluation.status == GeometryEvaluationStatus::Defined
-                    && object->evaluation.value
-                ? std::get_if<geometry::ExactPoint2D>(&*object->evaluation.value) : nullptr;
-            if (!point || !rationalPoint(*point))
-                return false;
-            ++points;
-            continue;
-        }
-        if (const auto* radius = std::get_if<geometry::CircleRadiusConstraint>(constraint)) {
-            const auto value = exactRationalValue(radius->radius);
-            if (!value || value->isZero())
-                return false;
-            ++radii;
-            continue;
-        }
-        const geometry::GeometryValue* support = nullptr;
-        if (const auto* tangent = std::get_if<geometry::CircleTangentConstraint>(constraint)) {
-            const GeometryObject* object = geometrySession.find(tangent->object);
-            if (object && object->evaluation.status == GeometryEvaluationStatus::Defined
-                && object->evaluation.value)
-                support = &*object->evaluation.value;
-        }
-        else if (const auto* tangentGeometry =
-                std::get_if<geometry::CircleTangentGeometryConstraint>(constraint)) {
-            support = &tangentGeometry->support;
-        }
-        const auto* line = support ? std::get_if<geometry::ExactLine2D>(support) : nullptr;
-        if (!line || !rationalLine(*line))
-            return false;
-        ++lines;
-    }
-    return points == 3 || lines == 3 || (lines == 2 && radii == 1);
-}
-
-[[nodiscard]] std::vector<geometry::GeometryValue> formulaGeometryIntersections(
+[[nodiscard]] std::vector<geometry::GeometryValue> formulaGeometryIntersectionsValue(
     kernel::KernelSession& kernel,
     const geometry::GeometrySession& geometrySession,
     std::string_view formulaSource,
     std::string_view variableSource,
-    GeometryObjectId geometryId,
+    const geometry::GeometryValue& geometryValue,
     double xMinimum,
     double xMaximum,
     double yMinimum,
@@ -1637,11 +3628,6 @@ using ThreeConstraintOperand =
         throw ProtocolError{"Formula intersection variable must be a symbol"};
     const expression::Symbol variable = variableExpression.asSymbol();
 
-    const GeometryObject* object = geometrySession.find(geometryId);
-    if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
-        || !object->evaluation.value)
-        return {};
-
     const Expr formulaExpression = kernel.parseExpression(formulaSource);
     const auto polynomial = symbolic::toExpressionPolynomial(
         formulaExpression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
@@ -1649,14 +3635,12 @@ using ThreeConstraintOperand =
 
     // y=f(x) がaffineなら，一般Solveへ戻さずexact lineへlowerし，
     // GeometrySessionのline-line / line-circle算法をそのまま使う。
-    // Tangent commandで生成した巨大な代数係数を含む一次式でも，二次方程式を
-    // generic solverへ展開しないため高速かつ接点（二重根）をexactに扱える。
     if (polynomial && polynomial->degree() <= 1) {
         const auto transientLine = affineFormulaLine(kernel, formulaSource, variableSource);
         if (!transientLine)
             return {};
         const geometry::GeometryQueryResult exact = geometrySession.intersections(
-            geometry::GeometryValue{*transientLine}, *object->evaluation.value);
+            geometry::GeometryValue{*transientLine}, geometryValue);
         if (exact.status != geometry::GeometryQueryStatus::Success)
             return {};
 
@@ -1676,9 +3660,7 @@ using ThreeConstraintOperand =
         return result;
     }
 
-    // 非affineでもpolynomial Formulaなら，文字列solveへ戻さずrelation Exprを直接作る。
-    // lineでは同次数，circleでは最大2倍の次数になるため，既存64次exact solverの
-    // budget内だけを受ける。これでquadratic×line/circleも常にdirect polynomial pathになる。
+    // 非affineでもpolynomial Formulaならrelation Exprを直接作る。
     if (!polynomial)
         return {};
 
@@ -1700,7 +3682,7 @@ using ThreeConstraintOperand =
     };
 
     Expr relation = integerExpression(0);
-    if (const auto* line = std::get_if<geometry::ExactLine2D>(&*object->evaluation.value)) {
+    if (const auto* line = std::get_if<geometry::ExactLine2D>(&geometryValue)) {
         if (polynomial->degree() > 64)
             return {};
         const Expr lhs = subtract(
@@ -1714,7 +3696,7 @@ using ThreeConstraintOperand =
             builtins.symbol(evaluation::BuiltinId::Equal),
             {lhs, integerExpression(0)});
     }
-    else if (const auto* circle = std::get_if<geometry::ExactCircle2D>(&*object->evaluation.value)) {
+    else if (const auto* circle = std::get_if<geometry::ExactCircle2D>(&geometryValue)) {
         if (polynomial->degree() > 32)
             return {};
         const Expr lhs = add(
@@ -1735,6 +3717,25 @@ using ThreeConstraintOperand =
     return solutionPointsInView(
         solved, formulaExpression, variable, kernel,
         xMinimum, xMaximum, yMinimum, yMaximum);
+}
+
+[[nodiscard]] std::vector<geometry::GeometryValue> formulaGeometryIntersections(
+    kernel::KernelSession& kernel,
+    const geometry::GeometrySession& geometrySession,
+    std::string_view formulaSource,
+    std::string_view variableSource,
+    GeometryObjectId geometryId,
+    double xMinimum,
+    double xMaximum,
+    double yMinimum,
+    double yMaximum) {
+    const GeometryObject* object = geometrySession.find(geometryId);
+    if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
+        || !object->evaluation.value)
+        return {};
+    return formulaGeometryIntersectionsValue(
+        kernel, geometrySession, formulaSource, variableSource,
+        *object->evaluation.value, xMinimum, xMaximum, yMinimum, yMaximum);
 }
 
 [[nodiscard]] ErrorCategory calcErrorCategory(error::CalcErrorType type) noexcept {
@@ -2054,6 +4055,10 @@ Frame GeometryService::query(
     std::span<const std::uint8_t> payload,
     const evaluation::EvaluationCancellationToken& cancellation) {
     GeometryObjectId firstId = 0;
+    // Geometry queryも通常Evaluatorと同じrequest-scoped budget/cancellationを共有する。
+    // これによりAlgebraicNumber/Groebner等の深いexact backendまでMCEP Cancelが届く。
+    evaluation::EvaluationBudget queryBudget{kernel_.evaluationLimits(), &cancellation};
+    evaluation::EvaluationBudgetScope budgetScope{&queryBudget};
     try {
         if (cancellation.cancellationRequested())
             return makeErrorFrame(requestId, {
@@ -2063,7 +4068,72 @@ Frame GeometryService::query(
 
         std::vector<geometry::GeometryValue> candidates;
         std::uint16_t responseFlags = 0;
-        if (operation == GeometryQueryOperation::FormulaIntersection) {
+        if (operation == GeometryQueryOperation::FormulaMaximum
+            || operation == GeometryQueryOperation::FormulaMinimum
+            || operation == GeometryQueryOperation::FormulaExtremum
+            || operation == GeometryQueryOperation::FormulaIsolated
+            || operation == GeometryQueryOperation::FormulaHole
+            || operation == GeometryQueryOperation::FormulaVerticalAsymptote
+            || operation == GeometryQueryOperation::FormulaDiscontinuity
+            || operation == GeometryQueryOperation::FormulaAsymptote) {
+            const std::string expression = reader.readString();
+            const std::string variable = reader.readString();
+            const double xMinimum = reader.readF64();
+            const double xMaximum = reader.readF64();
+            const double yMinimum = reader.readF64();
+            const double yMaximum = reader.readF64();
+            reader.requireEnd();
+            if (expression.empty() || variable.empty()
+                || !std::isfinite(xMinimum) || !std::isfinite(xMaximum)
+                || !std::isfinite(yMinimum) || !std::isfinite(yMaximum)
+                || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
+                throw ProtocolError{"Feature query requires a formula, variable, and finite increasing view"};
+            bool incomplete = false;
+            bool approximate = true;
+            candidates = formulaFeaturePoints(
+                kernel_, expression, variable, operation,
+                xMinimum, xMaximum, yMinimum, yMaximum, cancellation, incomplete, approximate);
+            if (cancellation.cancellationRequested())
+                return makeErrorFrame(requestId, {
+                    ErrorCategory::Cancelled, "Cancelled", "Feature query was cancelled"});
+            if (operation == GeometryQueryOperation::FormulaIsolated
+                || operation == GeometryQueryOperation::FormulaHole
+                || operation == GeometryQueryOperation::FormulaVerticalAsymptote
+                || operation == GeometryQueryOperation::FormulaDiscontinuity
+                || operation == GeometryQueryOperation::FormulaAsymptote) {
+                if (incomplete)
+                    responseFlags |= 0x0008; // exact points, incomplete domain coverage
+            }
+            else if (approximate) {
+                responseFlags |= 0x0001; // bounded numeric refinement
+                // Finite sampling cannot prove there are no further extrema,
+                // even when the exact domain decomposition is complete.
+                responseFlags |= 0x0002;
+            }
+        }
+        else if (operation == GeometryQueryOperation::FormulaPointAtX) {
+            const std::string expressionSource = reader.readString();
+            const std::string variableSource = reader.readString();
+            const std::string coordinateSource = reader.readString();
+            const double xMinimum = reader.readF64();
+            const double xMaximum = reader.readF64();
+            const double yMinimum = reader.readF64();
+            const double yMaximum = reader.readF64();
+            reader.requireEnd();
+            if (expressionSource.empty() || variableSource.empty() || coordinateSource.empty()
+                || !std::isfinite(xMinimum) || !std::isfinite(xMaximum)
+                || !std::isfinite(yMinimum) || !std::isfinite(yMaximum)
+                || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
+                throw ProtocolError{"Point on curve requires a formula, coordinate, and finite view"};
+            const Expr variable = kernel_.parseExpression(variableSource);
+            if (!variable.isSymbol())
+                throw ProtocolError{"Point on curve variable must be a symbol"};
+            const Expr expression = kernel_.parseExpression(expressionSource);
+            const Expr x = kernel_.parseExpression(coordinateSource);
+            appendVisiblePoint(candidates, x, expression, variable.asSymbol(), kernel_,
+                xMinimum, xMaximum, yMinimum, yMaximum);
+        }
+        else if (operation == GeometryQueryOperation::FormulaIntersection) {
             const std::string firstExpression = reader.readString();
             const std::string secondExpression = reader.readString();
             const std::string variable = reader.readString();
@@ -2078,9 +4148,12 @@ Frame GeometryService::query(
                 || !std::isfinite(yMinimum) || !std::isfinite(yMaximum)
                 || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
                 throw ProtocolError{"Formula intersection requires finite increasing x/y ranges"};
+            bool approximate = false;
             candidates = formulaIntersections(
                 kernel_, firstExpression, secondExpression, variable,
-                xMinimum, xMaximum, yMinimum, yMaximum);
+                xMinimum, xMaximum, yMinimum, yMaximum, &approximate);
+            if (approximate)
+                responseFlags |= 0x0001 | 0x0002;
         }
         else if (operation == GeometryQueryOperation::FormulaGeometryIntersection) {
             const std::string formulaExpression = reader.readString();
@@ -2100,6 +4173,54 @@ Frame GeometryService::query(
             candidates = formulaGeometryIntersections(
                 kernel_, geometry_, formulaExpression, variable, firstId,
                 xMinimum, xMaximum, yMinimum, yMaximum);
+        }
+        else if (operation == GeometryQueryOperation::ExplicitLineIntersection) {
+            geometry::ExactLine2D explicitLine{
+                {kernel_.parseExpression(reader.readString()), kernel_.parseExpression(reader.readString())},
+                {kernel_.parseExpression(reader.readString()), kernel_.parseExpression(reader.readString())}};
+            const auto targetKind = static_cast<LineSupportKind>(reader.readU8());
+
+            std::optional<GeometryObjectId> targetObjectId;
+            std::optional<std::pair<std::string, std::string>> targetFormula;
+            if (targetKind == LineSupportKind::GeometryObject)
+                targetObjectId = reader.readU64();
+            else if (targetKind == LineSupportKind::Formula)
+                targetFormula = std::pair{reader.readString(), reader.readString()};
+            else
+                throw ProtocolError{"Explicit-line intersection target must be geometry or Formula"};
+
+            const double xMinimum = reader.readF64();
+            const double xMaximum = reader.readF64();
+            const double yMinimum = reader.readF64();
+            const double yMaximum = reader.readF64();
+            reader.requireEnd();
+            if (!std::isfinite(xMinimum) || !std::isfinite(xMaximum)
+                || !std::isfinite(yMinimum) || !std::isfinite(yMaximum)
+                || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
+                throw ProtocolError{"Explicit-line intersection requires finite increasing x/y ranges"};
+
+            const geometry::GeometryValue explicitValue{explicitLine};
+            if (targetObjectId) {
+                firstId = *targetObjectId;
+                const GeometryObject* object = geometry_.find(*targetObjectId);
+                if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
+                    || !object->evaluation.value)
+                    return makeErrorFrame(requestId, queryError(
+                        object ? geometry::GeometryQueryStatus::Unresolved
+                               : geometry::GeometryQueryStatus::NotFound,
+                        *targetObjectId));
+                geometry::GeometryQueryResult exact = geometry_.intersections(
+                    explicitValue, *object->evaluation.value);
+                if (exact.status == geometry::GeometryQueryStatus::Success)
+                    candidates = std::move(exact.candidates);
+                else if (exact.status != geometry::GeometryQueryStatus::Success)
+                    return makeErrorFrame(requestId, queryError(exact.status, *targetObjectId));
+            }
+            else {
+                candidates = formulaGeometryIntersectionsValue(
+                    kernel_, geometry_, targetFormula->first, targetFormula->second,
+                    explicitValue, xMinimum, xMaximum, yMinimum, yMaximum);
+            }
         }
         else if (operation == GeometryQueryOperation::LinearFunctionConstruction) {
             std::array<LinearFunctionConstraint, 2> constraints{
@@ -2215,18 +4336,89 @@ Frame GeometryService::query(
                 throw ProtocolError{"Linear-function construction requires finite increasing x/y ranges"};
 
             const LinearFunctionSolveResult solved = solveLinearFunctionConstraints(
-                constraints, kernel_, requestId, xMinimum, xMaximum);
+                constraints, geometry_, kernel_, requestId, xMinimum, xMaximum);
             candidates = solved.candidates;
             if (solved.degenerateFamilies)
                 responseFlags |= 0x0004;
             if (solved.incomplete)
                 responseFlags |= 0x0008;
         }
+        else if (operation == GeometryQueryOperation::CircleCenterTangent) {
+            firstId = reader.readU64();
+            const auto supportKind = static_cast<LineSupportKind>(reader.readU8());
+            std::optional<geometry::GeometryValue> support;
+            std::optional<std::pair<std::string, std::string>> formulaSupport;
+            if (supportKind == LineSupportKind::GeometryObject) {
+                const GeometryObjectId supportId = reader.readU64();
+                const GeometryObject* object = geometry_.find(supportId);
+                if (!object || object->evaluation.status != GeometryEvaluationStatus::Defined
+                    || !object->evaluation.value)
+                    throw ProtocolError{"Tangent support is not defined"};
+                if (!std::holds_alternative<geometry::ExactLine2D>(*object->evaluation.value)
+                    && !std::holds_alternative<geometry::ExactCircle2D>(*object->evaluation.value))
+                    throw ProtocolError{"Center+tangent support must be a Line or Circle"};
+                support = *object->evaluation.value;
+            }
+            else if (supportKind == LineSupportKind::Formula) {
+                formulaSupport = std::pair{reader.readString(), reader.readString()};
+            }
+            else if (supportKind == LineSupportKind::XAxis || supportKind == LineSupportKind::YAxis) {
+                const bool xAxis = supportKind == LineSupportKind::XAxis;
+                support = geometry::GeometryValue{geometry::ExactLine2D{
+                    {integerExpression(0), integerExpression(0)},
+                    xAxis
+                        ? geometry::ExactPoint2D{integerExpression(1), integerExpression(0)}
+                        : geometry::ExactPoint2D{integerExpression(0), integerExpression(1)}}};
+            }
+            else {
+                throw ProtocolError{"Unknown center+tangent support kind"};
+            }
+            const double xMinimum = reader.readF64();
+            const double xMaximum = reader.readF64();
+            const double yMinimum = reader.readF64();
+            const double yMaximum = reader.readF64();
+            reader.requireEnd();
+            if (!std::isfinite(xMinimum) || !std::isfinite(xMaximum)
+                || !std::isfinite(yMinimum) || !std::isfinite(yMaximum)
+                || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
+                throw ProtocolError{"Circle search range must be finite and increasing"};
+
+            if (formulaSupport) {
+                const auto& [formulaSource, variableSource] = *formulaSupport;
+                if (const auto line = affineFormulaLine(kernel_, formulaSource, variableSource)) {
+                    const geometry::GeometryQueryResult result =
+                        geometry_.circlesFromCenterAndTangent(
+                            firstId, geometry::GeometryValue{*line});
+                    if (!result)
+                        return makeErrorFrame(requestId, queryError(result.status, firstId));
+                    candidates = result.candidates;
+                }
+                else {
+                    candidates = centerFormulaTangentCircles(
+                        kernel_, geometry_, firstId, formulaSource, variableSource,
+                        xMinimum, xMaximum, yMinimum, yMaximum);
+                    responseFlags |= 0x0001;
+                }
+            }
+            else {
+                const geometry::GeometryQueryResult result =
+                    geometry_.circlesFromCenterAndTangent(firstId, *support);
+                if (!result)
+                    return makeErrorFrame(requestId, queryError(result.status, firstId));
+                candidates = result.candidates;
+            }
+        }
         else if (operation == GeometryQueryOperation::CircleThreeConstraints) {
             std::array<ThreeConstraintOperand, 3> constraints{
                 geometry::CircleThreeConstraint{geometry::CircleRadiusConstraint{integerExpression(1)}},
                 geometry::CircleThreeConstraint{geometry::CircleRadiusConstraint{integerExpression(1)}},
                 geometry::CircleThreeConstraint{geometry::CircleRadiusConstraint{integerExpression(1)}}};
+            // Formula tangentはwire上にGeometry object IDを持たないため，同一request内で
+            // source+variableを照合してsupport identityを割り当てる。同じFunctionを
+            // TT/TTTへ複数回指定した場合でも，各拘束は独立した接点parameterを持つ。
+            std::vector<std::pair<std::string, std::string>> formulaSupports;
+            bool invalidFixedRadius = false;
+            bool unresolvedFixedRadius = false;
             for (std::size_t index = 0; index < constraints.size(); ++index) {
                 const std::uint8_t kind = reader.readU8();
                 switch (kind) {
@@ -2238,10 +4430,17 @@ Frame GeometryService::query(
                     constraints[index] = geometry::CircleThreeConstraint{
                         geometry::CircleTangentConstraint{reader.readU64()}};
                     break;
-                case 2:
+                case 2: {
+                    Expr radius = kernel_.parseExpression(reader.readString());
+                    // Radius拘束をr^2へlowerする前に符号を証明する。
+                    // 負半径を二乗すると正半径の円が誤って作図されてしまう。
+                    const auto positive = positiveFixedRadius(radius, kernel_);
+                    if (!positive) unresolvedFixedRadius = true;
+                    else if (!*positive) invalidFixedRadius = true;
                     constraints[index] = geometry::CircleThreeConstraint{
-                        geometry::CircleRadiusConstraint{kernel_.parseExpression(reader.readString())}};
+                        geometry::CircleRadiusConstraint{std::move(radius)}};
                     break;
+                }
                 case 3: {
                     const std::string formulaSource = reader.readString();
                     const std::string variableSource = reader.readString();
@@ -2272,7 +4471,20 @@ Frame GeometryService::query(
                             "Formula tangent must be evaluable by the real Plot program",
                             0});
                     }
-                    constraints[index] = CompiledTangentFormula{std::move(*compiled.program)};
+                    const auto support = std::find(
+                        formulaSupports.begin(), formulaSupports.end(),
+                        std::pair{formulaSource, variableSource});
+                    std::size_t supportIdentity = 0;
+                    if (support == formulaSupports.end()) {
+                        formulaSupports.emplace_back(formulaSource, variableSource);
+                        supportIdentity = formulaSupports.size();
+                    }
+                    else {
+                        supportIdentity = static_cast<std::size_t>(support - formulaSupports.begin()) + 1;
+                    }
+                    constraints[index] = CompiledTangentFormula{
+                        std::move(*compiled.program), formulaExpression,
+                        variableExpression.asSymbol(), supportIdentity};
                     break;
                 }
                 case 4: {
@@ -2297,70 +4509,149 @@ Frame GeometryService::query(
                 || !(searchBounds.xMinimum < searchBounds.xMaximum)
                 || !(searchBounds.yMinimum < searchBounds.yMaximum))
                 throw ProtocolError{"Circle search range must be finite and increasing"};
-            std::vector<NumericCircleConstraint> numericConstraints;
-            numericConstraints.reserve(constraints.size());
-            for (const ThreeConstraintOperand& constraint : constraints) {
-                auto lowered = numericConstraint(constraint, geometry_, kernel_);
-                if (!lowered) {
+            if (invalidFixedRadius) {
+                PayloadWriter writer;
+                writer.writeU8(static_cast<std::uint8_t>(operation));
+                writer.writeU32(0);
+                return Frame{MessageType::GeometryQueryResult, 0x0004, requestId,
+                    std::move(writer).takeBytes()};
+            }
+            if (unresolvedFixedRadius) {
+                return makeErrorFrame(requestId, {
+                    ErrorCategory::Geometry,
+                    "Geometry.UnresolvedConstraint",
+                    "The fixed circle radius could not be proved positive",
+                    0});
+            }
+            bool solvedExactly = false;
+            std::optional<CircleConstraintSystem> loweredSystem;
+
+            // Formula tangentがaffineならwire decoding時点ですでにExactLine2Dへlower済みである。
+            // その場合を含むPoint/Line/Circle/Radius-only queryは，重いCircleConstraintSystemの
+            // Expr構築・再canonicalizeを先に行わずGeometrySessionへ直送する。
+            // GeometrySession側がprimitive exact candidateの再認証まで所有するため，Serviceで
+            // 同じ代数式をもう一度展開・AlgebraicNumber化する必要はない。
+            std::array<geometry::CircleThreeConstraint, 3> geometryConstraints{
+                geometry::CircleRadiusConstraint{integerExpression(1)},
+                geometry::CircleRadiusConstraint{integerExpression(1)},
+                geometry::CircleRadiusConstraint{integerExpression(1)}};
+            bool allGeometryConstraints = true;
+            for (std::size_t index = 0; index < constraints.size(); ++index) {
+                const auto* constraint =
+                    std::get_if<geometry::CircleThreeConstraint>(&constraints[index]);
+                if (!constraint) {
+                    allGeometryConstraints = false;
+                    break;
+                }
+                geometryConstraints[index] = *constraint;
+            }
+            if (allGeometryConstraints) {
+                geometry::GeometryQueryResult exact =
+                    geometry_.circlesFromThreeConstraints(geometryConstraints);
+                if (exact.status == geometry::GeometryQueryStatus::Success) {
+                    candidates = std::move(exact.candidates);
+                    solvedExactly = true;
+                }
+                else if (exact.status == geometry::GeometryQueryStatus::Degenerate) {
+                    responseFlags |= 0x0004;
+                    solvedExactly = true;
+                }
+                else {
+                    // primitive-only exact geometryをnumericへ黙って落とさない。
+                    return makeErrorFrame(requestId, {
+                        ErrorCategory::Geometry,
+                        "Geometry.ExactPrimitiveSolveFailed",
+                        "Exact primitive circle constraints could not be solved exactly",
+                        0});
+                }
+            }
+
+            // Function parameterを本当に含む場合だけ共通CircleConstraintSystemを構築する。
+            // これでaffine Formulaを2本含むTTT/TTR/TTLがgeneric algebraへ迷い込まない。
+            if (!solvedExactly) {
+                loweredSystem = lowerCircleConstraintSystem(
+                    constraints, geometry_, kernel_, requestId);
+                if (!loweredSystem) {
                     return makeErrorFrame(requestId, {
                         ErrorCategory::Geometry,
                         "Geometry.UnresolvedConstraint",
-                        "A circle constraint could not be evaluated as finite real geometry",
+                        "A circle constraint could not be lowered to exact geometry",
                         0});
                 }
-                numericConstraints.push_back(std::move(*lowered));
-            }
-            NumericCircleSolveOptions options;
-            options.cancellation = &cancellation;
-            const NumericCircleSolveResult numeric = solveNumericCircleConstraints(
-                numericConstraints, searchBounds, options);
-            if (numeric.status == NumericCircleSolveStatus::Cancelled) {
-                return makeErrorFrame(requestId, {
-                    ErrorCategory::Cancelled, "Cancelled",
-                    "Circle constraint search was cancelled", 0});
-            }
-            if (numeric.status == NumericCircleSolveStatus::InvalidInput) {
-                return makeErrorFrame(requestId, {
-                    ErrorCategory::Geometry,
-                    "Geometry.InvalidCircleConstraints",
-                    "Circle constraint set is invalid or contains more than one Radius",
-                    0});
             }
 
-            bool materializeNumeric = true;
-            const bool numericInfinite =
-                numeric.solutionSet == NumericCircleSolutionSetKind::Infinite
-                || numeric.degenerateFamilies;
-            if (!numericInfinite && safeExactThreeConstraintSet(constraints, geometry_)) {
-                std::array<geometry::CircleThreeConstraint, 3> geometryConstraints{
-                    geometry::CircleRadiusConstraint{integerExpression(1)},
-                    geometry::CircleRadiusConstraint{integerExpression(1)},
-                    geometry::CircleRadiusConstraint{integerExpression(1)}};
-                for (std::size_t index = 0; index < constraints.size(); ++index) {
-                    const auto* constraint = std::get_if<geometry::CircleThreeConstraint>(&constraints[index]);
-                    if (!constraint)
-                        throw ProtocolError{"Unexpected exact circle constraint dispatch state"};
-                    geometryConstraints[index] = *constraint;
-                }
-                const geometry::GeometryQueryResult exact =
-                    geometry_.circlesFromThreeConstraints(geometryConstraints);
-                if (exact.status == geometry::GeometryQueryStatus::Success) {
-                    candidates = exact.candidates;
-                    materializeNumeric = false;
-                }
-                else if (exact.status == geometry::GeometryQueryStatus::Degenerate) {
-                    // The exact rank check is authoritative if a rounded numeric
-                    // preflight happened to miss an exact dependence.
-                    responseFlags |= 0x0001 | 0x0002 | 0x0004;
-                    materializeNumeric = false;
+            // 高次元Groebnerへ入れる前に，IRの意味論を変えない低次元optimizerを試す。
+            // repeated quadraticは5変数系を一変数へ縮約できるため，interactive用途では
+            // こちらを先に使う。候補は必ず共通validatorへ戻す。
+            if (!solvedExactly) {
+                if (auto optimized = optimizeRepeatedQuadraticTangentSystem(
+                        constraints, geometry_, kernel_, requestId)) {
+                    candidates = std::move(*optimized);
+                    validateExactGeneratedCandidates(
+                        *loweredSystem, candidates, kernel_);
+                    solvedExactly = true;
                 }
             }
-            if (materializeNumeric) {
-                responseFlags |= 0x0001;
+
+            // Polynomial/algebraic Formulaはnumeric discoveryより先にexact systemへ送る。
+            // viewportは有限代数解集合の意味論へ介入しない。
+            if (!solvedExactly) {
+                ExactCircleSystemResult exact =
+                    solveExactCircleConstraintSystem(*loweredSystem, kernel_);
+                if (exact.status == ExactCircleSystemStatus::Complete) {
+                    candidates = std::move(exact.candidates);
+                    solvedExactly = true;
+                }
+            }
+
+            if (!solvedExactly) {
+                std::vector<NumericCircleConstraint> numericConstraints;
+                numericConstraints.reserve(constraints.size());
+                for (const ThreeConstraintOperand& constraint : constraints) {
+                    auto lowered = numericConstraint(constraint, geometry_, kernel_);
+                    if (!lowered) {
+                        return makeErrorFrame(requestId, {
+                            ErrorCategory::Geometry,
+                            "Geometry.UnresolvedConstraint",
+                            "A circle constraint could not be evaluated as finite real geometry",
+                            0});
+                    }
+                    numericConstraints.push_back(std::move(*lowered));
+                }
+
+                NumericCircleSolveOptions options;
+                options.cancellation = &cancellation;
+                NumericCircleSolveResult numeric = solveNumericCircleConstraints(
+                    numericConstraints, searchBounds, options);
+                if (numeric.status == NumericCircleSolveStatus::Cancelled) {
+                    return makeErrorFrame(requestId, {
+                        ErrorCategory::Cancelled, "Cancelled",
+                        "Circle constraint search was cancelled", 0});
+                }
+                if (numeric.status == NumericCircleSolveStatus::InvalidInput) {
+                    return makeErrorFrame(requestId, {
+                        ErrorCategory::Geometry,
+                        "Geometry.InvalidCircleConstraints",
+                        "Circle constraint set is invalid",
+                        0});
+                }
+
+                // solver固有の局所検証だけに依存せず，exact系と同じIR side conditionを
+                // numeric候補にも再適用する。今後solver内部の重複検査を簡略化しても
+                // 幾何意味論はこの層から変化しない。
+                std::erase_if(numeric.candidates, [&](const NumericCircleCandidate& candidate) {
+                    return !numericCircleCandidateSideConditions(*loweredSystem, candidate, kernel_);
+                });
+
+                responseFlags |= 0x0001; // numeric preview
                 if (!numeric.complete)
                     responseFlags |= 0x0002;
                 if (numeric.degenerateFamilies)
                     responseFlags |= 0x0004;
+
+                // 数値候補はpreview専用。wire GeometryValueがExpr文字列を要求するため
+                // ここではdecimalをRational表記へ詰めるが，mmPlot側では永続化を禁止する。
+                // numeric quality bitが無い場合だけexact materializationを許可する。
                 candidates.reserve(numeric.candidates.size());
                 for (const NumericCircleCandidate& candidate : numeric.candidates) {
                     const Expr centerX = finiteDoubleExpression(candidate.centerX, kernel_);
@@ -2389,6 +4680,7 @@ Frame GeometryService::query(
             case GeometryQueryOperation::FormulaGeometryIntersection:
             case GeometryQueryOperation::CircleThreeConstraints:
             case GeometryQueryOperation::LinearFunctionConstruction:
+            case GeometryQueryOperation::CircleCenterTangent:
                 throw ProtocolError{"Invalid specialized geometry query payload"};
             default:
                 throw ProtocolError{"Unknown geometry query operation"};
@@ -2412,6 +4704,14 @@ Frame GeometryService::query(
             std::move(writer).takeBytes()};
     }
     catch (const error::CalcError& exception) {
+        if (cancellation.cancellationRequested()) {
+            return makeErrorFrame(requestId, ErrorDetails{
+                ErrorCategory::Cancelled,
+                "Cancelled",
+                "Geometry query was cancelled",
+                firstId,
+                wireSpan(exception.span())});
+        }
         return makeErrorFrame(requestId, ErrorDetails{
             calcErrorCategory(exception.type()),
             std::string{error::calcErrorTypeName(exception.type())},

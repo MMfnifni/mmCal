@@ -21,13 +21,31 @@
             <MenuItem Header="{DynamicResource MenuFile}">
                 <MenuItem Header="{DynamicResource MenuNew}" InputGestureText="Ctrl+N" Click="NewDocumentMenuItem_Click" />
                 <MenuItem Header="{DynamicResource MenuOpen}" InputGestureText="Ctrl+O" Click="OpenDocumentMenuItem_Click" />
+                <MenuItem Header="{DynamicResource MenuClose}">
+                    <MenuItem Header="{DynamicResource MenuCloseCurrent}" Click="CloseCurrentDocumentMenuItem_Click" />
+                    <MenuItem Header="{DynamicResource MenuCloseSelected}" Click="CloseSelectedDocumentsMenuItem_Click" />
+                    <MenuItem Header="{DynamicResource MenuCloseAll}" Click="CloseAllDocumentsMenuItem_Click" />
+                    <Separator />
+                    <MenuItem Header="{DynamicResource MenuSaveAndClose}" Click="SaveAndCloseCurrentDocumentMenuItem_Click" />
+                    <MenuItem Header="{DynamicResource MenuSaveAllAndClose}" Click="SaveAllAndCloseDocumentsMenuItem_Click" />
+                </MenuItem>
                 <Separator />
                 <MenuItem Header="{DynamicResource MenuSave}" InputGestureText="Ctrl+S" Click="SaveDocumentMenuItem_Click" />
                 <MenuItem Header="{DynamicResource MenuSaveAs}" InputGestureText="Ctrl+Shift+S" Click="SaveAsDocumentMenuItem_Click" />
+                <MenuItem Header="{DynamicResource MenuSaveAll}" Click="SaveAllDocumentsMenuItem_Click" />
                 <Separator />
                 <MenuItem Header="{DynamicResource MenuExport}" InputGestureText="Ctrl+E" Click="ExportDocumentMenuItem_Click" />
                 <Separator />
                 <MenuItem Header="{DynamicResource MenuExit}" Click="ExitMenuItem_Click" />
+            </MenuItem>
+            <MenuItem Header="{DynamicResource MenuEdit}">
+                <MenuItem x:Name="UndoMenuItem" Header="{DynamicResource MenuUndo}" InputGestureText="Ctrl+Z"
+                          Click="UndoMenuItem_Click" IsEnabled="False" />
+                <MenuItem x:Name="RedoMenuItem" Header="{DynamicResource MenuRedo}" InputGestureText="Ctrl+Y"
+                          Click="RedoMenuItem_Click" IsEnabled="False" />
+                <Separator />
+                <MenuItem Header="{DynamicResource MenuRepeatLastCommand}" InputGestureText="F4"
+                          Click="RepeatLastCommandMenuItem_Click" />
             </MenuItem>
             <MenuItem Header="{DynamicResource MenuInsert}">
                 <MenuItem Header="{DynamicResource MenuPlot}">
@@ -38,28 +56,41 @@
                 <MenuItem Header="{DynamicResource MenuPoint}">
                     <MenuItem Header="{DynamicResource MenuFreePoint}" Click="InsertFreePointMenuItem_Click" />
                     <MenuItem Header="{DynamicResource MenuIntersection}" Click="InsertIntersectionMenuItem_Click" />
+                    <MenuItem Header="{DynamicResource MenuPointOnCurve}" Click="InsertPointOnCurveMenuItem_Click" />
                 </MenuItem>
                 <MenuItem Header="{DynamicResource MenuLine}">
                     <MenuItem Header="{DynamicResource MenuSegment}" Click="InsertSegmentMenuItem_Click" />
                     <Separator />
                     <MenuItem Header="{DynamicResource MenuLineTwoPoints}" Click="InsertLineMenuItem_Click" />
                     <MenuItem Header="{DynamicResource MenuLineParallel}" Click="InsertParallelThroughPointMenuItem_Click" />
-                    <MenuItem Header="{DynamicResource MenuLinePerpendicular}" Click="InsertPerpendicularThroughPointMenuItem_Click" />
-                    <MenuItem Header="{DynamicResource MenuTangent}">
+                        <MenuItem Header="{DynamicResource MenuLinePerpendicular}" Click="InsertPerpendicularThroughPointMenuItem_Click" />
+                        <Separator />
                         <MenuItem Header="{DynamicResource MenuTangentThroughPoint}" Click="InsertTangentThroughPointMenuItem_Click" />
-                        <MenuItem Header="{DynamicResource MenuCommonTangent}" Click="InsertCommonTangentMenuItem_Click" />
-                    </MenuItem>
+                    <MenuItem Header="{DynamicResource MenuCommonTangent}" Click="InsertCommonTangentMenuItem_Click" />
                 </MenuItem>
                 <MenuItem Header="{DynamicResource MenuCircle}">
                     <MenuItem Header="{DynamicResource MenuCircleCenterPoint}" Click="InsertCircleCenterPointMenuItem_Click" />
                     <MenuItem Header="{DynamicResource MenuCircleCenterRadius}" Click="InsertCircleCenterRadiusMenuItem_Click" />
+                    <MenuItem Header="{DynamicResource MenuCircleCenterTangent}" Click="InsertCircleCenterTangentMenuItem_Click" />
                     <Separator />
                     <MenuItem Header="{DynamicResource MenuCircleThreeConstraints}" Click="InsertCircleThreeConstraintsMenuItem_Click" />
+                    </MenuItem>
+                    <Separator />
+                    <MenuItem Header="{DynamicResource MenuFeaturePoints}" Click="InsertFeaturePointsMenuItem_Click" />
                 </MenuItem>
-            </MenuItem>
             <MenuItem Header="{DynamicResource MenuView}">
+                <MenuItem Header="{DynamicResource MenuShowAll}" InputGestureText="F9" Click="ShowAllMenuItem_Click" />
+                <MenuItem Header="{DynamicResource MenuHideAll}" InputGestureText="F10" Click="HideAllMenuItem_Click" />
+                <MenuItem Header="{DynamicResource MenuResetView}" Click="ResetViewMenuItem_Click" />
+                <Separator />
+                <MenuItem x:Name="ShowAxesMenuItem" Header="{DynamicResource MenuShowAxes}"
+                          IsCheckable="True" IsChecked="True" Click="ShowAxesMenuItem_Click" />
+                <MenuItem x:Name="ShowGridMenuItem" Header="{DynamicResource MenuShowGrid}"
+                          IsCheckable="True" IsChecked="True" Click="ShowGridMenuItem_Click" />
+                <Separator />
                 <MenuItem Header="{DynamicResource MenuReplot}" InputGestureText="F5" Click="ReplotAllMenuItem_Click" />
             </MenuItem>
+            <MenuItem x:Name="WindowMenuItem" Header="{DynamicResource MenuWindow}" />
             <MenuItem Header="{DynamicResource MenuTools}">
                 <MenuItem x:Name="ForceEngineRestartMenuItem" Header="{DynamicResource MenuForceEngineRestart}"
                           Click="ForceEngineRestartMenuItem_Click" />
@@ -164,7 +195,8 @@
                          PreviewMouseLeftButtonDown="ObjectList_PreviewMouseLeftButtonDown"
                          PreviewMouseRightButtonDown="ObjectList_PreviewMouseRightButtonDown"
                          ContextMenuOpening="ObjectList_ContextMenuOpening"
-                         HorizontalContentAlignment="Stretch" MinHeight="120">
+                         HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         MinHeight="120">
                     <ListBox.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="{DynamicResource ReplotSelected}" Click="ReplotSelectedMenuItem_Click" />
@@ -190,7 +222,8 @@
                                            Foreground="{Binding ColorBrush}" VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis" />
                                 <TextBlock x:Name="SummaryText" Grid.Column="2" Text="{Binding Summary}"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           ToolTip="{Binding Summary}" />
                                 <TextBlock x:Name="ErrorGlyph" Grid.Column="3" Text="!" FontWeight="Bold"
                                            Foreground="Firebrick" FontSize="15" HorizontalAlignment="Center"
                                            VerticalAlignment="Center" Visibility="Collapsed" />
@@ -324,6 +357,32 @@
                                           SelectionChanged="CommandOperand_SelectionChanged" />
                             </StackPanel>
 
+                            <StackPanel x:Name="FeatureOperandsPanel" Visibility="Collapsed">
+                                <TextBlock Text="{DynamicResource FeatureSource}" FontWeight="SemiBold" Margin="0,0,0,5" />
+                                <ComboBox x:Name="FeatureFormulaBox" DisplayMemberPath="CommandLabel" SelectedValuePath="Id"
+                                          SelectionChanged="FeatureOperand_SelectionChanged" />
+                                <TextBlock x:Name="FeatureKindLabel" Text="{DynamicResource FeatureKind}" FontWeight="SemiBold" Margin="0,9,0,5" />
+                                <ComboBox x:Name="FeatureKindBox" SelectionChanged="FeatureOperand_SelectionChanged">
+                                    <ComboBoxItem Content="{DynamicResource FeatureExtremum}" Tag="extremum" />
+                                    <ComboBoxItem Content="{DynamicResource FeatureIsolated}" Tag="isolated" />
+                                    <ComboBoxItem Content="{DynamicResource FeatureHole}" Tag="hole" />
+                                    <ComboBoxItem Content="{DynamicResource FeatureDiscontinuity}" Tag="discontinuity" />
+                                    <ComboBoxItem Content="{DynamicResource FeatureInflection}" IsEnabled="False" />
+                                    <Separator />
+                                    <ComboBoxItem Content="{DynamicResource FeatureAsymptote}" Tag="asymptote" />
+                                </ComboBox>
+                                <StackPanel x:Name="CurvePointOperandsPanel" Visibility="Collapsed">
+                                    <TextBlock Text="{DynamicResource CurvePointCoordinate}" FontWeight="SemiBold" Margin="0,9,0,5" />
+                                    <ComboBox x:Name="CurvePointAxisBox" SelectionChanged="CurvePointAxisBox_SelectionChanged">
+                                        <ComboBoxItem Content="x =" />
+                                        <ComboBoxItem Content="y =" />
+                                    </ComboBox>
+                                    <TextBox x:Name="CurvePointValueBox" Text="0" FontFamily="Consolas" FontSize="14"
+                                             Padding="7,5" Margin="0,7,0,0"
+                                             TextChanged="CurvePointValueBox_TextChanged" KeyDown="CurvePointValueBox_KeyDown" />
+                                </StackPanel>
+                            </StackPanel>
+
                             <StackPanel x:Name="ThreeConstraintOperandsPanel" Visibility="Collapsed">
                                 <TextBlock Text="{DynamicResource CommandGenericInstruction}"
                                            Foreground="#666" TextWrapping="Wrap" Margin="0,0,0,8" />
@@ -381,7 +440,8 @@
                                 <Button x:Name="PreviousSolutionButton" Content="◀" Padding="9,3"
                                         Click="PreviousSolutionButton_Click" />
                                 <TextBlock Grid.Column="1" x:Name="CommandSolutionText" Text="{DynamicResource NoSolution}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                           HorizontalAlignment="Stretch" TextAlignment="Center" TextWrapping="Wrap"
+                                           VerticalAlignment="Center" Margin="8,0" />
                                 <Button Grid.Column="2" x:Name="NextSolutionButton" Content="▶" Padding="9,3"
                                         Click="NextSolutionButton_Click" />
                             </Grid>
@@ -478,18 +538,26 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <ToggleButton x:Name="PointerToolButton" Content="{DynamicResource Pointer}" Padding="8,2" Margin="0,0,4,0"
                                   IsChecked="True" Click="PointerToolButton_Click" />
-                    <ToggleButton x:Name="PointToolButton" Content="{DynamicResource Point}" Padding="8,2" Margin="0,0,4,0"
+                    <ToggleButton Grid.Column="1" x:Name="PointToolButton" Content="{DynamicResource Point}" Padding="8,2" Margin="0,0,4,0"
                                   Click="PointToolButton_Click" />
-                    <ToggleButton x:Name="SegmentToolButton" Content="{DynamicResource Segment}" Padding="8,2" Margin="0,0,4,0"
+                    <ToggleButton Grid.Column="2" x:Name="SegmentToolButton" Content="{DynamicResource Segment}" Padding="8,2" Margin="0,0,4,0"
                                   Click="SegmentToolButton_Click" />
-                    <ToggleButton x:Name="CircleToolButton" Content="{DynamicResource Circle}" Padding="8,2" Margin="0,0,10,0"
+                    <ToggleButton Grid.Column="3" x:Name="CircleToolButton" Content="{DynamicResource Circle}" Padding="8,2" Margin="0,0,10,0"
                                   Click="CircleToolButton_Click" />
-                    <TextBlock x:Name="StatusText" Text="{DynamicResource StartingEngine}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                    <TextBlock Grid.Column="4" x:Name="StatusText" Text="{DynamicResource StartingEngine}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="X" VerticalAlignment="Center" Margin="10,0,4,0" />
                     <TextBox x:Name="XMinBox" Text="-10" Width="72" Padding="4,2"

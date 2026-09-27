@@ -1573,6 +1573,17 @@ struct LocalPolynomialBehavior final {
         && expression.asCall().arguments.size() == 2) {
         const Expr& base = expression.asCall().arguments[0];
         const Expr& exponent = expression.asCall().arguments[1];
+        // x^(1/x) approaches zero from the positive real side: log[x]/x tends
+        // to -Infinity.  The negative side contains only scattered real values,
+        // so this rule must not be applied to a two-sided or left-hand limit.
+        if (direction == LimitDirection::Right && isZero(point)
+            && sameVariable(base, variable)
+            && isHead(exponent, builtins, BuiltinId::Divide)
+            && exponent.asCall().arguments.size() == 2
+            && expression::exact::realRational(exponent.asCall().arguments[0])
+                == Rational{BigInt{1}}
+            && sameVariable(exponent.asCall().arguments[1], variable))
+            return integer(0);
         Expr baseLimit = limitCore(
             base, variable, point, direction,
             builtins, mathematics, angles, infinity, assumptions,

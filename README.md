@@ -5,7 +5,7 @@ An exact-first CLI calculator and compact CAS for engineering, research, and man
 © 2021–2026 mmKreutzef (aka Daiki.NIIMI)  
 Licensed under the BSD 3-Clause License
 
-**Latest release: v1.6.0**
+**Latest release: v1.6.1**
 
 [English](README.md) | [日本語](README.ja.md)
 
@@ -76,6 +76,10 @@ For function specifications and implementation details, see the [reference](docs
 
 Finite-precision results retain provenance and information metadata rather than only display text. `ExactValue` and `CertifiedInterval` approximations carry rigorous enclosures and can participate in certified arithmetic, while residual-verified SVD / eigen candidates are explicitly tagged `VerifiedApproximation` instead of being promoted to mathematical point enclosures.
 
+## v1.6.1
+
+v1.6.1 is a correctness and boundary-quality release. It removes the direct `sin` / `cos` power-integration cliff at orders 256–257, replaces the single global `nintegrate` error bound with certified adaptive subdivision, extends generic Gamma beyond the former 500–600 digit boundary, and emits explicit warnings when `expand` or number-theory frontends return a held result because a backend limit was reached. See [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
+
 ## v1.6.0
 
 v1.6.0 adds **first-class plotting/export infrastructure and moves the exact symbolic core toward broader general algorithms**. It keeps the certified numerical and branch/domain semantics established in v1.5.x while connecting plotting, factorization, integration, symbolic finite sums/products, and limits to substantially wider input families.
@@ -89,7 +93,7 @@ Major changes include:
 - **Symbolic sums/products and limits**: added finite symbolic iterators for `sum[expr,{i,a,b}]` / `prod[...]`, bounded Abramov-style Rational antidifferences, and broader rules for rational limits at infinity, `1^Infinity`, radical cancellation, and related exact forms
 - **Performance**: factorization adaptively selects finite-field algorithms, good primes, lifting, and recombination; `fullSimplify` uses structural-hash memoization and expansion forecasting to reject oversized candidates before construction; Plot reuses common-expression registers and invariants and avoids sampling through exact geometry, certified period reduction, and Fresnel odd-symmetry caching
 
-See **v1.6.0** in [`CHANGELOG.md`](CHANGELOG.md) for the detailed release history. README, Reference, and Cheatsheet describe the v1.6.0 behavior; release-by-release history remains in the changelog.
+See **v1.6.0** in [`CHANGELOG.md`](CHANGELOG.md) for that release's detailed history. README, Reference, and Cheatsheet describe the current v1.6.1 behavior; release-by-release history remains in the changelog.
 
 ## 1. Getting started
 
@@ -396,7 +400,7 @@ If mmCal is used in an academic publication or product, attribution beyond the B
 
 ## 16. Tests and development environment
 
-v1.6.0 has been verified on a Release (LTO-off) validation build with **3938 / 3938** internal regression tests, **2512 / 2512** black-box tests, and **19 / 19** CLI automation contracts passing.
+v1.6.1 has been verified on a Release (LTO-off) validation build with **4269 / 4269** internal regression tests, **2559 / 2559** black-box tests, and **22 / 22** CLI automation contracts passing.
 They focus especially on exact arithmetic, boundary values, domains, error classification, formatter round-trip parsing, and certified numerical enclosures. A separate `mmCal.Benchmarks` project provides fixed-seed randomized correctness checks, algorithm-threshold sweeps, and performance comparisons without mixing benchmark workloads into the ordinary test suite.
 
 Primary Windows development environment:

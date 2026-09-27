@@ -216,6 +216,140 @@ void runPlotSamplingTests(TestRunner& tests) {
             "CurveSample2D: parameter is independent from geometry x/y");
     }
 
+    {
+        const auto* infinity = session.symbolRegistry().find("Infinity");
+        if (infinity) {
+            plot::PlotRequest tangent{
+                session.parseExpression(
+                    "x root[{1, 3, -231/4, 1}, 1]+root[{5697/4, -1971/2, 657/4, 1}, 3]"),
+                session.parseExpression("x").asSymbol(),
+                session.parseExpression("-10"), session.parseExpression("10")};
+            tangent.options.plotRange = plot::PlotRangeOption{
+                session.parseExpression("-8"), session.parseExpression("8")};
+            plot::PlotPipelineOptions tangentOptions;
+            tangentOptions.adaptiveSampling.preserveAxisIntersections = false;
+            tangentOptions.adaptiveSampling.preserveLocalExtrema = false;
+            const auto built = plot::buildPlotGeometryPipeline(
+                tangent, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol, {}, tangentOptions);
+            tests.expect(built && built.output->curves.size() == 1
+                    && built.output->curves.front().segments.size() == 1
+                    && built.output->curves.front().segments.front().geometryKind
+                        == plot::PlotSegmentGeometryKind::StraightLine
+                    && built.output->curves.front().segments.front().samples.size() == 2,
+                "Plot pipeline: tangent with two exact algebraic roots renders as a straight line");
+        }
+    }
+
+    {
+        // 三つ目の極値がviewportに入っただけで極値間全域を0.75 mmに
+        // 強制分割していた回帰。位相付き曲線はadaptive側が位相とchordを監視する。
+        const auto* infinity = session.symbolRegistry().find("Infinity");
+        if (infinity) {
+            plot::PlotPipelineOptions zoomOptions;
+            zoomOptions.viewport = {327.0, 255.0};
+            zoomOptions.adaptiveSampling.preserveAxisIntersections = false;
+            zoomOptions.adaptiveSampling.preserveLocalExtrema = false;
+            zoomOptions.preserveCurveIntersections = false;
+            const auto build = [&](std::string_view left, std::string_view right,
+                                   std::string_view bottom, std::string_view top,
+                                   std::size_t plotPoints) {
+                plot::PlotRequest curve{
+                    session.parseExpression("erf[x]*sin[4x]"),
+                    session.parseExpression("x").asSymbol(),
+                    session.parseExpression(left), session.parseExpression(right)};
+                curve.options.plotRange = plot::PlotRangeOption{
+                    session.parseExpression(bottom), session.parseExpression(top)};
+                curve.options.plotPoints = plotPoints;
+                return plot::buildPlotGeometryPipeline(
+                    curve, session.builtinRegistry(), session.mathRegistry(),
+                    session.angleSemantics(), infinity->symbol, {}, zoomOptions);
+            };
+            const auto close = build("-0.4859659618", "0.5869622343",
+                "-0.2046084873", "0.6444560709", 100);
+            const auto farther = build("-0.6080870562", "0.6541814098",
+                "-0.3244764249", "0.6744230553", 100);
+            const auto fartherDense = build("-0.6080870562", "0.6541814098",
+                "-0.3244764249", "0.6744230553", 200);
+            const auto count = [](const auto& built) {
+                std::size_t total = 0;
+                if (built)
+                    for (const auto& segment : built.output->curves.front().segments)
+                        total += segment.samples.size();
+                return total;
+            };
+            tests.expect(close && farther && fartherDense
+                    && count(farther) < 400
+                    && count(farther) < count(close) * 3
+                    && count(fartherDense) > count(farther) * 6 / 5,
+                "Plot sampling: zooming out across an erf-sine turning point keeps bounded density and responsive PlotPoints");
+        }
+    }
+
+    {
+        // 画面を高いy位置へ移すと，1/x+100 の極付近のsampleが粗密で
+        // 大きく変わり，低PlotPointsでは表示の途中で線が途切れていた。
+        const auto* infinity = session.symbolRegistry().find("Infinity");
+        if (infinity) {
+            plot::PlotPipelineOptions poleOptions;
+            poleOptions.preserveCurveIntersections = false;
+            poleOptions.adaptiveSampling.preserveAxisIntersections = false;
+            poleOptions.adaptiveSampling.preserveLocalExtrema = false;
+            for (std::size_t density : {50U, 250U, 650U}) {
+                auto curve = request(session, "1/x+100", "-16.659", "11.109");
+                curve.options.plotRange = plot::PlotRangeOption{
+                    session.parseExpression("90.492"), session.parseExpression("106.79")};
+                curve.options.plotPoints = density;
+                const auto result = plot::buildPlotGeometryPipeline(
+                    curve, session.builtinRegistry(), session.mathRegistry(),
+                    session.angleSemantics(), infinity->symbol, {}, poleOptions);
+                bool approachesBothSides = false;
+                if (result && result.output && result.output->curves.front().segments.size() == 2) {
+                    const auto& segments = result.output->curves.front().segments;
+                    const auto origin = numeric::BigFloat::fromBigInt(
+                        BigInt{0}, 96, numeric::RoundingMode::NearestEven);
+                    const auto zeroMm = result.output->transform.mapX(origin);
+                    const auto leftMm = result.output->transform.mapX(segments[0].samples.back().x);
+                    const auto rightMm = result.output->transform.mapX(segments[1].samples.front().x);
+                    approachesBothSides = zeroMm && leftMm && rightMm
+                        && *zeroMm - *leftMm < 0.01 && *rightMm - *zeroMm < 0.01
+                        && *leftMm < *zeroMm && *zeroMm < *rightMm
+                        && result.output->plotScene.curves.front().segments.size() == 2;
+                }
+                tests.expect(approachesBothSides,
+                    "Plot sampling: translated reciprocal approaches both sides of the pole at every PlotPoints density");
+            }
+
+            for (auto [source, expected] :
+                {std::pair<std::string_view, std::size_t>{"tan[x]^2", 3},
+                 {"1/(x*sin[x])", 4}, {"gamma[x]", 5}}) {
+                auto curve = request(session, source, "-4", "4");
+                curve.options.plotRange = plot::PlotRangeOption{
+                    session.parseExpression("-8"), session.parseExpression("8")};
+                const auto result = plot::buildPlotGeometryPipeline(
+                    curve, session.builtinRegistry(), session.mathRegistry(),
+                    session.angleSemantics(), infinity->symbol, {}, poleOptions);
+                tests.expect(result && result.output
+                        && result.output->curves.front().segments.size() == expected
+                        && result.output->plotScene.curves.front().segments.size() == expected
+                        && allFinite(result.output->curves.front()),
+                    "Plot pipeline: each pole-bounded branch remains continuous and finite");
+            }
+
+            auto wideGamma = request(session, "gamma[x]", "-10.101", "6.952");
+            wideGamma.options.plotRange = plot::PlotRangeOption{
+                session.parseExpression("-3.5469"), session.parseExpression("6.4608")};
+            wideGamma.options.plotPoints = 100;
+            const auto wideGammaResult = plot::buildPlotGeometryPipeline(
+                wideGamma, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol, {}, poleOptions);
+            tests.expect(wideGammaResult && wideGammaResult.output
+                    && wideGammaResult.output->curves.front().segments.size() == 12
+                    && allFinite(wideGammaResult.output->curves.front()),
+                "Plot pipeline: wide Gamma viewport keeps all twelve pole-separated branches finite");
+        }
+    }
+
 
     {
         const auto* infinity = session.symbolRegistry().find("Infinity");
@@ -784,6 +918,88 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
             tests.expect(positiveSelfPowerTouchesYAxisHole && positiveSelfPowerOpenMarkers == 1,
                 "PlotPipeline: x^x on a nonnegative request approaches the x=0 hole physically and preserves its finite limit marker");
+
+            auto reciprocalRequest = request(session, "x^(1/x)", "-3", "3");
+            reciprocalRequest.options.plotRange = plot::PlotRangeOption{
+                session.evaluate("-30"), session.evaluate("30")};
+            const auto reciprocal = plot::buildPlotPipeline(
+                reciprocalRequest,
+                session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol);
+            bool isolatedValues = reciprocal
+                && reciprocal.output->analyses.front().domain.coverage
+                    == plot::PlotDomainCoverage::Partial
+                && reciprocal.output->curves.front().segments.size() == 4;
+            if (isolatedValues) {
+                const auto& segments = reciprocal.output->curves.front().segments;
+                for (std::size_t i = 0; i < 3; ++i)
+                    isolatedValues = isolatedValues && segments[i].samples.size() == 1
+                        && segments[i].samples.front().finite();
+                if (isolatedValues) {
+                    const auto y = [&](std::size_t i) {
+                        return segments[i].samples.front().y;
+                    };
+                    isolatedValues = y(0) == numeric::BigFloat::fromBigInt(BigInt{-1}, 64)
+                        && y(1) == numeric::BigFloat::fromBigInt(BigInt{4}, 64)
+                        && y(2) == numeric::BigFloat::fromBigInt(BigInt{-27}, 64)
+                        && segments[3].sourceInterval.lowerInclusion
+                            == plot::PlotEndpointInclusion::Open;
+                }
+            }
+            tests.expect(isolatedValues,
+                "PlotPipeline: x^(1/x) draws exact negative singleton values and the positive curve without connecting across zero");
+            bool exportedIsolatedPoints = false;
+            if (reciprocal) {
+                for (const auto& node : reciprocal.output->graphicsScene.nodes) {
+                    const auto* circle = std::get_if<graphics::GraphicsCircleNode>(&node);
+                    if (circle && circle->semantic
+                        && circle->semantic->kind == graphics::GraphicsSemanticKind::Point)
+                        exportedIsolatedPoints = true;
+                }
+            }
+            tests.expect(exportedIsolatedPoints,
+                "PlotGraphics: isolated real Power values survive vector export as filled curve points");
+
+            const auto positiveReciprocal = plot::buildPlotPipeline(
+                request(session, "x^(1/x)", "0", "3"),
+                session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol);
+            tests.expect(positiveReciprocal
+                    && positiveReciprocal.output->curves.front().segments.size() == 1
+                    && positiveReciprocal.output->curves.front().segments.front()
+                        .sourceInterval.lowerInclusion == plot::PlotEndpointInclusion::Open,
+                "PlotPipeline: x^(1/x) accepts nonnegative requests without evaluating x=0");
+            bool positiveReciprocalApproachesOpenOrigin = false;
+            if (positiveReciprocal) {
+                const auto& output = *positiveReciprocal.output;
+                const auto& segment = output.curves.front().segments.front();
+                if (segment.lowerEndpointPoint && !segment.samples.empty()
+                    && segment.lowerBoundaryParameter) {
+                    const auto boundary = output.transform.mapX(*segment.lowerBoundaryParameter);
+                    const auto sample = output.transform.mapX(segment.samples.front().x);
+                    positiveReciprocalApproachesOpenOrigin = segment.markLowerEndpoint
+                        && segment.lowerEndpointPoint->x.isZero()
+                        && segment.lowerEndpointPoint->y.isZero()
+                        && !segment.samples.front().x.isZero()
+                        && boundary && sample && std::abs(*sample - *boundary) <= 0.0051;
+                }
+            }
+            tests.expect(positiveReciprocalApproachesOpenOrigin,
+                "PlotPipeline: the positive reciprocal self-power approaches but does not include its open origin");
+            tests.expect(positiveReciprocal && std::any_of(
+                    positiveReciprocal.output->graphicsScene.nodes.begin(),
+                    positiveReciprocal.output->graphicsScene.nodes.end(),
+                    [](const auto& node) {
+                        const auto* circle = std::get_if<graphics::GraphicsCircleNode>(&node);
+                        return circle && circle->semantic
+                            && circle->semantic->kind
+                                == graphics::GraphicsSemanticKind::CurveEndpoint
+                            && circle->stroke && circle->fill
+                            && circle->fill->color.red == 255
+                            && circle->fill->color.green == 255
+                            && circle->fill->color.blue == 255;
+                    }),
+                "PlotGraphics: x^(1/x) exports a hollow marker at its excluded origin");
 
             const auto dynamicIntegerPower = plot::buildPlotPipeline(
                 request(session, "(-2)^floor[x]", "-3", "3"),
@@ -1421,6 +1637,37 @@ void runPlotSamplingTests(TestRunner& tests) {
                     && pdfA.pdf->find(" re W n\n") != std::string::npos
                     && pdfA.pdf->find(" c\n") != std::string::npos,
                 "PDF: deterministic PDF 1.4 keeps metadata, classic xref, clipping, and uncompressed readable vector content");
+
+            deterministicPdf.creatorTool = "mmPlot 1.6.1";
+            const auto brandedPdf = graphics::renderGraphics(
+                scene, graphics::GraphicsFormat::Pdf,
+                graphics::GraphicsRenderOptions{.pdf = deterministicPdf});
+            tests.expect(brandedPdf && brandedPdf.data
+                    && brandedPdf.data->find("/Creator (mmPlot 1.6.1)") != std::string::npos
+                    && brandedPdf.data->find("<xmp:CreatorTool>mmPlot 1.6.1</xmp:CreatorTool>") != std::string::npos
+                    && brandedPdf.data->find("/Producer (mmCal " MMCAL_VERSION_STRING " PDF Plotter)") != std::string::npos,
+                "PDF: mmPlot creator override is consistent across Info and XMP while mmCal stays Producer");
+
+            graphics::GraphicsScene tinyCoordinateScene;
+            tinyCoordinateScene.extent = {20.0, 10.0};
+            graphics::GraphicsPathNode tinyCoordinatePath;
+            tinyCoordinatePath.commands.push_back(
+                graphics::GraphicsMoveTo{{3.94430452610506e-31, 3.0}});
+            tinyCoordinatePath.commands.push_back(
+                graphics::GraphicsLineTo{{1.0e-14, 4.0}});
+            tinyCoordinatePath.stroke = graphics::GraphicsStrokeStyle{};
+            tinyCoordinateScene.nodes.push_back(tinyCoordinatePath);
+            const auto tinyCoordinatePdf = graphics::renderPdf(
+                tinyCoordinateScene, deterministicPdf);
+            tests.expect(tinyCoordinatePdf && tinyCoordinatePdf.pdf
+                    && tinyCoordinatePdf.pdf->find("e-31") == std::string::npos
+                    && tinyCoordinatePdf.pdf->find("1e-14") == std::string::npos
+                    && tinyCoordinatePdf.pdf->find(
+                        "0.000000000000000000000000000000394430452610506 3 m")
+                        != std::string::npos
+                    && tinyCoordinatePdf.pdf->find("0.00000000000001 4 l")
+                        != std::string::npos,
+                "PDF: real tokens never use exponent notation, including tiny coordinates");
 
             graphics::GraphicsScene rasterScene;
             rasterScene.extent = {20.0, 10.0};
@@ -2274,6 +2521,52 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
             tests.expect(built && sharedIntersection,
                 "PlotPipeline: multi-curve intersections survive as shared semantic anchors");
+
+            // GUI用の選択的省略は各曲線の表示形状を残し，Export既定の交点は維持する。
+            auto displayOptions = pipelineOptions;
+            displayOptions.adaptiveSampling.preserveAxisIntersections = false;
+            displayOptions.adaptiveSampling.preserveLocalExtrema = false;
+            displayOptions.preserveCurveIntersections = false;
+            const auto display = plot::buildPlotPipeline(
+                crossingSet, session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol,
+                {}, displayOptions);
+            tests.expect(built && display
+                    && display.output->plotScene.anchors.empty()
+                    && display.output->curves.size() == built.output->curves.size()
+                    && display.output->plotScene.curves.size() == 2
+                    && display.output->plotScene.curves.front().segments.size() == 1
+                    && !display.output->plotScene.curves.front().segments.front().vertices.empty(),
+                "PlotPipeline: display sampling skips semantic anchors while retaining curve paths");
+        }
+
+        if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
+            const auto t = session.evaluate("t").asSymbol();
+            const plot::ParametricCurveRequest cardioid{
+                session.evaluate("(1-cos[t])*cos[t]"),
+                session.evaluate("(1-cos[t])*sin[t]"),
+                t, session.evaluate("0"), session.evaluate("2Pi")};
+            const auto full = plot::buildParametricPlotPipeline(
+                cardioid, session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol);
+            plot::PlotPipelineOptions displayOptions;
+            displayOptions.adaptiveSampling.preserveAxisIntersections = false;
+            displayOptions.adaptiveSampling.preserveLocalExtrema = false;
+            displayOptions.preserveCurveIntersections = false;
+            const auto display = plot::buildParametricPlotPipeline(
+                cardioid, session.builtinRegistry(), session.mathRegistry(),
+                mathematics::defaultAngleSemantics(), infinity->symbol,
+                {}, displayOptions);
+            tests.expect(full && display
+                    && !full.output->plotScene.anchors.empty()
+                    && display.output->plotScene.anchors.empty()
+                    && full.output->curves.front().segments.size()
+                        == display.output->curves.front().segments.size()
+                    && full.output->curves.front().segments.front().samples.front().x
+                        == display.output->curves.front().segments.front().samples.front().x
+                    && full.output->curves.front().segments.front().samples.back().y
+                        == display.output->curves.front().segments.front().samples.back().y,
+                "ParametricPlot: display mode omits landmarks but keeps sampled curve endpoints");
         }
     
     };

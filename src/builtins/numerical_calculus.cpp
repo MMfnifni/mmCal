@@ -18,12 +18,14 @@
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
 #include "symbolic/differentiation.hpp"
+#include "symbolic/algebra_transforms.hpp"
 #include "symbolic/substitution.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -49,6 +51,9 @@ using numeric::Rational;
 constexpr std::size_t defaultDigits = 16;
 constexpr std::size_t maximumSubintervals = 1U << 18;
 constexpr std::size_t newtonCotesDegree = 8;
+constexpr std::size_t adaptiveTaylorDegree = 16;
+constexpr std::size_t adaptiveTaylorDerivativeOrder = adaptiveTaylorDegree + 1;
+constexpr std::size_t maximumAdaptiveDepth = 64;
 
 [[nodiscard]] Rational rational(std::int64_t value) {
     return Rational{BigInt{value}};
@@ -299,6 +304,28 @@ struct NewtonCotesRule final {
     return result;
 }
 
+[[nodiscard]] ErrorBound adaptiveTaylorErrorBound(
+    const CertifiedValue& derivativeRange,
+    const Rational& totalWidth) {
+    // degree 16の中心Taylor多項式に対する積分剰余。
+    const Rational halfWidth = absRational(totalWidth) / rational(2);
+    const Rational coefficient = rational(2)
+        * numeric::pow(
+            halfWidth,
+            static_cast<std::uint64_t>(adaptiveTaylorDegree + 2))
+        / Rational{numeric::factorial(
+            static_cast<std::uint64_t>(adaptiveTaylorDegree + 2))};
+
+    ErrorBound result;
+    if (derivativeRange.isReal()) {
+        result.real = coefficient * maxAbs(derivativeRange.asReal());
+        return result;
+    }
+    result.real = coefficient * maxAbs(derivativeRange.asComplex().real());
+    result.imaginary = coefficient * maxAbs(derivativeRange.asComplex().imaginary());
+    return result;
+}
+
 [[nodiscard]] std::optional<CertifiedValue> integrateWithPanels(
     const CertifiedEvaluator& evaluator,
     const Expr& integrand,
@@ -329,6 +356,198 @@ struct NewtonCotesRule final {
         total = addValue(total, scaleValue(panelValue, h, bits), bits);
     }
     return inflate(total, errorBound.real, errorBound.imaginary, bits);
+}
+
+[[nodiscard]] Expr buildTaylorPanelFormula(
+    std::span<const Expr> derivatives,
+    const Rational& width,
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const Rational halfWidth = width / rational(2);
+    std::vector<Expr> terms;
+    terms.reserve(adaptiveTaylorDegree / 2 + 1);
+    Rational oddPower = halfWidth;
+    const Rational halfWidthSquared = halfWidth * halfWidth;
+    for (std::size_t order = 0; order <= adaptiveTaylorDegree; order += 2) {
+        // integral_{-h}^{h} y^order/order! dy = 2 h^(order+1)/(order+1)!。
+        const Rational coefficient = rational(2) * oddPower
+            / Rational{numeric::factorial(static_cast<std::uint64_t>(order + 1))};
+        terms.push_back(Expr::call(registry.symbol(BuiltinId::Multiply), {
+            Expr{Number{coefficient}}, derivatives[order]}));
+        oddPower *= halfWidthSquared;
+    }
+    Expr formula = Expr::call(registry.symbol(BuiltinId::Add), std::move(terms));
+    // derivative towerの全項に共通するexp/trig因子を一度だけ評価できる形へ戻す。
+    return symbolic::factorExpression(formula, registry, mathematics, angles);
+}
+
+[[nodiscard]] std::optional<CertifiedValue> integrateWithTaylorPanel(
+    const CertifiedEvaluator& evaluator,
+    const Expr& formula,
+    const expression::Symbol& variable,
+    const Rational& midpoint,
+    const ErrorBound& errorBound,
+    std::size_t bits,
+    CertifiedEvaluator::EnclosureKind enclosureKind) {
+    const auto value = encloseAt(
+        evaluator, formula, variable, midpoint, bits, enclosureKind);
+    if (!value)
+        return std::nullopt;
+    return inflate(*value, errorBound.real, errorBound.imaginary, bits);
+}
+
+struct AdaptivePanel final {
+    Rational lower;
+    Rational upper;
+    ErrorBound certifiedError;
+    ErrorBound informationError;
+};
+
+struct PendingPanel final {
+    Rational lower;
+    Rational upper;
+    std::size_t depth = 0;
+};
+
+[[nodiscard]] bool errorWithin(
+    const ErrorBound& error,
+    const Rational& tolerance) {
+    return error.real <= tolerance && error.imaginary <= tolerance;
+}
+
+[[nodiscard]] std::optional<std::vector<AdaptivePanel>> buildAdaptivePanels(
+    const CertifiedEvaluator& evaluator,
+    const Expr& errorDerivative,
+    const expression::Symbol& variable,
+    const Rational& lower,
+    const Rational& upper,
+    const Rational& totalTolerance,
+    std::size_t bits,
+    bool useTaylorRule) {
+    constexpr std::size_t maximumPanels = maximumSubintervals / newtonCotesDegree;
+    const Rational totalWidth = absRational(upper - lower);
+    std::vector<PendingPanel> pending{
+        PendingPanel{lower, upper, 0}};
+    std::vector<AdaptivePanel> accepted;
+
+    const auto split = [&](PendingPanel panel) {
+        if (panel.depth >= maximumAdaptiveDepth
+            || accepted.size() + pending.size() >= maximumPanels) {
+            error::throwCalcError(
+                error::CalcErrorType::ResourceLimit,
+                "nintegrate adaptive certified subdivision limit exceeded");
+        }
+        const Rational midpoint = (panel.lower + panel.upper) / rational(2);
+        // stackの後入れ先出しでも左区間から決定的に処理する。
+        pending.push_back(PendingPanel{midpoint, panel.upper, panel.depth + 1});
+        pending.push_back(PendingPanel{panel.lower, midpoint, panel.depth + 1});
+    };
+
+    while (!pending.empty()) {
+        evaluation::consumeEvaluationBudget(
+            evaluation::EvaluationResource::CertifiedRefinement);
+        PendingPanel panel = std::move(pending.back());
+        pending.pop_back();
+
+        std::optional<CertifiedValue> derivativeRange;
+        try {
+            derivativeRange = encloseOn(
+                evaluator, errorDerivative, variable,
+                panel.lower, panel.upper, bits,
+                CertifiedEvaluator::EnclosureKind::Certified);
+        }
+        catch (const std::domain_error&) {
+            // 区間演算上の広い包絡だけがpole/branch境界へ触れる場合があるため，
+            // まず局所化して再試行する。深さ上限まで残る境界は真の特異点として扱う。
+            if (panel.depth >= maximumAdaptiveDepth)
+                error::throwCalcError(
+                    error::CalcErrorType::Domain,
+                    "nintegrate could not certify the integrand on a persistently singular subinterval");
+            split(std::move(panel));
+            continue;
+        }
+        if (!derivativeRange)
+            return std::nullopt;
+
+        const Rational width = panel.upper - panel.lower;
+        const ErrorBound certifiedError = useTaylorRule
+            ? adaptiveTaylorErrorBound(*derivativeRange, width)
+            : compositeNewtonCotesErrorBound(
+                *derivativeRange, width, newtonCotesDegree);
+        // 各panelへ幅比例の誤差budgetを配るため，accepted panel全体の和は
+        // totalToleranceを超えない。局所的に急峻な部分だけが二分される。
+        const Rational localTolerance = totalTolerance
+            * absRational(width) / totalWidth;
+        if (!errorWithin(certifiedError, localTolerance)) {
+            split(std::move(panel));
+            continue;
+        }
+
+        const auto informationDerivativeRange = encloseOn(
+            evaluator, errorDerivative, variable,
+            panel.lower, panel.upper, bits,
+            CertifiedEvaluator::EnclosureKind::Information);
+        if (!informationDerivativeRange)
+            return std::nullopt;
+        accepted.push_back(AdaptivePanel{
+            std::move(panel.lower), std::move(panel.upper), certifiedError,
+            useTaylorRule
+                ? adaptiveTaylorErrorBound(*informationDerivativeRange, width)
+                : compositeNewtonCotesErrorBound(
+                    *informationDerivativeRange, width, newtonCotesDegree)});
+    }
+    return accepted;
+}
+
+[[nodiscard]] std::optional<CertifiedValue> integrateAdaptivePanels(
+    const CertifiedEvaluator& evaluator,
+    const Expr& integrand,
+    const expression::Symbol& variable,
+    std::span<const AdaptivePanel> panels,
+    std::span<const Expr> taylorDerivatives,
+    bool useTaylorRule,
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    std::size_t bits,
+    CertifiedEvaluator::EnclosureKind enclosureKind) {
+    CertifiedValue total{RealInterval::fromRational(rational(0), bits)};
+    std::vector<std::pair<Rational, Expr>> taylorFormulas;
+    for (const AdaptivePanel& panel : panels) {
+        evaluation::consumeEvaluationBudget(
+            evaluation::EvaluationResource::CertifiedRefinement);
+        const ErrorBound& error = enclosureKind == CertifiedEvaluator::EnclosureKind::Certified
+            ? panel.certifiedError
+            : panel.informationError;
+        std::optional<CertifiedValue> value;
+        if (useTaylorRule) {
+            const Rational width = panel.upper - panel.lower;
+            auto formula = std::find_if(
+                taylorFormulas.begin(), taylorFormulas.end(),
+                [&](const auto& entry) { return entry.first == width; });
+            if (formula == taylorFormulas.end()) {
+                taylorFormulas.emplace_back(
+                    width,
+                    buildTaylorPanelFormula(
+                        taylorDerivatives, width, registry, mathematics, angles));
+                formula = std::prev(taylorFormulas.end());
+            }
+            value = integrateWithTaylorPanel(
+                evaluator, formula->second, variable,
+                (panel.lower + panel.upper) / rational(2),
+                error, bits, enclosureKind);
+        }
+        else {
+            value = integrateWithPanels(
+                evaluator, integrand, variable, panel.lower, panel.upper,
+                newtonCotesDegree, error, bits, enclosureKind);
+        }
+        if (!value)
+            return std::nullopt;
+        total = addValue(total, *value, bits);
+    }
+    return total;
 }
 
 [[nodiscard]] Rational decimalTolerance(std::size_t digits) {
@@ -472,8 +691,8 @@ Expr evaluateNumericIntegral(
     const Expr lowerExpression = iterator->lower;
     const Expr upperExpression = iterator->upper;
 
-    // 任意の、実数であることが証明可能な有限の境界は、[0,1] 内のtに正規化される：
-    //   x = a + (b-a)t,  dx = (b-a)dt。
+    // 任意の、実数であることが証明可能な有限の境界は、[-1,1] 内のtに正規化される：
+    //   x = (a+b)/2 + ((b-a)/2)t,  dx = ((b-a)/2)dt。
     // これにより、Pi、E、根号などを使用しながらも、求積メッシュを有理数に保つことができる。
     // 逆の境界は、(b-a)の符号によって自動的に処理される。
 
@@ -521,22 +740,27 @@ Expr evaluateNumericIntegral(
 
     // Internal-only symbol. Identity, rather than spelling, is used by differentiation/binding.
     const expression::Symbol parameter{"$__mmcal_nintegrate_parameter"};
+    const Expr halfDelta = multiplyExpression(
+        delta, Expr{Number{Rational{BigInt{1}, BigInt{2}}}},
+        registry, mathematics, angles);
+    const Expr midpointExpression = addExpression(
+        lowerExpression, halfDelta, registry, mathematics, angles);
     const Expr mappedPoint = addExpression(
-        lowerExpression,
-        multiplyExpression(delta, Expr{parameter}, registry, mathematics, angles),
+        midpointExpression,
+        multiplyExpression(halfDelta, Expr{parameter}, registry, mathematics, angles),
         registry, mathematics, angles);
     const Expr transformedIntegrand = multiplyExpression(
-        delta,
+        halfDelta,
         symbolic::substituteSymbol(arguments[0], variable, mappedPoint),
         registry, mathematics, angles);
 
-    // 高階導函数を構築する前に、元の被積分函数を区間全体で一度評価する。
-    // 1/x のように区間内に明白な特異点がある場合、導函数ASTを巨大化させる前にDomainErrorへ落とす。
-    // PrecisionInsufficient/未対応はここでは決め打ちせず、後段の導函数上界評価へ委ねる。
+    // 高階導函数を構築する前に，元の被積分函数を区間全体で一度評価する。
+    // 1/xのように区間内に明白な特異点がある場合，導函数ASTを巨大化させる前に
+    // DomainErrorへ落とす。精度不足は後段の局所上界評価へ委ねる。
     try {
         static_cast<void>(encloseOn(
             evaluator, transformedIntegrand, parameter,
-            Rational{BigInt{0}}, Rational{BigInt{1}},
+            Rational{BigInt{-1}}, Rational{BigInt{1}},
             context.workingBinaryBits(),
             CertifiedEvaluator::EnclosureKind::Information));
     }
@@ -553,56 +777,104 @@ Expr evaluateNumericIntegral(
             "nintegrate could not certify the integrand over the interval (possible singularity)");
     }
 
+    // 中心Taylor積分は少数の点評価で高次収束する。微分towerは先に一度構築し，
+    // 評価に使う偶数階と剰余階だけをexact factor化する。factor済み式を再び微分する
+    // 反復はかえって積・和探索を増やすため避ける。
+    std::vector<Expr> taylorDerivatives;
+    taylorDerivatives.reserve(adaptiveTaylorDerivativeOrder + 1);
+    taylorDerivatives.push_back(transformedIntegrand);
+    bool usedKnownRepeatedTaylor = false;
+    bool useTaylorRule = true;
+    if (useTaylorRule) {
+        usedKnownRepeatedTaylor = true;
+        for (std::size_t order = 1; order <= adaptiveTaylorDerivativeOrder; ++order) {
+            auto derivative = symbolic::differentiateKnownRepeatedExpression(
+                transformedIntegrand, parameter, order,
+                registry, mathematics, angles);
+            if (!derivative || containsDerivativeCall(*derivative, registry)) {
+                usedKnownRepeatedTaylor = false;
+                break;
+            }
+            taylorDerivatives.push_back(std::move(*derivative));
+        }
+    }
+    if (!usedKnownRepeatedTaylor) {
+        taylorDerivatives.clear();
+        taylorDerivatives.push_back(transformedIntegrand);
+        for (std::size_t order = 1; order <= adaptiveTaylorDerivativeOrder; ++order) {
+            if (!useTaylorRule)
+                break;
+            Expr derivative = symbolic::differentiateExpression(
+                taylorDerivatives.back(), parameter, registry, mathematics, angles);
+            derivative = symbolic::canonicalizeDerivativeOutput(
+                derivative, registry, mathematics, angles);
+            if (containsDerivativeCall(derivative, registry)) {
+                useTaylorRule = false;
+                break;
+            }
+            taylorDerivatives.push_back(std::move(derivative));
+        }
+    }
+
     Expr errorDerivative = transformedIntegrand;
-    for (std::size_t order = 0; order < integrationRule().degree + 1; ++order)
-        errorDerivative = symbolic::differentiateExpression(
-            errorDerivative, parameter, registry, mathematics, angles);
-    if (containsDerivativeCall(errorDerivative, registry))
-        error::throwCalcError(
-            error::CalcErrorType::Evaluation,
-            "nintegrate requires a certifiable derivative required by its Newton-Cotes error bound");
+    if (useTaylorRule) {
+        if (!usedKnownRepeatedTaylor) {
+            for (std::size_t order = 0; order <= adaptiveTaylorDegree; order += 2) {
+                taylorDerivatives[order] = symbolic::factorExpression(
+                    taylorDerivatives[order], registry, mathematics, angles);
+            }
+            errorDerivative = symbolic::factorExpression(
+                taylorDerivatives.back(), registry, mathematics, angles);
+        }
+        else {
+            errorDerivative = taylorDerivatives.back();
+        }
+        taylorDerivatives.back() = errorDerivative;
+    }
+    else {
+        // 高階Taylor towerを構築できない函数では従来の9点則を局所適応化した経路へ戻す。
+        taylorDerivatives.clear();
+        for (std::size_t order = 0; order < integrationRule().degree + 1; ++order)
+            errorDerivative = symbolic::canonicalizeDerivativeOutput(
+                symbolic::differentiateExpression(
+                    errorDerivative, parameter, registry, mathematics, angles),
+                registry, mathematics, angles);
+        if (containsDerivativeCall(errorDerivative, registry))
+            error::throwCalcError(
+                error::CalcErrorType::Evaluation,
+                "nintegrate requires a certifiable derivative for its adaptive error bound");
+        errorDerivative = symbolic::factorExpression(
+            errorDerivative, registry, mathematics, angles);
+    }
 
     // precision誤差とquadrature誤差を分離する。
-    // 高階導函数を区間全体で一度だけ囲い、補間剰余のexact Rational上界が十分小さくなるsubinterval数を先に決めてから函数値を採る。
-    // これによりnを増やすたび全点を再評価する無駄を避ける。
+    // 17階導函数を局所区間ごとに囲い，exact Rational剰余が
+    // 幅比例の局所budgetへ収まるまで二分する。全区間の単一上界にGaussianの
+    // tail/center差を押し込めないため，広区間でも急峻な部分だけを細分する。
     const Rational tolerance = decimalTolerance(digits);
     for (;;) {
         evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
         const std::size_t bits = context.workingBinaryBits();
         try {
-            const Rational lower{BigInt{0}};
+            const Rational lower{BigInt{-1}};
             const Rational upper{BigInt{1}};
-            const auto informationDerivativeRange = encloseOn(
-                evaluator, errorDerivative, parameter, lower, upper, bits,
-                CertifiedEvaluator::EnclosureKind::Information);
-            const auto derivativeRange = encloseOn(
-                evaluator, errorDerivative, parameter, lower, upper, bits,
-                CertifiedEvaluator::EnclosureKind::Certified);
-            if (!informationDerivativeRange || !derivativeRange)
+            const auto panels = buildAdaptivePanels(
+                evaluator, errorDerivative, parameter,
+                lower, upper, tolerance, bits, useTaylorRule);
+            if (!panels)
                 error::throwCalcError(
                     error::CalcErrorType::Evaluation,
                     "nintegrate cannot certify the required derivative over the interval");
-
-            std::size_t n = integrationRule().degree;
-            ErrorBound bound = compositeNewtonCotesErrorBound(*derivativeRange, upper - lower, n);
-            while ((bound.real > tolerance || bound.imaginary > tolerance)
-                && n < maximumSubintervals) {
-                n *= 2;
-                bound = compositeNewtonCotesErrorBound(*derivativeRange, upper - lower, n);
-            }
-            if (bound.real > tolerance || bound.imaginary > tolerance)
-                error::throwCalcError(
-                    error::CalcErrorType::Evaluation,
-                    "nintegrate requires too many Newton-Cotes subintervals for the requested precision");
-
-            const ErrorBound informationBound = compositeNewtonCotesErrorBound(
-                *informationDerivativeRange, upper - lower, n);
-            auto information = integrateWithPanels(
-                evaluator, transformedIntegrand, parameter, lower, upper, n,
-                informationBound, bits, CertifiedEvaluator::EnclosureKind::Information);
-            auto enclosed = integrateWithPanels(
-                evaluator, transformedIntegrand, parameter, lower, upper, n,
-                bound, bits, CertifiedEvaluator::EnclosureKind::Certified);
+            auto information = integrateAdaptivePanels(
+                evaluator, transformedIntegrand, parameter, *panels,
+                taylorDerivatives, useTaylorRule,
+                registry, mathematics, angles, bits,
+                CertifiedEvaluator::EnclosureKind::Information);
+            auto enclosed = integrateAdaptivePanels(
+                evaluator, transformedIntegrand, parameter, *panels,
+                taylorDerivatives, useTaylorRule,
+                registry, mathematics, angles, bits,
+                CertifiedEvaluator::EnclosureKind::Certified);
             if (!information || !enclosed)
                 error::throwCalcError(
                     error::CalcErrorType::Evaluation,

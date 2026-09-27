@@ -13,6 +13,7 @@
 #include "numeric/number.hpp"
 #include "simplification/expression_cost.hpp"
 #include "simplification/expression_ordering.hpp"
+#include "simplification/full_simplifier.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
 #include "solver/solution_set.hpp"
@@ -480,6 +481,108 @@ void runSimplifierTests(TestRunner& tests) {
             zetaCancellation, context(builtins, math, zetaDomain))),
         std::string{"0"},
         "Simplifier: zeta cancellation is enabled once s != 1 is known");
+
+    const auto simplifiedText = [&](const Expr& expression) {
+        return formatting::formatExpr(simplifier.simplify(
+            expression, context(builtins, math)));
+    };
+    const auto squareRoot = [&](const Expr& expression) {
+        return call(builtins, BuiltinId::Sqrt, {expression});
+    };
+    const auto power = [&](const Expr& base, std::int64_t exponent) {
+        return call(builtins, BuiltinId::Power, {base, integer(exponent)});
+    };
+
+    const Expr negativeX = call(builtins, BuiltinId::Negate, {x});
+    tests.expectEqual(simplifiedText(power(negativeX, 2)), std::string{"x^2"},
+        "Simplifier: even integer powers remove a syntactic negative base");
+    tests.expectEqual(simplifiedText(power(negativeX, 3)), std::string{"-x^3"},
+        "Simplifier: odd integer powers preserve the sign of a negative base");
+    tests.expectEqual(simplifiedText(power(negativeX, -2)), std::string{"1/x^2"},
+        "Simplifier: negative even powers normalize the reciprocal sign safely");
+    tests.expectEqual(simplifiedText(power(negativeX, -3)), std::string{"-1/x^3"},
+        "Simplifier: negative odd powers normalize the reciprocal sign safely");
+    tests.expectEqual(simplifiedText(power(negativeX, 0)), std::string{"(-x)^0"},
+        "Simplifier: signed-base normalization retains the unresolved zero-power hole");
+
+    const Expr sqrtX = squareRoot(x);
+    tests.expectEqual(simplifiedText(power(sqrtX, 3)), std::string{"x sqrt[x]"},
+        "Simplifier: odd positive powers of a principal square root reduce by pairs");
+    tests.expectEqual(simplifiedText(power(sqrtX, 4)), std::string{"x^2"},
+        "Simplifier: even positive powers of a principal square root reduce by pairs");
+    tests.expectEqual(simplifiedText(power(sqrtX, -3)), std::string{"1/(x sqrt[x])"},
+        "Simplifier: negative powers of a principal square root retain the zero hole");
+
+    const Expr sqrtTwo = squareRoot(integer(2));
+    const Expr sqrtThree = squareRoot(integer(3));
+    tests.expectEqual(
+        simplifiedText(call(builtins, BuiltinId::Multiply, {sqrtTwo, sqrtThree})),
+        std::string{"sqrt[6]"},
+        "Simplifier: products of positive exact rational radicals combine");
+    tests.expectEqual(
+        simplifiedText(call(builtins, BuiltinId::Multiply, {
+            squareRoot(x), squareRoot(y)})),
+        std::string{"sqrt[x]sqrt[y]"},
+        "Simplifier: generic radical products retain principal-branch information");
+
+    const Expr minusSqrtSix = call(builtins, BuiltinId::Negate, {
+        squareRoot(integer(6))});
+    const Expr firstQuarter = call(builtins, BuiltinId::Divide, {
+        power(minusSqrtSix, 2), integer(4)});
+    const Expr targetRadicand = call(builtins, BuiltinId::Add, {
+        firstQuarter,
+        power(call(builtins, BuiltinId::Subtract, {
+            firstQuarter, integer(2)}), 2)});
+    tests.expectEqual(
+        simplifiedText(squareRoot(targetRadicand)),
+        std::string{"sqrt[7]/2"},
+        "Simplifier: nested signed squares materialize before exact radical formatting");
+
+    const auto* phiDefinition = math.findConstant(mathematics::ConstantId::Phi);
+    tests.expect(phiDefinition != nullptr,
+        "Simplifier: Phi metadata is registered for bounded exact algebraic reduction");
+    if (phiDefinition) {
+        const Expr phi{phiDefinition->symbol};
+        const Expr phiIdentity = call(builtins, BuiltinId::Subtract, {
+            call(builtins, BuiltinId::Subtract, {
+                power(phi, 2), phi}), integer(1)});
+        tests.expectEqual(simplifiedText(phiIdentity), std::string{"0"},
+            "Simplifier: bounded Phi algebra collapses exact rational identities");
+    }
+
+    const Expr oneMinusSqrtTwo = call(builtins, BuiltinId::Subtract, {
+        integer(1), sqrtTwo});
+    tests.expectEqual(
+        simplifiedText(call(builtins, BuiltinId::Abs, {oneMinusSqrtTwo})),
+        std::string{"-1+sqrt[2]"},
+        "Simplifier: Abs uses exact algebraic ordering for radical differences");
+    tests.expectEqual(
+        simplifiedText(call(builtins, BuiltinId::Sign, {oneMinusSqrtTwo})),
+        std::string{"-1"},
+        "Simplifier: Sign uses exact algebraic ordering for radical differences");
+
+    const Expr denestablePositive = squareRoot(call(builtins, BuiltinId::Add, {
+        integer(3), call(builtins, BuiltinId::Multiply, {integer(2), sqrtTwo})}));
+    tests.expectEqual(
+        formatting::formatExpr(simplification::fullSimplify(
+            denestablePositive, context(builtins, math))),
+        std::string{"1+sqrt[2]"},
+        "FullSimplify: certified quadratic surds denest to the principal root");
+    const Expr denestableNegative = squareRoot(call(builtins, BuiltinId::Subtract, {
+        integer(3), call(builtins, BuiltinId::Multiply, {integer(2), sqrtTwo})}));
+    tests.expectEqual(
+        formatting::formatExpr(simplification::fullSimplify(
+            denestableNegative, context(builtins, math))),
+        std::string{"sqrt[2]-1"},
+        "FullSimplify: denesting verifies nonnegativity for a negative radical term");
+
+    const Expr radicalReciprocal = call(builtins, BuiltinId::Divide, {
+        integer(1), call(builtins, BuiltinId::Add, {sqrtTwo, sqrtThree})});
+    tests.expectEqual(
+        formatting::formatExpr(simplification::fullSimplify(
+            radicalReciprocal, context(builtins, math))),
+        std::string{"sqrt[3]-sqrt[2]"},
+        "FullSimplify: exact quadratic-surd denominators rationalize by a verified conjugate");
 
 }
 

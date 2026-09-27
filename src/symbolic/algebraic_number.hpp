@@ -159,6 +159,11 @@ public:
         const AlgebraicNumber& lhs,
         const AlgebraicNumber& rhs,
         AlgebraicBinaryOperation operation);
+    // 複数のexact algebraic valueを，一度だけ構成した共通Q(theta)へ埋め込む。
+    // 同じquery内の線形代数でpairごとのprimitive-element再構成を避けるための内部基盤。
+    // 依存した拡大など，現行bounded primitive-element backendで共通体を証明できない場合はnullopt。
+    [[nodiscard]] static std::optional<std::vector<AlgebraicNumber>> withCommonArithmeticField(
+        std::span<const AlgebraicNumber> values);
     // 既存の実number field座標を保ったまま整数冪を計算し、最後に一度だけRootへmaterializeする。
     [[nodiscard]] static std::optional<AlgebraicNumber> integerPowerInField(
         const AlgebraicNumber& base,

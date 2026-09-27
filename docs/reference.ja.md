@@ -3,7 +3,7 @@
 この文書は **mmCalの実装そのもの** を基準にした詳細仕様書である。
 ユーザー向けの導入はルートの`README.ja.md`を参照する。
 
-> 対象: **v1.6.0**
+> 対象: **v1.6.1**
 
 この文書はバージョンごとに常に変動するため，過去バージョンはgitより引っ張り出してください。
 
@@ -1030,7 +1030,7 @@ factorint[360] -> {{2, 3}, {3, 2}, {5, 1}}
 totient[9]     -> 6
 ```
 
-`isprime`は`0 <= n <= 2^64-1`でdeterministicなstrong Miller-Rabin判定を行う。`factorint` / `totient`はBigIntにも対応し，小素数除去，bounded Brent-Pollard-Rho，`uint64` deterministic primality，およびPocklington証明を組み合わせてexactに処理する。計算budget内で分割または素数証明を完了できない場合は誤答せず未評価を保持する。`factorint[n]`は`{{prime, exponent}, ...}`を返し，負数では`{-1,1}`を先頭に含める。`factorint[1] -> {}`，`factorint[0]`はDomainErrorである。 通常の引数評価を行うため，`factorint[50!]`と，一度`50!`をBigIntへmaterializeしてから`factorint[%]`へ渡す場合は同じ結果になる。構文上のfactorialだけを特別扱いするfast pathには依存しない。
+`isprime`は`0 <= n <= 2^64-1`でdeterministicなstrong Miller-Rabin判定を行う。`factorint` / `totient`はBigIntにも対応し，小素数除去，bounded Brent-Pollard-Rho，`uint64` deterministic primality，およびPocklington証明を組み合わせてexactに処理する。計算budget内で分割または素数証明を完了できない場合は誤答せず未評価を保持し，個別の`<function>::held` Warningを出す。`isprime` / `nextprime` / `prevprime`も，現在のcertified backend外の整数では同じくheld診断を出す。`factorint[n]`は`{{prime, exponent}, ...}`を返し，負数では`{-1,1}`を先頭に含める。`factorint[1] -> {}`，`factorint[0]`はDomainErrorである。 通常の引数評価を行うため，`factorint[50!]`と，一度`50!`をBigIntへmaterializeしてから`factorint[%]`へ渡す場合は同じ結果になる。構文上のfactorialだけを特別扱いするfast pathには依存しない。
 
 ---
 
@@ -1052,7 +1052,7 @@ N[gamma[1/3],20]
 -> 2.6789385347077476337
 ```
 
-一般実数はStirling–Bernoulli + rigorous remainder，負実数はreflectionを使用。
+一般実数はStirling–Bernoulli + rigorous remainder，負実数はreflectionを使用する。高精度ではrecurrence shiftと精度依存Stirling次数を釣り合わせ，固定fast tableを越えるexactな偶数Bernoulli数を遅延生成する。これにより旧500→600 decimal digitの崖を解消し，boundedな動的次数／shift計画を越える要求はoverflowではなく明示的なbackend限界として扱う。
 非正整数極はDomainError。exact complex入力の`N`は右半平面へrecurrence shiftした後，`ComplexInterval`上のStirling展開と明示的剰余上界でcertifyする。
 
 ```text
@@ -1748,6 +1748,8 @@ CLD経路はlocal factor数からsubset列挙の膨張が予測される場合�
 
 `fullSimplify`はbounded candidate searchであり，衝突時に構造等価性も確認するstructural hash memoizationを使う。`expand`系候補を作る前に項数の飽和予測を行い，許容量`min(4096,max(64,16*nodeCount))`を超える候補を生成しない。短い式を選ぶために定義域を変えてよいわけではない。
 
+direct `expand`には4096項のmaterialization防壁がある。上限へ達した場合は未展開部分を保持して`expand::held`を出すため，値が変わらない場合でも「展開済みno-op」と「resource上限によるheld」を区別できる。
+
 ```text
 fullSimplify[(x^2-1)/(x-1)]
 -> 元のholeを保持
@@ -2140,7 +2142,7 @@ integrate[1/(2x+3),x]
 - affine baseの有理冪。指数`-1`はLogへ送る
 - Rational係数の有理函数。1次/2次因子はexact partial fractionへ分解し，重複既約2次因子`(a x^2+b x+c)^k`も平方完成に基づくexact recurrenceで処理する。次数3以上を含む分母はQ[x]上のsquare-free decompositionとHermite reductionで重複度を落とす。低～中次数のsquare-free残差はLazard–Rioboo–Tragerで代数的留数を`Q(z),S(z,x)`へgroupingし，source identityを再検証した後に`sum_a a log[S(a,x)]`へmaterializeする。LRTが停止した場合はcertified Complex `root[...,k,Complex]`とexact residue `P(r)/Q'(r)`によるpole別algebraic-log和へ戻る。elementary reverse-chainを先に試すため，`x/(1+x^4)`等の簡潔な`atan/asin`表現を優先する。degree 12を超える有理分母はdense partial-fraction線形系を使わず，Yun square-free decompositionで得た互いに素な`f_i^k`をpolynomial CRTでexactに分離する。旧degree 12は利用者向けの可解性境界ではなく，compact partial-fraction出力を優先するalgorithm選択値である。高次側はPolynomial conversion・algebraic degree・共通積分budgetで制御する。`x^m/(1+x^n)`型は必要に応じ`hypergeometric2F1` primitiveへも接続する
 - 正のRational scaleを証明できる二次逆平方根型の`asin/asinh` primitive，およびexact Rational係数二次式`q(x)`の`sqrt[q(x)]` primitive
-- `sin^m/cos^n`の有限Fourier reduction。混合積や低次数pure powerでは正整数総次数256までを明示的に展開可能。pure `sin[x]^n` / `cos[x]^n`は256を超える場合，固定次数上限ではなく標準reduction recurrenceと共通積分budgetへ切り替える
+- `sin^m/cos^n`の有限Fourier reduction。混合積や低次数pure powerでは正整数総次数256までを明示的に展開可能。pure `sin[x]^n` / `cos[x]^n`は256を超える場合，固定次数上限ではなく標準reduction recurrenceと共通積分budgetへ切り替える。recurrence係数は単一の平坦なexact和へ蓄積し，256→257境界で深いresult／formatter木を作らない
 - `sin[u]^(-n)` / `cos[u]^(-n)`を`csc/sec`の標準漸化式で積分。固定256次上限は持たず，反復workは共通積分budgetで制御する
 - `tan/cot/sec/csc`の正整数冪を標準reduction formulaで積分。固定256次上限は持たず，反復workは共通積分budgetで制御する
 - affine位相`theta=a x+b`を持つ`sin[theta]^r` / `cos[theta]^r`のexact非整数有理冪を局所principal-branch `hypergeometric2F1`表示へ還元する。`sqrt[sin[theta]]` / `sqrt[cos[theta]]`も同じ族である。結果は`sin(theta)`または`cos(theta)`の符号が一定な連結領域上の原始函数であり，符号をまたぐ大域的な位相補正はPiecewiseとして生成しない。記号的`a`は一般位置`a!=0`として扱う
@@ -2549,7 +2551,7 @@ nintegrate[x^2,{x,0,1},12]
 -> 0.333333333333
 ```
 
-内部では区間を`x=a+(b-a)t`へ正規化し，exact Rational格子上のNewton–Cotesと高階導函数のcertified boundから求積誤差を包含する。
+内部では区間を`x=(a+b)/2+((b-a)/2)t`，`t∈[-1,1]`へ中心正規化する。certifiedな16次中心Taylor則は，反復微分を各段でcanonicalizeしてから，各panelのexact Rational剰余が区間幅比例のglobal tolerance割当へ収まるまでnormalized区間を適応的に二分する。導函数towerをmaterializeできない式では，同じくadaptiveな9点Newton–Cotesへfallbackする。CertifiedとInformationの誤差上界は別々に加算し，単一の導函数上界を全区間へ強制しない。Gaussian corpus `[-1,1]`，`[-5,5]`，`[-10,10]`もこの局所誤差経路そのもので保証する。
 
 単なる`double` Simpsonの「近そうな値」ではなく，最終丸めが一意になった場合だけ返す。有限精度の積分区間・被積分函数については`CertifiedEnclosure`と`InformationEnclosure`を並行して積分し，入力以上の精度を作らない。holdされた`N[...]`も同じ情報量制約を保つ。
 第3引数`digits`は小数部桁数を表す。したがって値の整数部が大きくても，入力情報が十分なら指定した小数部桁数まで確定する。有限精度入力が先に精度を制限する場合は，その情報量を越えて表示しない。

@@ -1,5 +1,7 @@
 #include "circle_constraint_solver.hpp"
 
+#include "geometry/primitive_circle_constraint_ir.hpp"
+
 #include "numeric/big_float.hpp"
 #include "numeric/big_int.hpp"
 
@@ -306,6 +308,60 @@ private:
     return result;
 }
 
+[[nodiscard]] std::size_t supportIdentity(const NumericCircleConstraint& constraint) noexcept {
+    if (const auto* line = std::get_if<NumericCircleLineConstraint>(&constraint))
+        return line->supportIdentity;
+    if (const auto* circle = std::get_if<NumericCircleCircleConstraint>(&constraint))
+        return circle->supportIdentity;
+    if (const auto* formula = std::get_if<NumericCircleFormulaConstraint>(&constraint))
+        return formula->supportIdentity;
+    return 0;
+}
+
+[[nodiscard]] bool repeatedSupportContactsAreDistinct(
+    const std::vector<NumericCircleConstraint>& constraints,
+    const NumericCircleCandidate& candidate,
+    double scale) {
+    for (std::size_t first = 0; first < constraints.size(); ++first) {
+        const std::size_t firstIdentity = supportIdentity(constraints[first]);
+        if (firstIdentity == 0)
+            continue;
+        const NumericCircleContact& firstContact = candidate.contacts[first];
+        for (std::size_t second = first + 1; second < constraints.size(); ++second) {
+            if (supportIdentity(constraints[second]) != firstIdentity)
+                continue;
+            const NumericCircleContact& secondContact = candidate.contacts[second];
+            const double tolerance = std::max({
+                8.0 * candidate.uncertainty,
+                64.0 * floatingResolution(firstContact.x),
+                64.0 * floatingResolution(firstContact.y),
+                64.0 * floatingResolution(firstContact.formulaParameter),
+                64.0 * floatingResolution(secondContact.x),
+                64.0 * floatingResolution(secondContact.y),
+                64.0 * floatingResolution(secondContact.formulaParameter),
+                scale * 2.0e-9});
+            const auto* firstFormula = std::get_if<NumericCircleFormulaConstraint>(&constraints[first]);
+            const auto* secondFormula = std::get_if<NumericCircleFormulaConstraint>(&constraints[second]);
+            if (firstFormula && secondFormula) {
+                if (!std::isfinite(firstContact.formulaParameter)
+                    || !std::isfinite(secondContact.formulaParameter))
+                    return false;
+                if (std::abs(firstContact.formulaParameter - secondContact.formulaParameter)
+                    <= tolerance)
+                    return false;
+                continue;
+            }
+            if (!std::isfinite(firstContact.x) || !std::isfinite(firstContact.y)
+                || !std::isfinite(secondContact.x) || !std::isfinite(secondContact.y))
+                return false;
+            if (std::hypot(firstContact.x - secondContact.x, firstContact.y - secondContact.y)
+                <= tolerance)
+                return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] double candidateDistance(
     const NumericCircleCandidate& lhs,
     const NumericCircleCandidate& rhs) noexcept {
@@ -405,65 +461,48 @@ struct PrimitiveFrame final {
     return frame;
 }
 
-struct PrimitiveFamily final {
-    std::array<int, kConstraintCount> signs{};
-};
+using PrimitiveFamily = geometry::PrimitiveCircleBranchFamily;
+using PrimitiveConstraintIR = geometry::PrimitiveCircleConstraintIR<double>;
+using LinearRow4 = geometry::PrimitiveCircleLinearRow4<double>;
 
-[[nodiscard]] std::vector<PrimitiveFamily> primitiveFamilies(
-    const std::vector<NumericCircleConstraint>& constraints) {
-    std::vector<PrimitiveFamily> result(1);
-    for (std::size_t index = 0; index < constraints.size(); ++index) {
-        if (!std::holds_alternative<NumericCircleLineConstraint>(constraints[index])
-            && !std::holds_alternative<NumericCircleCircleConstraint>(constraints[index]))
-            continue;
-        const std::size_t originalSize = result.size();
-        result.reserve(originalSize * 2);
-        for (std::size_t family = 0; family < originalSize; ++family) {
-            result[family].signs[index] = -1;
-            PrimitiveFamily positive = result[family];
-            positive.signs[index] = 1;
-            result.push_back(positive);
-        }
-    }
-    return result;
-}
-
-struct LinearRow4 final {
-    std::array<double, 4> coefficient{};
-    double rhs = 0.0;
-};
-
-[[nodiscard]] std::optional<LinearRow4> primitiveRow(
+[[nodiscard]] std::optional<PrimitiveConstraintIR> primitiveConstraintIR(
     const NumericCircleConstraint& constraint,
-    int sign,
     const PrimitiveFrame& frame) {
     if (const auto* point = std::get_if<NumericCirclePointConstraint>(&constraint)) {
         const double x = (point->x - frame.originX) / frame.scale;
         const double y = (point->y - frame.originY) / frame.scale;
-        return LinearRow4{{-2.0 * x, -2.0 * y, 0.0, 1.0}, -(x * x + y * y)};
+        return geometry::PrimitiveCirclePointIR<double>{x, y, x * x + y * y};
     }
     if (const auto* line = std::get_if<NumericCircleLineConstraint>(&constraint)) {
         const auto normalized = normalizedLine(*line);
-        if (!normalized || sign == 0)
+        if (!normalized)
             return std::nullopt;
         const double localConstant = ((*normalized)[0] * frame.originX
             + (*normalized)[1] * frame.originY + (*normalized)[2]) / frame.scale;
-        return LinearRow4{{(*normalized)[0], (*normalized)[1], -static_cast<double>(sign), 0.0},
-            -localConstant};
+        return geometry::PrimitiveCircleLineIR<double>{
+            (*normalized)[0], (*normalized)[1], localConstant, 1.0, 1.0};
     }
     if (const auto* circle = std::get_if<NumericCircleCircleConstraint>(&constraint)) {
-        if (sign == 0)
-            return std::nullopt;
         const double x = (circle->x - frame.originX) / frame.scale;
         const double y = (circle->y - frame.originY) / frame.scale;
         const double radius = circle->radius / frame.scale;
-        return LinearRow4{{-2.0 * x, -2.0 * y,
-            -2.0 * static_cast<double>(sign) * radius, 1.0},
-            radius * radius - x * x - y * y};
+        return geometry::PrimitiveCircleCircleIR<double>{
+            x, y, radius, radius * radius, x * x + y * y};
     }
-    if (const auto* radius = std::get_if<NumericCircleRadiusConstraint>(&constraint))
-        return LinearRow4{{0.0, 0.0, 1.0, 0.0}, radius->radius / frame.scale};
+    if (const auto* radius = std::get_if<NumericCircleRadiusConstraint>(&constraint)) {
+        return geometry::PrimitiveCircleRadiusIR<double>{radius->radius / frame.scale};
+    }
     return std::nullopt;
+}
+
+[[nodiscard]] std::optional<LinearRow4> primitiveRow(
+    const PrimitiveConstraintIR& constraint,
+    int sign) {
+    return geometry::primitiveCircleLinearRow(
+        constraint, sign, 0.0, 1.0,
+        [](double value, int factor) { return value * static_cast<double>(factor); },
+        [](double value) { return -value; },
+        [](double lhs, double rhs) { return lhs - rhs; });
 }
 
 enum class AffineSolveStatus { Success, Inconsistent, RankDeficient };
@@ -657,7 +696,7 @@ struct QuadraticRoots final {
                 floatingResolution(centerX), floatingResolution(centerY),
                 floatingResolution(radius), floatingResolution(circle->x),
                 floatingResolution(circle->y), floatingResolution(circle->radius)});
-            if (sign < 0 && distance <= coincidenceTolerance
+            if (distance <= coincidenceTolerance
                 && std::abs(radius - circle->radius) <= coincidenceTolerance)
                 return std::nullopt;
             maximumResidual = std::max(maximumResidual, std::abs(distance - target) / scale);
@@ -676,6 +715,8 @@ struct QuadraticRoots final {
     if (!std::isfinite(maximumResidual) || maximumResidual > validationTolerance)
         return std::nullopt;
     candidate.maximumResidual = maximumResidual;
+    if (!repeatedSupportContactsAreDistinct(constraints, candidate, scale))
+        return std::nullopt;
     return candidate;
 }
 
@@ -693,7 +734,17 @@ struct QuadraticRoots final {
         result.complete = false;
         return result;
     }
-    const auto families = primitiveFamilies(constraints);
+    std::array<PrimitiveConstraintIR, 3> primitiveConstraints;
+    for (std::size_t index = 0; index < constraints.size(); ++index) {
+        const auto lowered = primitiveConstraintIR(constraints[index], frame);
+        if (!lowered) {
+            result.status = NumericCircleSolveStatus::InvalidInput;
+            result.complete = false;
+            return result;
+        }
+        primitiveConstraints[index] = *lowered;
+    }
+    const auto families = geometry::primitiveCircleBranchFamilies(primitiveConstraints);
 
     for (const PrimitiveFamily& family : families) {
         if (cancellationRequested(options)) {
@@ -705,7 +756,7 @@ struct QuadraticRoots final {
         std::array<LinearRow4, 3> rows{};
         bool valid = true;
         for (std::size_t index = 0; index < constraints.size(); ++index) {
-            const auto row = primitiveRow(constraints[index], family.signs[index], frame);
+            const auto row = primitiveRow(primitiveConstraints[index], family.signs[index]);
             if (!row) {
                 valid = false;
                 break;
@@ -1221,8 +1272,14 @@ struct PolishedFormulaSolution final {
             const double target = sign > 0
                 ? candidate.radius + circle->radius
                 : std::abs(candidate.radius - circle->radius);
-            if (sign < 0 && distance <= scale * 1.0e-11
-                && std::abs(candidate.radius - circle->radius) <= scale * 1.0e-11)
+            const double coincidenceTolerance = std::max({
+                candidate.uncertainty,
+                8.0 * std::numeric_limits<double>::epsilon() * scale,
+                floatingResolution(candidate.centerX), floatingResolution(candidate.centerY),
+                floatingResolution(candidate.radius), floatingResolution(circle->x),
+                floatingResolution(circle->y), floatingResolution(circle->radius)});
+            if (distance <= coincidenceTolerance
+                && std::abs(candidate.radius - circle->radius) <= coincidenceTolerance)
                 return std::nullopt;
             maximumResidual = std::max(maximumResidual, std::abs(distance - target) / scale);
             candidate.contacts[index] = circleContact(candidate, *circle, sign);
@@ -1239,6 +1296,8 @@ struct PolishedFormulaSolution final {
     if (!std::isfinite(maximumResidual) || maximumResidual > kFormulaValidationTolerance)
         return std::nullopt;
     candidate.maximumResidual = maximumResidual;
+    if (!repeatedSupportContactsAreDistinct(constraints, candidate, scale))
+        return std::nullopt;
     return candidate;
 }
 
@@ -1687,8 +1746,14 @@ public:
                     : std::abs(candidate.radius - circle->radius);
                 if (std::abs(distance - target) / scale_ > kFormulaValidationTolerance)
                     return std::nullopt;
-                if (sign < 0 && distance <= scale_ * 1.0e-11
-                    && std::abs(candidate.radius - circle->radius) <= scale_ * 1.0e-11)
+                const double coincidenceTolerance = std::max({
+                    candidate.uncertainty,
+                    8.0 * std::numeric_limits<double>::epsilon() * scale_,
+                    floatingResolution(candidate.centerX), floatingResolution(candidate.centerY),
+                    floatingResolution(candidate.radius), floatingResolution(circle->x),
+                    floatingResolution(circle->y), floatingResolution(circle->radius)});
+                if (distance <= coincidenceTolerance
+                    && std::abs(candidate.radius - circle->radius) <= coincidenceTolerance)
                     return std::nullopt;
                 candidate.contacts[index] = circleContact(candidate, *circle, sign);
             }
@@ -1711,6 +1776,9 @@ public:
                     parameter, formulaGeometry->y, parameter};
             }
         }
+
+        if (!repeatedSupportContactsAreDistinct(constraints_, candidate, scale_))
+            return std::nullopt;
         return candidate;
     }
 
@@ -1853,29 +1921,11 @@ NumericCircleSolveResult solveNumericCircleConstraints(
         return invalid;
 
     std::size_t formulaCount = 0;
-    std::size_t radiusCount = 0;
-    for (const auto& constraint : constraints) {
+    for (const auto& constraint : constraints)
         formulaCount += std::holds_alternative<NumericCircleFormulaConstraint>(constraint) ? 1u : 0u;
-        radiusCount += std::holds_alternative<NumericCircleRadiusConstraint>(constraint) ? 1u : 0u;
-    }
-    if (radiusCount > 1)
-        return invalid;
     if (cancellationRequested(options)) {
         invalid.status = NumericCircleSolveStatus::Cancelled;
         return invalid;
-    }
-
-    // Primitive repetition alone proves a nonempty continuous family. If a
-    // Formula is present, its real domain may be empty in the bounded view;
-    // the one-Formula rank pass validates an actual witness before declaring
-    // the repeated primitive rows infinite.
-    if (formulaCount == 0 && containsRepeatedConstraint(constraints)) {
-        NumericCircleSolveResult repeated;
-        repeated.status = NumericCircleSolveStatus::Success;
-        repeated.complete = false;
-        repeated.degenerateFamilies = true;
-        repeated.solutionSet = NumericCircleSolutionSetKind::Infinite;
-        return repeated;
     }
 
     if (formulaCount == 0)

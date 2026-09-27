@@ -399,6 +399,7 @@ public sealed class ParametricDocumentItem : DocumentItem
 public sealed class GeometryDocumentItem : DocumentItem
 {
     private GeometryObjectSnapshot _snapshot;
+    private bool _isHoleMarker;
 
     public GeometryDocumentItem(GeometryObjectSnapshot snapshot, uint colorArgb)
         : base(snapshot.Id, colorArgb) => _snapshot = snapshot;
@@ -416,6 +417,7 @@ public sealed class GeometryDocumentItem : DocumentItem
     // Formulaの「f1(x) | expression」と同じ情報構造に揃える。
     public override string KindLabel => Snapshot.Kind switch
     {
+        GeometryObjectKind.FreePoint when IsHoleMarker => $"H{Id}",
         GeometryObjectKind.FreePoint => $"P{Id}",
         GeometryObjectKind.Midpoint => $"M{Id}",
         GeometryObjectKind.Segment => $"S{Id}",
@@ -426,6 +428,8 @@ public sealed class GeometryDocumentItem : DocumentItem
 
     public override string Summary => Snapshot.Value switch
     {
+        GeometryPointGeometry point when IsHoleMarker => LocalizationService.Format(
+            "SummaryHole", FormatPoint(point.Point)),
         GeometryPointGeometry point => FormatPoint(point.Point),
         GeometrySegmentGeometry segment => $"{FormatPoint(segment.Start)} – {FormatPoint(segment.End)}",
         GeometryLineGeometry line => LocalizationService.Format(
@@ -437,6 +441,22 @@ public sealed class GeometryDocumentItem : DocumentItem
     };
 
     public override string CommandLabel => $"{KindLabel} — {Summary}";
+
+    // 座標はEngineの独立FreePoint。穴という意味と白抜き表示だけDocumentで保持する。
+    public bool IsHoleMarker
+    {
+        get => _isHoleMarker;
+        set
+        {
+            if (_isHoleMarker == value)
+                return;
+            _isHoleMarker = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(KindLabel));
+            OnSummaryChanged();
+            OnPropertyChanged(nameof(CommandLabel));
+        }
+    }
 
     private static string FormatPoint(GeometryPointValue point) =>
         $"({FormatScalar(point.X)}, {FormatScalar(point.Y)})";
@@ -629,9 +649,14 @@ public sealed class PlotDocument
         return item;
     }
 
-    public GeometryDocumentItem AddLoadedGeometry(GeometryObjectSnapshot snapshot, uint colorArgb, bool visible)
+    public GeometryDocumentItem AddLoadedGeometry(
+        GeometryObjectSnapshot snapshot, uint colorArgb, bool visible, bool holeMarker = false)
     {
-        var item = new GeometryDocumentItem(snapshot, colorArgb) { IsVisible = visible };
+        var item = new GeometryDocumentItem(snapshot, colorArgb)
+        {
+            IsVisible = visible,
+            IsHoleMarker = holeMarker
+        };
         Items.Add(item);
         return item;
     }

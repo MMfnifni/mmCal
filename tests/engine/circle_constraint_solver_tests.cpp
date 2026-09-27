@@ -1,6 +1,7 @@
 #include "circle_constraint_solver_tests.hpp"
 
 #include "engine/circle_constraint_solver.hpp"
+#include "geometry/primitive_circle_constraint_ir.hpp"
 #include "kernel/kernel_session.hpp"
 #include "plot/plot_program.hpp"
 #include "test_framework.hpp"
@@ -59,6 +60,91 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     NumericCircleSolveOptions options;
     options.timeBudget = std::chrono::milliseconds{400};
     options.seedsPerBranch = 72;
+
+    {
+        using Kind = geometry::PrimitiveCircleConstraintKind;
+        using Combination = geometry::PrimitiveCircleConstraintCombination;
+        struct SemanticCase final {
+            std::array<Kind, 3> kinds;
+            Combination combination;
+            std::size_t branches;
+        };
+        const std::array<SemanticCase, 20> cases{{
+            {{{Kind::Point, Kind::Point, Kind::Point}}, Combination::PPP, 1},
+            {{{Kind::Point, Kind::Point, Kind::Line}}, Combination::PPL, 2},
+            {{{Kind::Point, Kind::Point, Kind::Circle}}, Combination::PPC, 2},
+            {{{Kind::Point, Kind::Point, Kind::Radius}}, Combination::PPR, 1},
+            {{{Kind::Point, Kind::Line, Kind::Line}}, Combination::PLL, 4},
+            {{{Kind::Point, Kind::Line, Kind::Circle}}, Combination::PLC, 4},
+            {{{Kind::Point, Kind::Line, Kind::Radius}}, Combination::PLR, 2},
+            {{{Kind::Point, Kind::Circle, Kind::Circle}}, Combination::PCC, 4},
+            {{{Kind::Point, Kind::Circle, Kind::Radius}}, Combination::PCR, 2},
+            {{{Kind::Point, Kind::Radius, Kind::Radius}}, Combination::PRR, 1},
+            {{{Kind::Line, Kind::Line, Kind::Line}}, Combination::LLL, 8},
+            {{{Kind::Line, Kind::Line, Kind::Circle}}, Combination::LLC, 8},
+            {{{Kind::Line, Kind::Line, Kind::Radius}}, Combination::LLR, 4},
+            {{{Kind::Line, Kind::Circle, Kind::Circle}}, Combination::LCC, 8},
+            {{{Kind::Line, Kind::Circle, Kind::Radius}}, Combination::LCR, 4},
+            {{{Kind::Line, Kind::Radius, Kind::Radius}}, Combination::LRR, 2},
+            {{{Kind::Circle, Kind::Circle, Kind::Circle}}, Combination::CCC, 8},
+            {{{Kind::Circle, Kind::Circle, Kind::Radius}}, Combination::CCR, 4},
+            {{{Kind::Circle, Kind::Radius, Kind::Radius}}, Combination::CRR, 2},
+            {{{Kind::Radius, Kind::Radius, Kind::Radius}}, Combination::RRR, 1},
+        }};
+        bool completeMatrix = true;
+        for (const SemanticCase& semanticCase : cases) {
+            std::array<std::size_t, 3> permutation{0, 1, 2};
+            do {
+                const std::array<Kind, 3> ordered{
+                    semanticCase.kinds[permutation[0]],
+                    semanticCase.kinds[permutation[1]],
+                    semanticCase.kinds[permutation[2]]};
+                const auto semantics = geometry::primitiveCircleConstraintSemantics(ordered);
+                completeMatrix = completeMatrix
+                    && semantics.combination == semanticCase.combination
+                    && semantics.orientedBranchCount == semanticCase.branches;
+            } while (std::next_permutation(permutation.begin(), permutation.end()));
+        }
+        tests.expect(completeMatrix,
+            "Primitive circle semantics cover all 20 P/L/C/R multisets independent of order");
+    }
+
+    {
+        using IR = geometry::PrimitiveCircleConstraintIR<double>;
+        const auto row = [](const IR& constraint, int sign) {
+            return geometry::primitiveCircleLinearRow(
+                constraint, sign, 0.0, 1.0,
+                [](double value, int factor) { return value * static_cast<double>(factor); },
+                [](double value) { return -value; },
+                [](double lhs, double rhs) { return lhs - rhs; });
+        };
+        const auto point = row(geometry::PrimitiveCirclePointIR<double>{1.0, 2.0, 5.0}, 0);
+        const auto linePositive = row(
+            geometry::PrimitiveCircleLineIR<double>{3.0, 4.0, 5.0, 5.0, 25.0}, 1);
+        const auto lineNegative = row(
+            geometry::PrimitiveCircleLineIR<double>{3.0, 4.0, 5.0, 5.0, 25.0}, -1);
+        const auto circlePositive = row(
+            geometry::PrimitiveCircleCircleIR<double>{1.0, 2.0, 3.0, 9.0, 5.0}, 1);
+        const auto circleNegative = row(
+            geometry::PrimitiveCircleCircleIR<double>{1.0, 2.0, 3.0, 9.0, 5.0}, -1);
+        const auto radius = row(geometry::PrimitiveCircleRadiusIR<double>{7.0}, 0);
+        tests.expect(point && point->coefficient == std::array<double, 4>{-2.0, -4.0, 0.0, 1.0}
+                && point->rhs == -5.0
+                && linePositive
+                && linePositive->coefficient == std::array<double, 4>{3.0, 4.0, -5.0, 0.0}
+                && linePositive->rhs == -5.0
+                && lineNegative
+                && lineNegative->coefficient == std::array<double, 4>{3.0, 4.0, 5.0, 0.0}
+                && circlePositive
+                && circlePositive->coefficient == std::array<double, 4>{-2.0, -4.0, -6.0, 1.0}
+                && circlePositive->rhs == 4.0
+                && circleNegative
+                && circleNegative->coefficient == std::array<double, 4>{-2.0, -4.0, 6.0, 1.0}
+                && radius
+                && radius->coefficient == std::array<double, 4>{0.0, 0.0, 1.0, 0.0}
+                && radius->rhs == 7.0,
+            "Primitive circle IR emits the shared H/K/R/Q rows for Point/Line/Circle/Radius");
+    }
 
     {
         const double norm = std::hypot(0.5, 1.0);
@@ -140,6 +226,26 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     }
 
     {
+        std::vector<NumericCircleConstraint> constraints;
+        constraints.emplace_back(NumericCircleCircleConstraint{0.0, 0.0, 1.0, 1});
+        constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, -1.0});
+        constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, 1.0});
+        const auto result = solveNumericCircleConstraints(
+            constraints, {-5.0, 5.0, -5.0, 5.0}, options);
+        const auto coincident = std::count_if(result.candidates.begin(), result.candidates.end(),
+            [](const NumericCircleCandidate& candidate) {
+                return std::abs(candidate.centerX) < 1.0e-9
+                    && std::abs(candidate.centerY) < 1.0e-9
+                    && std::abs(candidate.radius - 1.0) < 1.0e-9;
+            });
+        tests.expect(result.status == NumericCircleSolveStatus::Success
+                && result.complete && result.candidates.size() == 2,
+            "Circle solver excludes a support Circle coincident with the candidate itself");
+        tests.expect(coincident == 0,
+            "Circle solver does not emit the identical support Circle as a tangent solution");
+    }
+
+    {
         // Two distinct roots only about 1.8e-5 apart used to be folded by the
         // scale*2e-6 dedup radius (4e-5 for this view).
         constexpr double lineY = 2.99999999999;
@@ -170,6 +276,64 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
                 && result.candidates.empty()
                 && result.solutionSet == NumericCircleSolutionSetKind::Infinite,
             "Circle solver reports repeated constraints as a degenerate family");
+    }
+
+    {
+        const CircleConstraintSearchBounds bounds{-10.0, 10.0, -10.0, 10.0};
+        const auto solve = [&](std::vector<NumericCircleConstraint> constraints) {
+            return solveNumericCircleConstraints(constraints, bounds, options);
+        };
+
+        const auto rrrSame = solve({
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{1.0}});
+        tests.expect(rrrSame.status == NumericCircleSolveStatus::Success
+                && rrrSame.solutionSet == NumericCircleSolutionSetKind::Infinite
+                && rrrSame.degenerateFamilies,
+            "RRR with the same positive radius is an infinite family, not invalid input");
+
+        const auto rrrConflict = solve({
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{2.0},
+            NumericCircleRadiusConstraint{1.0}});
+        tests.expect(rrrConflict.status == NumericCircleSolveStatus::Success
+                && rrrConflict.complete
+                && rrrConflict.solutionSet == NumericCircleSolutionSetKind::Empty,
+            "RRR with different radii is an empty set, not invalid input");
+
+        const auto prrSame = solve({
+            NumericCirclePointConstraint{0.0, 0.0},
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{1.0}});
+        tests.expect(prrSame.status == NumericCircleSolveStatus::Success
+                && prrSame.solutionSet == NumericCircleSolutionSetKind::Infinite,
+            "PRR with a repeated radius retains the expected one-parameter family");
+
+        const auto prrConflict = solve({
+            NumericCirclePointConstraint{0.0, 0.0},
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{2.0}});
+        tests.expect(prrConflict.status == NumericCircleSolveStatus::Success
+                && prrConflict.complete
+                && prrConflict.solutionSet == NumericCircleSolutionSetKind::Empty,
+            "PRR with contradictory radii is empty");
+
+        const auto lrrSame = solve({
+            NumericCircleLineConstraint{0.0, 1.0, 0.0},
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{1.0}});
+        tests.expect(lrrSame.status == NumericCircleSolveStatus::Success
+                && lrrSame.solutionSet == NumericCircleSolutionSetKind::Infinite,
+            "LRR with a repeated radius is an infinite family");
+
+        const auto crrSame = solve({
+            NumericCircleCircleConstraint{0.0, 0.0, 2.0},
+            NumericCircleRadiusConstraint{1.0},
+            NumericCircleRadiusConstraint{1.0}});
+        tests.expect(crrSame.status == NumericCircleSolveStatus::Success
+                && crrSame.solutionSet == NumericCircleSolutionSetKind::Infinite,
+            "CRR with a repeated radius is an infinite family");
     }
 
     {
@@ -358,6 +522,37 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
                 "Circle solver reduces one Formula plus primitives to a one-parameter search");
             tests.expect(!result.complete,
                 "Arbitrary Formula search does not falsely claim complete enumeration");
+
+            // 同じFormula supportを二つのTangent slotへ指定するTT+R。
+            // y=x^2, r=1では異なる接点 x=+-sqrt(3)/2 を持つ円
+            // center=(0,5/4) が存在する。supportIdentityを共有する二つの
+            // Formula constraintは独立parameterで解き，同一点へ潰れた解は除外する。
+            std::vector<NumericCircleConstraint> repeatedParabola;
+            repeatedParabola.emplace_back(NumericCircleFormulaConstraint{
+                *compiled.program, kernel.angleSemantics(), 1});
+            repeatedParabola.emplace_back(NumericCircleFormulaConstraint{
+                *compiled.program, kernel.angleSemantics(), 1});
+            repeatedParabola.emplace_back(NumericCircleRadiusConstraint{1.0});
+            NumericCircleSolveOptions repeatedParabolaOptions = options;
+            repeatedParabolaOptions.timeBudget = std::chrono::milliseconds{3000};
+            const auto repeatedParabolaResult = solveNumericCircleConstraints(
+                repeatedParabola, {-2.0, 2.0, -0.5, 3.0}, repeatedParabolaOptions);
+            const auto repeatedParabolaCircle = std::find_if(
+                repeatedParabolaResult.candidates.begin(),
+                repeatedParabolaResult.candidates.end(),
+                [](const NumericCircleCandidate& candidate) {
+                    return std::abs(candidate.centerX) < 2.0e-5
+                        && std::abs(candidate.centerY - 1.25) < 2.0e-5
+                        && std::abs(candidate.radius - 1.0) < 2.0e-5;
+                });
+            tests.expect(repeatedParabolaCircle != repeatedParabolaResult.candidates.end(),
+                "Repeated Formula tangency finds the distinct-contact parabola circle");
+            if (repeatedParabolaCircle != repeatedParabolaResult.candidates.end()) {
+                const double firstContact = repeatedParabolaCircle->contacts[0].formulaParameter;
+                const double secondContact = repeatedParabolaCircle->contacts[1].formulaParameter;
+                tests.expect(std::abs(firstContact - secondContact) > 1.0e-4,
+                    "Repeated Formula tangency keeps separate contact parameters");
+            }
 
             std::vector<NumericCircleConstraint> repeatedLine;
             repeatedLine.emplace_back(NumericCircleFormulaConstraint{

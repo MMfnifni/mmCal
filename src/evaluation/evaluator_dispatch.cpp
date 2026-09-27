@@ -1607,9 +1607,14 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
         return simplification::simplifyExplicitLinearCombination(result, context);
     }
     case BuiltinId::Expand:
-        if (arguments.size() == 1)
-            return symbolic::expandExpression(
+        if (arguments.size() == 1) {
+            symbolic::AlgebraTransformResult result = symbolic::expandExpressionDetailed(
                 arguments.front(), registry_, mathematics_, angleSemantics_);
+            if (result.heldForResourceLimit)
+                emitWarning("expand::held",
+                    "expand reached its expanded-term resource limit; the remaining expression is held");
+            return std::move(result.expression);
+        }
         break;
     case BuiltinId::Factor:
         if (arguments.size() == 1)
@@ -2165,16 +2170,41 @@ expression::Expr Evaluator::dispatchBuiltin(
         return builtins::evaluateRem(arguments, registry_);
     case BuiltinId::Quotient:
         return builtins::evaluateQuotient(arguments, registry_);
-    case BuiltinId::IsPrime:
-        return builtins::evaluateIsPrime(arguments, registry_);
-    case BuiltinId::NextPrime:
-        return builtins::evaluateNextPrime(arguments, registry_);
-    case BuiltinId::PreviousPrime:
-        return builtins::evaluatePreviousPrime(arguments, registry_);
-    case BuiltinId::FactorInteger:
-        return builtins::evaluateFactorInteger(arguments, registry_);
-    case BuiltinId::Totient:
-        return builtins::evaluateTotient(arguments, registry_);
+    case BuiltinId::IsPrime: {
+        expression::Expr result = builtins::evaluateIsPrime(arguments, registry_);
+        if (registry_.isCallTo(result, BuiltinId::IsPrime))
+            emitWarning("isprime::held",
+                "isprime has no certified backend for this integer size; the result is held");
+        return result;
+    }
+    case BuiltinId::NextPrime: {
+        expression::Expr result = builtins::evaluateNextPrime(arguments, registry_);
+        if (registry_.isCallTo(result, BuiltinId::NextPrime))
+            emitWarning("nextprime::held",
+                "nextprime has no certified backend for this integer range; the result is held");
+        return result;
+    }
+    case BuiltinId::PreviousPrime: {
+        expression::Expr result = builtins::evaluatePreviousPrime(arguments, registry_);
+        if (registry_.isCallTo(result, BuiltinId::PreviousPrime))
+            emitWarning("prevprime::held",
+                "prevprime has no certified backend for this integer range; the result is held");
+        return result;
+    }
+    case BuiltinId::FactorInteger: {
+        expression::Expr result = builtins::evaluateFactorInteger(arguments, registry_);
+        if (registry_.isCallTo(result, BuiltinId::FactorInteger))
+            emitWarning("factorint::held",
+                "factorint could not complete a certified factorization within its backend limits; the result is held");
+        return result;
+    }
+    case BuiltinId::Totient: {
+        expression::Expr result = builtins::evaluateTotient(arguments, registry_);
+        if (registry_.isCallTo(result, BuiltinId::Totient))
+            emitWarning("totient::held",
+                "totient could not obtain a certified factorization within its backend limits; the result is held");
+        return result;
+    }
     case BuiltinId::Permutation:
         return builtins::evaluatePermutation(arguments, registry_);
     case BuiltinId::Combination:
@@ -2797,9 +2827,14 @@ expression::Expr Evaluator::dispatchBuiltin(
         }
         return simplification::simplifyExplicitLinearCombination(arguments.front(), context);
     }
-    case BuiltinId::Expand:
-        return symbolic::expandExpression(
+    case BuiltinId::Expand: {
+        symbolic::AlgebraTransformResult result = symbolic::expandExpressionDetailed(
             arguments.front(), registry_, mathematics_, angleSemantics_);
+        if (result.heldForResourceLimit)
+            emitWarning("expand::held",
+                "expand reached its expanded-term resource limit; the remaining expression is held");
+        return std::move(result.expression);
+    }
     case BuiltinId::Factor:
         return symbolic::factorExpression(
             arguments.front(), registry_, mathematics_, angleSemantics_);

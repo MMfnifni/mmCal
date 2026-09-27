@@ -21,6 +21,8 @@ struct PdfRenderOptions final {
     bool deterministic = false;
     // テストや埋め込み環境ではOS取得を避けて明示値を渡せる。
     std::optional<std::string> userName;
+    // 呼び出し側GUIの名前。ProducerはmmCal PDF Plotterのままにする。
+    std::optional<std::string> creatorTool;
 };
 
 struct PdfRenderResult final {

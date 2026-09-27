@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -19,6 +21,8 @@ public sealed class MmpViewData
     public double XMax { get; set; } = 5.0;
     public double YMin { get; set; } = -5.0;
     public double YMax { get; set; } = 5.0;
+    public bool ShowGrid { get; set; } = true;
+    public bool ShowAxes { get; set; } = true;
 }
 
 public sealed class MmpItemData
@@ -27,6 +31,8 @@ public sealed class MmpItemData
     public ulong Id { get; set; }
     public string Color { get; set; } = "#FF1E88E5";
     public bool Visible { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HoleMarker { get; set; }
 
     public string? Name { get; set; }
     public string? Variable { get; set; }
@@ -55,27 +61,45 @@ public static class MmpDocumentSerializer
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        // .mmpはHTMLへ埋め込むJSONではない。CAS式のx+1などを既定encoderの
+        // x\u002B1へ変換せず，入力文字列のまま読める形で保存する。
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public static MmpDocumentData Capture(PlotDocument document, PlotViewRange range)
+    public static MmpDocumentData Capture(
+        PlotDocument document, PlotViewRange range, bool showGrid, bool showAxes)
     {
-        var data = new MmpDocumentData
+        var data = CaptureItems(document);
+        data.View = new MmpViewData
         {
-            View = new MmpViewData
-            {
-                XMin = range.XMinimum,
-                XMax = range.XMaximum,
-                YMin = range.YMinimum,
-                YMax = range.YMaximum
-            }
+            XMin = range.XMinimum,
+            XMax = range.XMaximum,
+            YMin = range.YMinimum,
+            YMax = range.YMaximum,
+            ShowGrid = showGrid,
+            ShowAxes = showAxes
         };
+        return data;
+    }
+
+    // Undo/Redoではviewportを履歴に含めない。Itemsだけを独立snapshotとして複製する。
+    public static MmpDocumentData CaptureItems(PlotDocument document)
+    {
+        var data = new MmpDocumentData();
         foreach (var item in document.Items)
             data.Items.Add(CaptureItem(item));
         return data;
     }
 
     public static string Serialize(MmpDocumentData data) => JsonSerializer.Serialize(data, JsonOptions);
+
+    // selectionやviewportを除いたDocument内容の比較用。
+    public static string ItemFingerprint(MmpDocumentData data)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(data.Items, JsonOptions);
+        return Convert.ToHexString(SHA256.HashData(bytes));
+    }
 
     public static MmpDocumentData Deserialize(string json)
     {
@@ -115,7 +139,8 @@ public static class MmpDocumentSerializer
                         color, item.Visible);
                     break;
                 case "geometry":
-                    document.AddLoadedGeometry(RestoreGeometrySnapshot(item), color, item.Visible);
+                    document.AddLoadedGeometry(
+                        RestoreGeometrySnapshot(item), color, item.Visible, item.HoleMarker);
                     break;
                 default:
                     throw new InvalidDataException($"Unknown .mmp item type '{item.Type}'.");
@@ -149,7 +174,8 @@ public static class MmpDocumentSerializer
         var data = new MmpItemData
         {
             Type = "geometry", Id = item.Id, Color = FormatColor(item.ColorArgb),
-            Visible = item.IsVisible, Definition = DefinitionName(snapshot.DefinitionKind),
+            Visible = item.IsVisible, HoleMarker = item.IsHoleMarker,
+            Definition = DefinitionName(snapshot.DefinitionKind),
             Dependencies = snapshot.Dependencies.ToList(), Source = snapshot.DefinitionSourceExpression
         };
         if (snapshot.DefinitionKind == GeometryDefinitionKind.FreePoint

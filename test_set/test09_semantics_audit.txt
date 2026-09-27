@@ -396,6 +396,7 @@ D[x,{x,1000000}]==>0
 # high positive sin/cos powers use reduction formulas beyond the old Fourier degree cap
 fullSimplify[D[integrate[sin[x]^257,x],x]-sin[x]^257]==>0
 fullSimplify[D[integrate[cos[x]^258,x],x]-cos[x]^258]==>0
+# budget-held transforms preserve their canonical value; CLI tests assert the warning channel
+expand[(x+1)^4096]==>(x+1)^4096
 # v1.5.5 simplify: quotient Power distribution is constant-work in the exponent.
 simplify[((x+1)/(x-1))^65]==>(x+1)^65/(x-1)^65
-

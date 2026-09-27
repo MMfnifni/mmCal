@@ -12,9 +12,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
+
+namespace mmcal::symbolic {
+class RealAlgebraicNumber;
+}
 
 namespace mmcal::plot {
 
@@ -80,6 +85,7 @@ enum class PlotOpcode {
     Acosh,
     Atanh,
     Sech,
+    Gamma,
     Erf,
     Erfc,
     FresnelC,
@@ -90,9 +96,10 @@ enum class PlotOpcode {
 };
 
 struct PlotConstant final {
-    std::variant<numeric::Rational, mathematics::ConstantId> value;
+    std::variant<numeric::Rational, mathematics::ConstantId,
+        std::shared_ptr<const symbolic::RealAlgebraicNumber>> value;
 
-    [[nodiscard]] bool operator==(const PlotConstant&) const = default;
+    [[nodiscard]] bool operator==(const PlotConstant& other) const;
 };
 
 struct PlotInstruction final {
@@ -112,6 +119,8 @@ struct PlotProgram final {
     // registerごとの依存性。falseならexecutor生成時に一度だけ評価できる。
     std::vector<bool> variableDependent;
     PlotRegister resultRegister = 0;
+    // 媒介変数曲線では両座標を同じregister列から取り出す。
+    std::optional<PlotRegister> secondResultRegister;
     PlotCurveGeometryKind geometryKind = PlotCurveGeometryKind::Generic;
 
     [[nodiscard]] std::size_t registerCount() const noexcept {
@@ -143,6 +152,14 @@ struct PlotCompileResult final {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics);
 
+// 同一parameterの両座標を一つのIRへlowerし，構造的に等しい部分式を共有する。
+[[nodiscard]] PlotCompileResult compileParametricPlotProgram(
+    const expression::Expr& xExpression,
+    const expression::Expr& yExpression,
+    const expression::Symbol& parameter,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics);
+
 enum class PlotNumericStatus {
     Finite,
     Undefined,
@@ -162,6 +179,11 @@ struct PlotNumericResult final {
     }
 };
 
+struct PlotNumericPairResult final {
+    PlotNumericResult x;
+    PlotNumericResult y;
+};
+
 // 初版はBigFloat executor。IR自体にはBigFloatを埋め込まないため，後からdouble backendを追加できる。
 // instanceごとにregister scratchを保持するため，evaluateはallocation-freeだがthread-safeではない。
 class BigFloatPlotExecutor final {
@@ -172,6 +194,7 @@ public:
         mathematics::AngleSemantics angles = mathematics::defaultAngleSemantics());
 
     [[nodiscard]] PlotNumericResult evaluate(const numeric::BigFloat& variableValue);
+    [[nodiscard]] PlotNumericPairResult evaluatePair(const numeric::BigFloat& variableValue);
     [[nodiscard]] std::size_t precisionBits() const noexcept { return precisionBits_; }
 
 private:

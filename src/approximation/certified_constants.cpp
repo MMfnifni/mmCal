@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -118,6 +119,33 @@ struct AtanEnclosure final {
     // guardは少なくとも8桁ずつ、十分大きくなった後は約1.5倍で増やす。
     const std::size_t growth = std::max<std::size_t>(8, guardDigits / 2);
     return checkedPrecisionAdd(guardDigits, growth, "Certified constant precision is too large");
+}
+
+// Plotの通常精度は64 bitだが、三角函数の引数縮約ではPiを少し高い精度で
+// 繰り返し要求する。厳密な区間をthread単位で保持し、必要な精度へ外向きに丸める。
+// EvaluationBudgetのある要求は消費量・上限判定を実行順序に依存させないため再計算する。
+template <typename Compute>
+[[nodiscard]] CertifiedConstantResult encloseCachedConstant(
+    std::size_t precisionBits,
+    std::optional<CertifiedConstantResult>& cache,
+    Compute compute) {
+    constexpr std::size_t initialBits = 256;
+    constexpr std::size_t maximumCachedBits = 4096;
+    constexpr std::size_t precisionStep = 64;
+    if (precisionBits == 0 || precisionBits > maximumCachedBits
+        || evaluation::currentEvaluationBudget())
+        return compute(precisionBits);
+
+    if (!cache || cache->workingBits < precisionBits) {
+        const std::size_t cachedBits = std::max(initialBits,
+            ((precisionBits + precisionStep - 1) / precisionStep) * precisionStep);
+        cache = compute(cachedBits);
+    }
+    // termsUsedは元のcertified enclosureの由来、workingBitsは返す区間の精度。
+    return CertifiedConstantResult{
+        cache->interval.roundedOutward(precisionBits),
+        cache->termsUsed,
+        precisionBits};
 }
 
 } // namespace
@@ -256,7 +284,8 @@ CertifiedConstantResult enclosePi(std::size_t precisionBits) {
 #ifdef MMCAL_USE_MACHIN_PI
     return enclosePiMachin(precisionBits);
 #else
-    return enclosePiChudnovsky(precisionBits);
+    static thread_local std::optional<CertifiedConstantResult> cache;
+    return encloseCachedConstant(precisionBits, cache, enclosePiChudnovsky);
 #endif
 }
 
@@ -270,13 +299,15 @@ std::optional<CertifiedConstantResult> encloseConstant(
     case ConstantId::E: {
         // Eは「保存された10進定数」ではなく exp(1) という数学的定義から生成する。
         // Exp backendが返す区間はTaylor剰余とBigFloat丸めを両方包含している。
-        const RealInterval one = RealInterval::fromRational(Rational{BigInt{1}}, precisionBits);
-        const CertifiedExponentialResult exponential = encloseExp(one, precisionBits);
-        return CertifiedConstantResult{
-            exponential.interval,
-            exponential.termsUsed,
-            precisionBits
-        };
+        static thread_local std::optional<CertifiedConstantResult> cache;
+        return encloseCachedConstant(precisionBits, cache, [](std::size_t bits) {
+            const RealInterval one = RealInterval::fromRational(Rational{BigInt{1}}, bits);
+            const CertifiedExponentialResult exponential = encloseExp(one, bits);
+            return CertifiedConstantResult{
+                exponential.interval,
+                exponential.termsUsed,
+                bits};
+        });
     }
     case ConstantId::Phi: {
         // Phi = (1 + sqrt(5)) / 2。sqrt(5)のcertified enclosureから

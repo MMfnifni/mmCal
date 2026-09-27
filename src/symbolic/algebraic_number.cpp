@@ -18,6 +18,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -870,6 +871,74 @@ findRealRootInFactor(
 
 } // namespace
 
+namespace {
+
+struct RealRootRefinementState final {
+    std::mutex mutex;
+    RationalRootInterval interval;
+    std::vector<Polynomial> sturm;
+    Polynomial slope;
+
+    explicit RealRootRefinementState(RationalRootInterval initial)
+        : interval(std::move(initial)) {}
+};
+
+// Bounded process-local cache keyed by the exact polynomial and real root
+// index. It reuses Sturm and certified intervals even after an expression is
+// reparsed, while retaining no unbounded per-root state. Evicted objects stay
+// alive for any callers currently refining them.
+[[nodiscard]] std::shared_ptr<RealRootRefinementState> realRefinementState(
+    const Polynomial& polynomial,
+    std::size_t index,
+    const RationalRootInterval& initial) {
+    static std::mutex cacheMutex;
+    static std::map<std::pair<Polynomial, std::size_t>,
+                    std::shared_ptr<RealRootRefinementState>> states;
+    std::lock_guard lock(cacheMutex);
+    const auto key = std::pair{polynomial, index};
+    if (const auto found = states.find(key); found != states.end())
+        return found->second;
+    constexpr std::size_t maximumCachedRealRoots = 32;
+    if (states.size() >= maximumCachedRealRoots)
+        states.erase(states.begin());
+    auto state = std::make_shared<RealRootRefinementState>(initial);
+    states.emplace(key, state);
+    return state;
+}
+
+// Interval Newton is an inclusion theorem: when 0 is excluded from P'(X),
+// X intersect (m-P(m)/P'(X)) still contains the unique root in X.
+[[nodiscard]] std::optional<RationalRootInterval> intervalNewtonStep(
+    const Polynomial& slope,
+    const RationalRootInterval& current,
+    const Rational& midpoint,
+    const Rational& value,
+    std::size_t precisionBits) {
+    using namespace approximation;
+    const RealInterval x = RealInterval::fromRationalBounds(
+        current.lower, current.upper, precisionBits);
+    RealInterval derivativeValue = RealInterval::fromRational(slope.back(), precisionBits);
+    for (std::size_t i = slope.size() - 1; i-- > 0;)
+        derivativeValue = add(
+            multiply(derivativeValue, x, precisionBits),
+            RealInterval::fromRational(slope[i], precisionBits), precisionBits);
+    if (derivativeValue.containsZero())
+        return std::nullopt;
+    const RealInterval next = subtract(
+        RealInterval::fromRational(midpoint, precisionBits),
+        divide(RealInterval::fromRational(value, precisionBits),
+               derivativeValue, precisionBits), precisionBits);
+    const Rational lower = std::max(current.lower, next.lower().toRational());
+    const Rational upper = std::min(current.upper, next.upper().toRational());
+    if (upper < lower)
+        throw std::logic_error("Certified root interval Newton excluded its isolating root");
+    if ((upper - lower) * Rational{BigInt{2}} >= current.upper - current.lower)
+        return std::nullopt;
+    return RationalRootInterval{lower, upper};
+}
+
+} // namespace
+
 RealAlgebraicNumber::RealAlgebraicNumber(
     std::vector<Rational> polynomial,
     std::size_t rootIndex,
@@ -978,14 +1047,19 @@ const RationalRootInterval& RealAlgebraicNumber::isolatingInterval() const noexc
 RationalRootInterval RealAlgebraicNumber::refined(std::size_t precisionBits) const {
     evaluation::consumeEvaluationBudget(
         evaluation::EvaluationResource::AlgebraicRefinement);
-    RationalRootInterval result = interval_;
+    const auto state = realRefinementState(polynomial_, rootIndex_, interval_);
+    std::lock_guard lock(state->mutex);
+    RationalRootInterval& result = state->interval;
     if (result.isPoint())
         return result;
     if (result.lower <= Rational{} && result.upper >= Rational{}
-        && evaluate(polynomial_, Rational{}).isZero())
-        return RationalRootInterval{Rational{}, Rational{}};
+        && evaluate(polynomial_, Rational{}).isZero()) {
+        result = RationalRootInterval{Rational{}, Rational{}};
+        return result;
+    }
 
-    const auto sturm = sturmSequence(polynomial_);
+    if (state->slope.empty())
+        state->slope = derivative(polynomial_);
     std::size_t iterations = 0;
     const std::size_t maximumIterations = precisionBits > (std::numeric_limits<std::size_t>::max() - 4096) / 4
         ? std::numeric_limits<std::size_t>::max()
@@ -998,10 +1072,24 @@ RationalRootInterval RealAlgebraicNumber::refined(std::size_t precisionBits) con
             throw std::runtime_error("Algebraic root refinement did not converge");
 
         const Rational midpoint = (result.lower + result.upper) / Rational{BigInt{2}};
-        if (evaluate(polynomial_, midpoint).isZero())
-            return RationalRootInterval{midpoint, midpoint};
+        const Rational value = evaluate(polynomial_, midpoint);
+        if (value.isZero()) {
+            result = RationalRootInterval{midpoint, midpoint};
+            return result;
+        }
 
-        const std::size_t leftRoots = rootsBetween(sturm, result.lower, midpoint);
+        const std::size_t workBits = precisionBits > std::numeric_limits<std::size_t>::max() - 64
+            ? precisionBits : precisionBits + 64;
+        if (const auto narrowed = intervalNewtonStep(
+                state->slope, result, midpoint, value, workBits)) {
+            result = *narrowed;
+            continue;
+        }
+
+        if (state->sturm.empty())
+            state->sturm = sturmSequence(polynomial_);
+        const std::size_t leftRoots = rootsBetween(
+            state->sturm, result.lower, midpoint);
         if (leftRoots == 1)
             result.upper = midpoint;
         else
@@ -2132,6 +2220,7 @@ constexpr std::size_t maximumAlgebraicArithmeticDegree = 16;
     std::vector<Rational> values;
     values.reserve(degreeBound + 1);
     for (std::size_t sample = 0; sample <= degreeBound; ++sample) {
+        evaluation::checkEvaluationCancellation();
         const Rational x{BigInt::fromUnsigned(sample)};
         Polynomial transformed = operation == AlgebraicBinaryOperation::Add
             ? shiftedNegatedArgument(right, x)
@@ -2324,6 +2413,7 @@ using RationalMatrix = std::vector<RationalVector>;
         return std::nullopt;
 
     for (std::size_t degree = 1; degree <= dimension; ++degree) {
+        evaluation::checkEvaluationCancellation();
         current = tensorMultiply(current, element, lhsPolynomial, rhsPolynomial);
         if (auto relation = krylovBasis.append(current))
             return canonicalPolynomial(*relation);
@@ -2455,6 +2545,7 @@ private:
         if (!roots)
             return std::nullopt;
         for (std::size_t bits : std::array<std::size_t, 5>{128,256,512,1024,2048}) {
+            evaluation::checkEvaluationCancellation();
             const RationalComplexDisk target = addDisks(
                 asDisk(lhs, bits), scaleDisk(asDisk(rhs, bits), scale), false);
             std::size_t match = 0;
@@ -2481,6 +2572,7 @@ private:
     if (!roots)
         return std::nullopt;
     for (std::size_t bits : std::array<std::size_t, 5>{128,256,512,1024,2048}) {
+        evaluation::checkEvaluationCancellation();
         const RationalComplexDisk target = addDisks(
             asDisk(lhs, bits), scaleDisk(asDisk(rhs, bits), scale), false);
         std::size_t match = 0;
@@ -2510,6 +2602,7 @@ private:
     const std::size_t dimension = alpha.size();
     constexpr std::int64_t candidates[] = {1, 2, -1, 3, -2, 4, -3};
     for (const std::int64_t multiplier : candidates) {
+        evaluation::checkEvaluationCancellation();
         RationalVector theta(dimension);
         const Rational scale{BigInt{multiplier}};
         for (std::size_t i = 0; i < dimension; ++i)
@@ -2524,6 +2617,7 @@ private:
         current.front() = Rational{BigInt{1}};
         bool basisComplete = true;
         for (std::size_t exponent = 0; exponent < dimension; ++exponent) {
+            evaluation::checkEvaluationCancellation();
             if (powerBasis.append(current)) {
                 basisComplete = false;
                 break;
@@ -2563,6 +2657,33 @@ private:
     RationalVector coefficients(reference.field()->degree());
     coefficients.front() = value;
     return AlgebraicElement::create(reference.field(), std::move(coefficients));
+}
+
+// source = sum c_i*theta^i を，targetGeneratorが表す同じthetaの像へHornerで移す。
+// common-field再構成時に既存要素を再materializeせず座標だけ移送する。
+[[nodiscard]] std::optional<AlgebraicElement> reembedElement(
+    const AlgebraicElement& source,
+    const AlgebraicElement& targetGenerator) {
+    evaluation::checkEvaluationCancellation();
+    const auto zero = rationalFieldElement(targetGenerator, Rational{});
+    if (!zero)
+        return std::nullopt;
+    AlgebraicElement result = *zero;
+    const auto coefficients = source.coefficients();
+    for (auto iterator = coefficients.rbegin(); iterator != coefficients.rend(); ++iterator) {
+        evaluation::checkEvaluationCancellation();
+        auto multiplied = result.multiply(targetGenerator);
+        if (!multiplied)
+            return std::nullopt;
+        auto constant = rationalFieldElement(targetGenerator, *iterator);
+        if (!constant)
+            return std::nullopt;
+        auto added = multiplied->add(*constant);
+        if (!added)
+            return std::nullopt;
+        result = std::move(*added);
+    }
+    return result;
 }
 
 [[nodiscard]] std::optional<AlgebraicElement> fieldOperationElement(
@@ -2741,6 +2862,105 @@ private:
         return std::nullopt;
     return result->withArithmeticElement(
         std::make_shared<const AlgebraicElement>(std::move(element)));
+}
+
+[[nodiscard]] std::optional<PrimitiveElementReduction> primitiveElementReductionFor(
+    const AlgebraicNumber& lhs,
+    const AlgebraicNumber& rhs) {
+    evaluation::checkEvaluationCancellation();
+    Polynomial left(lhs.polynomial().begin(), lhs.polynomial().end());
+    Polynomial right(rhs.polynomial().begin(), rhs.polynomial().end());
+    if (left.size() <= 2 || right.size() <= 2)
+        return std::nullopt;
+    if (!provenIrreducibleOverQ(left) || !provenIrreducibleOverQ(right))
+        return std::nullopt;
+    const std::size_t m = left.size() - 1;
+    const std::size_t n = right.size() - 1;
+    const std::size_t dimension = m * n;
+    if (dimension == 0 || dimension > maximumAlgebraicArithmeticDegree)
+        return std::nullopt;
+    const RationalVector alpha = tensorBasisElement(m, n, 1, 0);
+    const RationalVector beta = tensorBasisElement(m, n, 0, 1);
+    return primitiveElementReduction(alpha, beta, left, right, lhs, rhs);
+}
+
+// Q(beta)=0 and beta=u*alpha+v are proven by comparing every coefficient of
+// Q(x) with u^d P((x-v)/u).  The root index check then proves which embedding
+// of Q is meant; an accidental match between unrelated number fields cannot
+// enter the shared-field arithmetic path.
+[[nodiscard]] std::optional<std::pair<Rational, Rational>> affineRealRootRelation(
+    const AlgebraicNumber& lhs,
+    const AlgebraicNumber& rhs) {
+    if (lhs.domain() != AlgebraicRootDomain::Real
+        || rhs.domain() != AlgebraicRootDomain::Real)
+        return std::nullopt;
+    const Polynomial p(lhs.polynomial().begin(), lhs.polynomial().end());
+    const Polynomial q(rhs.polynomial().begin(), rhs.polynomial().end());
+    if (p.size() != q.size() || p.size() < 4
+        || p.size() - 1 > maximumAlgebraicArithmeticDegree)
+        return std::nullopt;
+    const std::size_t degree = p.size() - 1;
+    const Rational d{BigInt::fromUnsigned(degree)};
+    const Rational coefficientFactor{BigInt::fromUnsigned(degree - 1),
+                                     BigInt::fromUnsigned(2 * degree)};
+    const Rational centeredP = p[degree - 2] - coefficientFactor
+        * p[degree - 1] * p[degree - 1];
+    if (centeredP.isZero())
+        return std::nullopt;
+    const Rational centeredQ = q[degree - 2] - coefficientFactor
+        * q[degree - 1] * q[degree - 1];
+    const auto magnitude = exactRationalSquareRoot(centeredQ / centeredP);
+    if (!magnitude || magnitude->isZero())
+        return std::nullopt;
+
+    for (const Rational& u : std::array<Rational, 2>{*magnitude, -*magnitude}) {
+        const Rational v = (u * p[degree - 1] - q[degree - 1]) / d;
+        Polynomial transformed{Rational{BigInt{1}}};
+        Rational scale = u;
+        for (std::size_t i = degree; i-- > 0;) {
+            Polynomial next(transformed.size() + 1);
+            for (std::size_t j = 0; j < transformed.size(); ++j) {
+                next[j] -= v * transformed[j];
+                next[j + 1] += transformed[j];
+            }
+            next.front() += p[i] * scale;
+            transformed = std::move(next);
+            scale *= u;
+        }
+        if (transformed != q)
+            continue;
+        if (u > Rational{}) {
+            if (lhs.rootIndex() == rhs.rootIndex())
+                return std::pair<Rational, Rational>{u, v};
+        } else {
+            const auto allRealRoots = isolateIntervals(p);
+            if (allRealRoots
+                && rhs.rootIndex() == allRealRoots->size() + 1 - lhs.rootIndex())
+                return std::pair<Rational, Rational>{u, v};
+        }
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<AlgebraicNumber> affineRealRootCombine(
+    const AlgebraicNumber& lhs,
+    const AlgebraicNumber& rhs,
+    AlgebraicBinaryOperation operation) {
+    const auto relation = affineRealRootRelation(lhs, rhs);
+    if (!relation)
+        return std::nullopt;
+    const AlgebraicNumber embeddedLhs = lhs.withGeneratorField();
+    const AlgebraicElement* alpha = embeddedLhs.arithmeticElement();
+    if (!alpha)
+        return std::nullopt;
+    const auto scale = rationalFieldElement(*alpha, relation->first);
+    const auto offset = rationalFieldElement(*alpha, relation->second);
+    const auto scaled = scale ? alpha->multiply(*scale) : std::nullopt;
+    const auto beta = scaled && offset ? scaled->add(*offset) : std::nullopt;
+    const auto combined = beta ? fieldOperationElement(*alpha, *beta, operation)
+                               : std::nullopt;
+    return combined ? materializeFieldElement(*combined, lhs, rhs, operation)
+                    : std::nullopt;
 }
 
 [[nodiscard]] std::optional<AlgebraicNumber> primitiveElementCombine(
@@ -2995,6 +3215,34 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
     const AlgebraicNumber& lhs,
     const AlgebraicNumber& rhs,
     AlgebraicBinaryOperation operation) {
+    evaluation::checkEvaluationCancellation();
+
+    // Q x Q は一般の代数数演算へ上げない。Geometry のexact primitive solverを含め，
+    // 小さい一次系ではこの経路が支配的なので，Root isolation / resultant を一切起動しない。
+    if (const auto left = lhs.exactRationalParts()) {
+        if (const auto right = rhs.exactRationalParts();
+            right && left->second.isZero() && right->second.isZero()) {
+            Rational result;
+            switch (operation) {
+            case AlgebraicBinaryOperation::Add:
+                result = left->first + right->first;
+                break;
+            case AlgebraicBinaryOperation::Subtract:
+                result = left->first - right->first;
+                break;
+            case AlgebraicBinaryOperation::Multiply:
+                result = left->first * right->first;
+                break;
+            case AlgebraicBinaryOperation::Divide:
+                if (right->first.isZero())
+                    return std::nullopt;
+                result = left->first / right->first;
+                break;
+            }
+            return fromRational(result);
+        }
+    }
+
     std::shared_ptr<const AlgebraicElement> leftElement = lhs.arithmeticElement_;
     std::shared_ptr<const AlgebraicElement> rightElement = rhs.arithmeticElement_;
 
@@ -3052,6 +3300,9 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
     if (const auto quadratic = pureQuadraticCombine(lhs, rhs, operation))
         return quadratic;
 
+    if (const auto affine = affineRealRootCombine(lhs, rhs, operation))
+        return affine;
+
     if (const auto reduced = primitiveElementCombine(lhs, rhs, operation))
         return reduced;
 
@@ -3069,6 +3320,91 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
         lhs.domain() == AlgebraicRootDomain::Real && rhs.domain() == AlgebraicRootDomain::Real
         ? AlgebraicRootDomain::Real : AlgebraicRootDomain::Complex;
     return selectResultRoot(result, resultDomain, lhs, rhs, operation);
+}
+
+
+std::optional<std::vector<AlgebraicNumber>> AlgebraicNumber::withCommonArithmeticField(
+    std::span<const AlgebraicNumber> values) {
+    evaluation::checkEvaluationCancellation();
+    std::vector<AlgebraicNumber> result(values.begin(), values.end());
+    if (result.empty())
+        return result;
+
+    std::vector<std::optional<std::pair<Rational, Rational>>> rationalParts;
+    rationalParts.reserve(result.size());
+    std::optional<std::size_t> firstNonRational;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        evaluation::checkEvaluationCancellation();
+        auto exact = result[i].exactRationalParts();
+        rationalParts.push_back(exact);
+        if ((!exact || !exact->second.isZero()) && !firstNonRational)
+            firstNonRational = i;
+    }
+
+    // Qだけなら共通拡大を作る必要がない。combineのQ fast pathをそのまま使う。
+    if (!firstNonRational)
+        return result;
+
+    result[*firstNonRational] = result[*firstNonRational].withGeneratorField();
+    const AlgebraicElement* seed = result[*firstNonRational].arithmeticElement();
+    if (!seed)
+        return std::nullopt;
+
+    std::vector<std::optional<AlgebraicElement>> elements(result.size());
+    elements[*firstNonRational] = *seed;
+    std::shared_ptr<const NumberFieldContext> field = seed->field();
+
+    for (std::size_t i = *firstNonRational + 1; i < result.size(); ++i) {
+        evaluation::checkEvaluationCancellation();
+        if (rationalParts[i] && rationalParts[i]->second.isZero())
+            continue;
+
+        AlgebraicNumber next = result[i].withGeneratorField();
+        const AlgebraicElement* nextElement = next.arithmeticElement();
+        if (nextElement && nextElement->field().get() == field.get()) {
+            elements[i] = *nextElement;
+            result[i] = std::move(next);
+            continue;
+        }
+
+        // 現在のfield generatorと次の値だけでcompositumを一度構成し，
+        // 既存全要素はold thetaの多項式として新fieldへ座標移送する。
+        const auto reduction = primitiveElementReductionFor(field->generator(), result[i]);
+        if (!reduction)
+            return std::nullopt;
+
+        for (std::size_t j = 0; j < i; ++j) {
+            if (!elements[j])
+                continue;
+            auto embedded = reembedElement(*elements[j], reduction->alpha);
+            if (!embedded)
+                return std::nullopt;
+            elements[j] = std::move(*embedded);
+        }
+        elements[i] = reduction->beta;
+        field = reduction->field;
+    }
+
+    // 先頭より前の非Rationalは存在しない。Qは最終fieldへ定数として埋める。
+    const AlgebraicElement* exemplar = nullptr;
+    for (const auto& element : elements)
+        if (element) { exemplar = &*element; break; }
+    if (!exemplar)
+        return std::nullopt;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        evaluation::checkEvaluationCancellation();
+        if (!elements[i]) {
+            if (!rationalParts[i] || !rationalParts[i]->second.isZero())
+                return std::nullopt;
+            auto embedded = rationalFieldElement(*exemplar, rationalParts[i]->first);
+            if (!embedded)
+                return std::nullopt;
+            elements[i] = std::move(*embedded);
+        }
+        result[i] = result[i].withArithmeticElement(
+            std::make_shared<const AlgebraicElement>(std::move(*elements[i])));
+    }
+    return result;
 }
 
 AlgebraicRootDomain AlgebraicNumber::domain() const noexcept {
@@ -3247,6 +3583,14 @@ AlgebraicNumber AlgebraicNumber::withGeneratorField() const {
 }
 
 std::optional<std::pair<Rational, Rational>> AlgebraicNumber::exactRationalParts() const {
+    // 一次実Rootは定義多項式 a0+a1*x=0 から即座にQへ戻せる。
+    // refinementを挟むとQだけの小さい演算を繰り返す箇所で固定費が大きくなる。
+    if (domain() == AlgebraicRootDomain::Real && polynomial().size() == 2
+        && !polynomial()[1].isZero()) {
+        return std::pair<Rational, Rational>{
+            -polynomial()[0] / polynomial()[1], Rational{}};
+    }
+
     // arithmeticElement_はminimal polynomialの既約性を証明できたRootにだけ付与する。
     // したがって実次数>1はRationalではなく，複素次数>2はQ+iQへ退化しない。
     // 高精度refinementで毎回それを再確認する固定費を避ける。

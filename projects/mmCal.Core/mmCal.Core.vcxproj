@@ -149,6 +149,7 @@
     <ClInclude Include="..\..\src\syntax\lowerer.hpp" />
     <ClInclude Include="..\..\src\kernel\kernel_session.hpp" />
     <ClInclude Include="..\..\src\geometry\geometry_session.hpp" />
+    <ClInclude Include="..\..\src\geometry\primitive_circle_constraint_ir.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_id.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_table.hpp" />
     <ClInclude Include="..\..\src\symbols\symbol_registry.hpp" />

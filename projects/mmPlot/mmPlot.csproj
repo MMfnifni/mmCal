@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>mmPlot</AssemblyName>
+    <Version>1.6.1</Version>
     <RootNamespace>mmPlot</RootNamespace>
     <Platforms>x64;x86</Platforms>
     <PlatformTarget Condition="'$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU'">x64</PlatformTarget>

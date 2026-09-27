@@ -24,12 +24,16 @@ struct NumericCircleLineConstraint final {
     double a = 0.0;
     double b = 0.0;
     double c = 0.0;
+    // 同一supportを複数slotへ指定した場合に，独立した接点かどうかを検証する識別子。
+    std::size_t supportIdentity = 0;
 };
 
 struct NumericCircleCircleConstraint final {
     double x = 0.0;
     double y = 0.0;
     double radius = 0.0;
+    // 同一supportを複数slotへ指定した場合に，独立した接点かどうかを検証する識別子。
+    std::size_t supportIdentity = 0;
 };
 
 struct NumericCircleRadiusConstraint final {
@@ -39,6 +43,9 @@ struct NumericCircleRadiusConstraint final {
 struct NumericCircleFormulaConstraint final {
     plot::PlotProgram program;
     mathematics::AngleSemantics angles = mathematics::defaultAngleSemantics();
+    // 0はidentity不明。同一の非zero identityを持つFormula拘束は同じsupportを
+    // 別々の接点で満たす必要がある。GUIで同じFunctionをTT/TTTへ使うための情報。
+    std::size_t supportIdentity = 0;
 };
 
 using NumericCircleConstraint = std::variant<

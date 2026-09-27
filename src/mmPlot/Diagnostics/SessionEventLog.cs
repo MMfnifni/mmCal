@@ -204,7 +204,7 @@ internal sealed class SessionEventLog : IDisposable
             var protocol = hello is null
                 ? $"client {McepProtocol.Major}.{McepProtocol.Minor}"
                 : $"{hello.ProtocolMajor}.{hello.ProtocolMinor}";
-            return $"mmPlot Event Log | mmPlot {appVersion} | mmCal {engineVersion} | MCEP {protocol} | .NET {Environment.Version} | OS :- {DescribeOperatingSystem()} | Machine type :- {DescribeProcessor()}";
+            return $"mmPlot Event Log | mmPlot {appVersion} | mmCal {engineVersion} | MCEP {protocol} | .NET {Environment.Version} \nOS :- {DescribeOperatingSystem()} | Machine type :- {DescribeProcessor()}";
         }
 
         private static string DescribeProcessor()

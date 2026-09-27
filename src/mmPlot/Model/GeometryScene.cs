@@ -26,7 +26,18 @@ public enum GeometryQueryOperation : byte
     FormulaIntersection = 2,
     FormulaGeometryIntersection = 3,
     CircleThreeConstraints = 4,
-    LinearFunctionConstruction = 5
+    LinearFunctionConstruction = 5,
+    CircleCenterTangent = 6,
+    ExplicitLineIntersection = 7,
+    FormulaMaximum = 8,
+    FormulaMinimum = 9,
+    FormulaIsolated = 10,
+    FormulaHole = 11,
+    FormulaVerticalAsymptote = 12,
+    FormulaExtremum = 13,
+    FormulaPointAtX = 14,
+    FormulaDiscontinuity = 15,
+    FormulaAsymptote = 16
 }
 
 public enum LinearFunctionConstraintKind : byte
@@ -62,6 +73,10 @@ public enum CircleThreeConstraintKind : byte
     Tangent = 1,
     Radius = 2
 }
+
+public sealed record CircleCenterTangentInput(
+    ulong CenterPointObjectId,
+    LineSupportInput Support);
 
 public sealed record CircleThreeConstraintInput(
     CircleThreeConstraintKind Kind,
@@ -104,7 +119,8 @@ public enum GeometryValueKind : byte
     Point = 1,
     Segment = 2,
     Line = 3,
-    Circle = 4
+    Circle = 4,
+    CircleWithRadius = 5
 }
 
 public sealed record GeometryScalar(string ExactSource, double? Approximation);
@@ -122,12 +138,16 @@ public sealed record GeometrySegmentGeometry(GeometryPointValue Start, GeometryP
 public sealed record GeometryLineGeometry(GeometryPointValue First, GeometryPointValue Second)
     : GeometryValue(GeometryValueKind.Line);
 
-public sealed record GeometryCircleGeometry(GeometryPointValue Center, GeometryScalar RadiusSquared)
+public sealed record GeometryCircleGeometry(
+    GeometryPointValue Center,
+    GeometryScalar RadiusSquared,
+    GeometryScalar? PositiveRadius = null)
     : GeometryValue(GeometryValueKind.Circle)
 {
-    public double? Radius => RadiusSquared.Approximation is { } value && value >= 0.0
-        ? Math.Sqrt(value)
-        : null;
+    public double? Radius => PositiveRadius?.Approximation
+        ?? (RadiusSquared.Approximation is { } value && value >= 0.0
+            ? Math.Sqrt(value)
+            : null);
 }
 
 public sealed class GeometryObjectSnapshot

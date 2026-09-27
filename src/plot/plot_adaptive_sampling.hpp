@@ -11,6 +11,10 @@
 #include <span>
 #include <vector>
 
+namespace mmcal::evaluation {
+class EvaluationCancellationToken;
+}
+
 namespace mmcal::plot {
 
 struct AdaptiveForcedRefinementSpan final {
@@ -58,7 +62,8 @@ enum class AdaptiveSamplingStatus {
     Success,
     InvalidOptions,
     ProgramInitializationFailed,
-    ResourceLimit
+    ResourceLimit,
+    Cancelled
 };
 
 struct AdaptiveSamplingStatistics final {
@@ -112,6 +117,8 @@ struct AdaptiveSamplingResult final {
     const SampledCurve2D& coarse,
     const PlotViewTransform& transform,
     mathematics::AngleSemantics angles,
-    const AdaptiveSamplingOptions& options = {});
+    const AdaptiveSamplingOptions& options = {},
+    const PlotProgram* sharedProgram = nullptr,
+    const evaluation::EvaluationCancellationToken* cancellation = nullptr);
 
 } // namespace mmcal::plot

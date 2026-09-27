@@ -42,6 +42,9 @@ struct PlotPipelineOptions final {
     // toNormal等，exact primitive自体ではなく最終sample座標列が必要なconsumer向け。
     // 通常描画ではfalseのままにし，Line/Bezier/Ellipse/Arcのexact fast pathを保持する。
     bool forceSampledGeometry = false;
+    // GUIの連続的な再描画では曲線間交点のsemantic anchorを省略できる。
+    // Exportや幾何問い合わせでは既定のtrueを維持する。
+    bool preserveCurveIntersections = true;
 };
 
 enum class PlotPipelineStatus {
@@ -60,7 +63,8 @@ enum class PlotPipelineStatus {
     GraphicsLoweringFailed,
     SvgRenderFailed,
     DomainIntersectionFailed,
-    Cancelled
+    Cancelled,
+    AdaptiveSamplingResourceLimit
 };
 
 struct PlotGeometryPipelineOutput final {

@@ -10,6 +10,7 @@
 #include "mathematics/knowledge_context.hpp"
 #include "mathematics/predicate.hpp"
 #include "numeric/big_int.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
 #include "solver/polynomial_solver.hpp"
@@ -184,6 +185,87 @@ void addLandmark(
     return true;
 }
 
+[[nodiscard]] bool isReciprocalVariablePower(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!builtins.isCallTo(request.expression, BuiltinId::Power)
+        || request.expression.asCall().arguments.size() != 2)
+        return false;
+    const auto& power = request.expression.asCall().arguments;
+    if (!power[0].isSymbol()
+        || !power[0].asSymbol().sameIdentity(request.variable)
+        || !builtins.isCallTo(power[1], BuiltinId::Divide)
+        || power[1].asCall().arguments.size() != 2)
+        return false;
+    const auto& quotient = power[1].asCall().arguments;
+    const auto numerator = expression::exact::realRational(quotient[0]);
+    return numerator && *numerator == Rational{BigInt{1}}
+        && quotient[1].isSymbol()
+        && quotient[1].asSymbol().sameIdentity(request.variable);
+}
+
+[[nodiscard]] std::optional<PlotAnalysis> analyzeReciprocalVariablePower(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    if (!isReciprocalVariablePower(request, builtins))
+        return std::nullopt;
+    const Expr zero = integerExpr(0);
+    const auto lowerSign = compareExact(
+        request.lower, zero, builtins, mathematics, angles, assumptions);
+    const auto upperSign = compareExact(
+        request.upper, zero, builtins, mathematics, angles, assumptions);
+    if (!lowerSign || !upperSign || *lowerSign >= 0)
+        return std::nullopt; // 非負requestは通常の完全domain解析へ渡す。
+
+    PlotAnalysis result;
+    // 負側の実値は x=-1/n, y=(-n)^n (n=1,2,... ) の孤立点だけ。
+    // 画面に明らかに入らない点を除き，無限の点列を有限区間と偽らない。
+    result.domain.coverage = PlotDomainCoverage::Partial;
+    std::optional<Rational> minimum;
+    std::optional<Rational> maximum;
+    if (request.options.plotRange) {
+        minimum = expression::exact::realRational(request.options.plotRange->minimum);
+        maximum = expression::exact::realRational(request.options.plotRange->maximum);
+    }
+    const auto absolute = [](Rational value) {
+        return value < Rational{BigInt{0}} ? -value : value;
+    };
+    const auto magnitudeLimit = minimum && maximum
+        ? std::optional<Rational>{std::max(absolute(*minimum), absolute(*maximum))}
+        : std::nullopt;
+    const std::size_t pointLimit = magnitudeLimit ? maxSymbolicLandmarks : 2;
+    for (std::size_t n = 1; n <= pointLimit; ++n) {
+        const BigInt magnitude = numeric::pow(
+            BigInt{static_cast<std::int64_t>(n)}, n);
+        if (magnitudeLimit && Rational{magnitude} > *magnitudeLimit)
+            break; // n^n は単調増加。これ以降は両符号とも画面外。
+        const BigInt value = (n % 2 == 0) ? magnitude : -magnitude;
+        const Rational ordinate{value};
+        if (minimum && maximum && (ordinate < *minimum || ordinate > *maximum))
+            continue;
+        const Expr point{Number{Rational{
+            BigInt{-1}, BigInt{static_cast<std::int64_t>(n)}}}};
+        if (insideRequestedRange(
+                point, request, builtins, mathematics, angles, assumptions))
+            result.domain.intervals.push_back(PlotInterval{
+                point, PlotEndpointInclusion::Closed,
+                point, PlotEndpointInclusion::Closed});
+    }
+    if (*upperSign > 0) {
+        result.domain.intervals.push_back(PlotInterval{
+            zero, PlotEndpointInclusion::Open,
+            request.upper, PlotEndpointInclusion::Closed});
+        addLandmark(result, zero, PlotLandmarkKind::DomainBoundary);
+        addLandmark(result, zero, PlotLandmarkKind::UndefinedPoint);
+    }
+    if (result.domain.intervals.empty())
+        return std::nullopt;
+    return result;
+}
+
 [[nodiscard]] std::optional<Expr> simplifiedAtPoint(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -234,6 +316,38 @@ void classifyBoundaryCheap(
     if (!definition)
         return;
     const auto& arguments = request.expression.asCall().arguments;
+
+    // A finite summand cannot cancel the divergence of a single pole.  Keep
+    // its classification when a rational function is shifted (1/x+100), so
+    // viewport sampling approaches the pole independently of PlotPoints.
+    if (definition->id == BuiltinId::Add || definition->id == BuiltinId::Subtract) {
+        std::optional<PlotAnalysis> divergent;
+        for (const Expr& argument : arguments) {
+            const auto atPoint = simplifiedAtPoint(
+                argument, request.variable, point,
+                builtins, mathematics, angles, assumptions);
+            if (atPoint && expression::exact::realRational(*atPoint))
+                continue;
+            PlotRequest inner = request;
+            inner.expression = argument;
+            PlotAnalysis child;
+            classifyBoundaryCheap(
+                child, inner, point, builtins, mathematics, angles, assumptions);
+            const bool isDivergent = std::any_of(
+                child.landmarks.begin(), child.landmarks.end(), [](const PlotLandmark& item) {
+                    return item.kind == PlotLandmarkKind::VerticalAsymptote;
+                });
+            if (!isDivergent || divergent)
+                return;
+            divergent = std::move(child);
+        }
+        if (divergent)
+            for (const auto& landmark : divergent->landmarks)
+                if (landmark.kind == PlotLandmarkKind::Pole
+                    || landmark.kind == PlotLandmarkKind::VerticalAsymptote)
+                    addLandmark(analysis, point, landmark.kind);
+        return;
+    }
 
     if ((definition->id == BuiltinId::Log
             || definition->id == BuiltinId::Log2
@@ -2090,37 +2204,53 @@ struct PeriodicUndefinedPoint final {
     if (!slope || slope->isZero())
         return false;
 
-    auto endpointAngle = [&](const Expr& endpoint) {
+    auto endpointTurns = [&](const Expr& endpoint) {
         Expr value = symbolic::substituteSymbol(phase, request.variable, endpoint);
         value = solver::simplifyForSolve(
             std::move(value), builtins, mathematics, angles, assumptions);
-        return mathematics::extractExactAngle(value, builtins, mathematics, angles);
+        return certifiedTurnBounds(value, builtins, mathematics, angles);
     };
-    const auto firstAngle = endpointAngle(request.lower);
-    const auto secondAngle = endpointAngle(request.upper);
-    if (!firstAngle || !secondAngle)
+    const auto firstEndpoint = endpointTurns(request.lower);
+    const auto secondEndpoint = endpointTurns(request.upper);
+    if (!firstEndpoint || !secondEndpoint)
         return false;
 
-    const Rational lowerTurns = std::min(firstAngle->turns, secondAngle->turns);
-    const Rational upperTurns = std::max(firstAngle->turns, secondAngle->turns);
+    const Rational lowerTurns = std::min(firstEndpoint->lower, secondEndpoint->lower);
+    const Rational upperTurns = std::max(firstEndpoint->upper, secondEndpoint->upper);
     const Rational firstKValue = (lowerTurns - poleBaseTurns) * Rational{BigInt{2}};
     const Rational lastKValue = (upperTurns - poleBaseTurns) * Rational{BigInt{2}};
     const BigInt firstK = ceilRational(firstKValue);
     const BigInt lastK = floorRational(lastKValue);
 
     for (BigInt k = firstK; k <= lastK; k += BigInt{1}) {
+        if (points.size() >= maxSymbolicLandmarks)
+            return false;
         const Rational turns = poleBaseTurns + Rational{k, BigInt{2}};
-        const Rational deltaTurns = turns - firstAngle->turns;
-        Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
-        delta = mathematics::scaleExactExpression(
-            Rational{BigInt{1}} / *slope, std::move(delta), builtins);
-        Expr position = Expr::call(
-            builtins.symbol(BuiltinId::Add),
-            std::vector<Expr>{request.lower, std::move(delta)});
+        Expr position = integerExpr(0);
+        if (firstEndpoint->exact && secondEndpoint->exact) {
+            const Rational deltaTurns = turns - *firstEndpoint->exact;
+            Expr delta = angleFromTurns(deltaTurns, builtins, mathematics, angles);
+            delta = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(delta), builtins);
+            position = Expr::call(builtins.symbol(BuiltinId::Add),
+                std::vector<Expr>{request.lower, std::move(delta)});
+        }
+        else {
+            Expr target = angleFromTurns(turns, builtins, mathematics, angles);
+            position = Expr::call(builtins.symbol(BuiltinId::Subtract),
+                std::vector<Expr>{std::move(target), affine->coefficient(0)});
+            position = mathematics::scaleExactExpression(
+                Rational{BigInt{1}} / *slope, std::move(position), builtins);
+        }
         position = solver::simplifyForSolve(
             std::move(position), builtins, mathematics, angles, assumptions);
-        if (!insideRequestedRange(
-                position, request, builtins, mathematics, angles, assumptions))
+        const auto toLower = compareExact(
+            position, request.lower, builtins, mathematics, angles, assumptions);
+        const auto toUpper = compareExact(
+            position, request.upper, builtins, mathematics, angles, assumptions);
+        if (!toLower || !toUpper)
+            return false;
+        if (*toLower < 0 || *toUpper > 0)
             continue;
         if (!mergePeriodicUndefinedPoint(
                 points, std::move(position), builtins, mathematics, angles, assumptions))
@@ -2292,6 +2422,7 @@ struct PeriodicUndefinedPoint final {
         return std::nullopt;
 
     const Expr* argument = nullptr;
+    const Expr* additionalDenominatorFactor = nullptr;
     Rational poleBaseTurns;
     bool directPeriodicPole = false;
 
@@ -2322,15 +2453,33 @@ struct PeriodicUndefinedPoint final {
     if (!argument && builtins.isCallTo(request.expression, BuiltinId::Divide)
         && request.expression.asCall().arguments.size() == 2) {
         const Expr& denominator = request.expression.asCall().arguments[1];
-        if (denominator.isCall() && denominator.asCall().arguments.size() == 1) {
-            if (const auto* definition = builtins.find(denominator.asCall().head)) {
+        const Expr* periodicFactor = &denominator;
+        if (builtins.isCallTo(denominator, BuiltinId::Multiply)
+            && denominator.asCall().arguments.size() == 2) {
+            const auto& factors = denominator.asCall().arguments;
+            const auto isTrig = [&](const Expr& candidate) {
+                return candidate.isCall() && candidate.asCall().arguments.size() == 1
+                    && (builtins.isCallTo(candidate, BuiltinId::Sin)
+                        || builtins.isCallTo(candidate, BuiltinId::Cos));
+            };
+            if (isTrig(factors[0])) {
+                periodicFactor = &factors[0];
+                additionalDenominatorFactor = &factors[1];
+            }
+            else if (isTrig(factors[1])) {
+                periodicFactor = &factors[1];
+                additionalDenominatorFactor = &factors[0];
+            }
+        }
+        if (periodicFactor->isCall() && periodicFactor->asCall().arguments.size() == 1) {
+            if (const auto* definition = builtins.find(periodicFactor->asCall().head)) {
                 if (definition->id == BuiltinId::Sin) {
                     poleBaseTurns = Rational{};
-                    argument = &denominator.asCall().arguments.front();
+                    argument = &periodicFactor->asCall().arguments.front();
                 }
                 else if (definition->id == BuiltinId::Cos) {
                     poleBaseTurns = Rational{BigInt{1}, BigInt{4}};
-                    argument = &denominator.asCall().arguments.front();
+                    argument = &periodicFactor->asCall().arguments.front();
                 }
             }
         }
@@ -2346,6 +2495,30 @@ struct PeriodicUndefinedPoint final {
     const auto slope = expression::exact::realRational(affine->coefficient(1));
     if (!slope || slope->isZero())
         return std::nullopt;
+
+    // The other factor must have a provably finite set of zeros.  Otherwise
+    // the periodic cuts alone would incorrectly claim a complete domain.
+    std::optional<Expr> additionalZero;
+    if (additionalDenominatorFactor) {
+        const auto other = symbolic::toExpressionPolynomial(
+            *additionalDenominatorFactor, request.variable,
+            builtins, mathematics, angles, {.maximumDegree = 1, .maximumTerms = 8});
+        if (!other || other->degree() > 1)
+            return std::nullopt;
+        const auto intercept = expression::exact::realRational(other->coefficient(0));
+        if (!intercept)
+            return std::nullopt;
+        if (other->degree() == 0) {
+            if (intercept->isZero())
+                return std::nullopt;
+        }
+        else {
+            const auto otherSlope = expression::exact::realRational(other->coefficient(1));
+            if (!otherSlope || otherSlope->isZero())
+                return std::nullopt;
+            additionalZero = Expr{numeric::Number{-*intercept / *otherSlope}};
+        }
+    }
 
     // request端点をargument-spaceへ写す。Piの有理倍ならexact turn，
     // 一般の有限数値端点ならcertified turn boundsを共通helperから得る。
@@ -2492,7 +2665,95 @@ struct PeriodicUndefinedPoint final {
         result.domain.intervals.push_back(PlotInterval{
             current, currentInclusion, request.upper, PlotEndpointInclusion::Closed});
     }
+
+    if (additionalZero && insideRequestedRange(
+            *additionalZero, request, builtins, mathematics, angles, assumptions)) {
+        if (!splitDomainAtOpenCuts(result, {{*additionalZero}},
+                builtins, mathematics, angles, assumptions))
+            return std::nullopt;
+        Expr numeratorAtZero = symbolic::substituteSymbol(
+            request.expression.asCall().arguments[0], request.variable, *additionalZero);
+        numeratorAtZero = solver::simplifyForSolve(
+            std::move(numeratorAtZero), builtins, mathematics, angles, assumptions);
+        const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+        if (knowledge.prove(mathematics::relation(
+                RelationKind::NotEqual, numeratorAtZero, integerExpr(0))) == TruthValue::True) {
+            addLandmark(result, *additionalZero, PlotLandmarkKind::Pole);
+            addLandmark(result, *additionalZero, PlotLandmarkKind::VerticalAsymptote);
+        }
+    }
     return result;
+}
+
+[[nodiscard]] std::optional<PlotAnalysis> analyzeAffineGammaPoles(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    if (!builtins.isCallTo(request.expression, BuiltinId::Gamma)
+        || request.expression.asCall().arguments.size() != 1)
+        return std::nullopt;
+    const Expr& argument = request.expression.asCall().arguments.front();
+    const auto affine = symbolic::toExpressionPolynomial(
+        argument, request.variable, builtins, mathematics, angles,
+        {.maximumDegree = 1, .maximumTerms = 8});
+    if (!affine || affine->degree() != 1)
+        return std::nullopt;
+    const auto slope = expression::exact::realRational(affine->coefficient(1));
+    const auto intercept = expression::exact::realRational(affine->coefficient(0));
+    if (!slope || slope->isZero() || !intercept)
+        return std::nullopt;
+
+    const auto phaseBounds = [&](const Expr& endpoint) {
+        const Expr at = symbolic::substituteSymbol(argument, request.variable, endpoint);
+        return certifiedConstantBounds(at, builtins, mathematics, angles);
+    };
+    const auto lower = phaseBounds(request.lower);
+    const auto upper = phaseBounds(request.upper);
+    if (!lower || !upper)
+        return std::nullopt;
+    const Rational firstBound = std::min(lower->first, upper->first);
+    const Rational lastBound = std::max(lower->second, upper->second);
+    const BigInt first = ceilRational(firstBound);
+    const BigInt last = std::min(floorRational(lastBound), BigInt{0});
+    std::vector<PeriodicUndefinedPoint> cuts;
+    for (BigInt integer = first; integer <= last; integer += BigInt{1}) {
+        if (cuts.size() >= maxSymbolicLandmarks)
+            return std::nullopt;
+        const Expr point{numeric::Number{(Rational{integer} - *intercept) / *slope}};
+        const auto toLower = compareExact(
+            point, request.lower, builtins, mathematics, angles, assumptions);
+        const auto toUpper = compareExact(
+            point, request.upper, builtins, mathematics, angles, assumptions);
+        if (!toLower || !toUpper)
+            return std::nullopt;
+        if (*toLower >= 0 && *toUpper <= 0)
+            cuts.push_back({point});
+    }
+
+    PlotAnalysis analysis = makeInitialPlotAnalysis(request);
+    analysis.domain.coverage = PlotDomainCoverage::Complete;
+    if (!splitDomainAtOpenCuts(
+            analysis, cuts, builtins, mathematics, angles, assumptions))
+        return std::nullopt;
+    for (const auto& cut : cuts) {
+        addLandmark(analysis, cut.position, PlotLandmarkKind::Pole);
+        addLandmark(analysis, cut.position, PlotLandmarkKind::VerticalAsymptote);
+    }
+    return analysis;
+}
+
+[[nodiscard]] bool containsGamma(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins) {
+    if (!expression.isCall())
+        return false;
+    if (builtins.isCallTo(expression, BuiltinId::Gamma))
+        return true;
+    for (const Expr& argument : expression.asCall().arguments)
+        if (containsGamma(argument, builtins))
+            return true;
+    return false;
 }
 
 } // namespace
@@ -2533,9 +2794,47 @@ PlotAnalysis analyzePlotRequest(
             request, builtins, mathematics, angles, realAssumptions))
         return *constrained;
 
+    // A positive integer power has exactly the same real domain and poles as
+    // its base.  In particular tan[x]^2 must retain tan's exact periodic cuts.
+    if (builtins.isCallTo(request.expression, BuiltinId::Power)
+        && request.expression.asCall().arguments.size() == 2) {
+        const auto& arguments = request.expression.asCall().arguments;
+        const auto exponent = expression::exact::realRational(arguments[1]);
+        if (exponent && exponent->isInteger()
+            && exponent->numerator() > BigInt{0}) {
+            PlotRequest base = request;
+            base.expression = arguments[0];
+            if (builtins.isCallTo(base.expression, BuiltinId::Tan)
+                || builtins.isCallTo(base.expression, BuiltinId::Cot)
+                || builtins.isCallTo(base.expression, BuiltinId::Sec)
+                || builtins.isCallTo(base.expression, BuiltinId::Csc)
+                || builtins.isCallTo(base.expression, BuiltinId::Tanc)) {
+                if (auto periodicPower = analyzeAffinePeriodicPoles(
+                        base, builtins, mathematics, angles, infinitySymbol, realAssumptions))
+                    return *periodicPower;
+            }
+        }
+    }
+
     if (auto periodic = analyzeAffinePeriodicPoles(
             request, builtins, mathematics, angles, infinitySymbol, realAssumptions))
         return *periodic;
+
+    if (auto gamma = analyzeAffineGammaPoles(
+            request, builtins, mathematics, angles, realAssumptions))
+        return *gamma;
+
+    // The Gamma opcode is available, but a nested/non-affine argument requires
+    // a separate proof of every nonpositive integer preimage before sampling.
+    if (containsGamma(request.expression, builtins)) {
+        PlotAnalysis unresolved = makeInitialPlotAnalysis(request);
+        unresolved.samplingSafety = PlotSamplingSafety::UnsupportedDiscontinuity;
+        return unresolved;
+    }
+
+    if (auto reciprocalPower = analyzeReciprocalVariablePower(
+            request, builtins, mathematics, angles, realAssumptions))
+        return *reciprocalPower;
 
     PlotAnalysis result = makeInitialPlotAnalysis(request);
     const solver::RealDomainAnalysis realDomain = solver::analyzeRealDomain(

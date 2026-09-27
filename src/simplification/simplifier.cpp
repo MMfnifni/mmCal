@@ -17,6 +17,7 @@
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
+#include "symbolic/algebraic_expression.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -109,6 +110,15 @@ using numeric::RealNumber;
     return real.asInteger();
 }
 
+[[nodiscard]] std::optional<BigInt> exactInteger(const Expr& expression) {
+    if (!expression.isNumber() || !expression.asNumber().isReal())
+        return std::nullopt;
+    const RealNumber& real = expression.asNumber().asReal();
+    if (!real.isInteger())
+        return std::nullopt;
+    return real.asInteger();
+}
+
 [[nodiscard]] bool isMathematicalConstant(
     const Expr& expression,
     const mathematics::MathRegistry& mathematics,
@@ -117,6 +127,181 @@ using numeric::RealNumber;
         return false;
     const auto* definition = mathematics.findConstant(id);
     return definition && expression.asSymbol().sameIdentity(definition->symbol);
+}
+
+[[nodiscard]] bool boundedPhiAlgebraicExpression(
+    const Expr& expression,
+    const SimplificationContext& context,
+    std::size_t& remainingNodes,
+    std::size_t& phiAtoms) {
+    constexpr std::size_t maximumPhiAtoms = 2;
+    if (remainingNodes == 0)
+        return false;
+    --remainingNodes;
+
+    if (expression.isNumber())
+        return true;
+    if (expression.isSymbol()) {
+        if (!isMathematicalConstant(
+                expression, context.mathematics, mathematics::ConstantId::Phi))
+            return false;
+        ++phiAtoms;
+        return phiAtoms <= maximumPhiAtoms;
+    }
+    if (!expression.isCall())
+        return false;
+
+    const auto* definition = context.builtins.find(expression.asCall().head);
+    if (!definition)
+        return false;
+    const auto& arguments = expression.asCall().arguments;
+    switch (definition->id) {
+    case BuiltinId::Negate:
+        return arguments.size() == 1
+            && boundedPhiAlgebraicExpression(
+                arguments[0], context, remainingNodes, phiAtoms);
+    case BuiltinId::Add:
+    case BuiltinId::Multiply:
+        if (arguments.empty())
+            return false;
+        for (const Expr& argument : arguments)
+            if (!boundedPhiAlgebraicExpression(
+                    argument, context, remainingNodes, phiAtoms))
+                return false;
+        return true;
+    case BuiltinId::Subtract:
+    case BuiltinId::Divide:
+        return arguments.size() == 2
+            && boundedPhiAlgebraicExpression(
+                arguments[0], context, remainingNodes, phiAtoms)
+            && boundedPhiAlgebraicExpression(
+                arguments[1], context, remainingNodes, phiAtoms);
+    case BuiltinId::Power: {
+        if (arguments.size() != 2)
+            return false;
+        const auto exponent = exactInteger(arguments[1]);
+        if (!exponent)
+            return false;
+        const auto magnitude = numeric::tryToUint64(exponent->abs());
+        return magnitude && *magnitude <= 32
+            && boundedPhiAlgebraicExpression(
+                arguments[0], context, remainingNodes, phiAtoms);
+    }
+    default:
+        // Radical/Root materialization belongs to their lightweight normalizers.
+        // Sending every exact radical through the general algebraic backend causes
+        // avoidable cliffs in exact FFT and linear-algebra workloads.
+        return false;
+    }
+}
+
+[[nodiscard]] std::optional<Expr> collapseExactPhiRational(
+    const Expr& expression,
+    const SimplificationContext& context) {
+    constexpr std::size_t maximumNodes = 64;
+    std::size_t remainingNodes = maximumNodes;
+    std::size_t phiAtoms = 0;
+    if (!boundedPhiAlgebraicExpression(
+            expression, context, remainingNodes, phiAtoms)
+        || phiAtoms == 0)
+        return std::nullopt;
+
+    try {
+        const auto algebraic = symbolic::exactAlgebraicValue(
+            expression, context.builtins, context.mathematics);
+        if (!algebraic)
+            return std::nullopt;
+        const auto exact = algebraic->exactRationalParts();
+        if (!exact)
+            return std::nullopt;
+        if (exact->second.isZero())
+            return Expr{Number{exact->first}};
+        return Expr{Number::complex(
+            RealNumber{exact->first}, RealNumber{exact->second})};
+    }
+    catch (const error::CalcError& exception) {
+        if (exception.type() == error::CalcErrorType::ResourceLimit)
+            return std::nullopt;
+        throw;
+    }
+}
+
+[[nodiscard]] bool boundedExactOrderingExpression(
+    const Expr& expression,
+    const SimplificationContext& context,
+    std::size_t& remainingNodes,
+    std::size_t& radicalAtoms) {
+    constexpr std::size_t maximumRadicalAtoms = 4;
+    if (remainingNodes == 0)
+        return false;
+    --remainingNodes;
+
+    if (expression.isNumber())
+        return true;
+    if (expression.isSymbol())
+        return isMathematicalConstant(
+            expression, context.mathematics, mathematics::ConstantId::Phi);
+    if (!expression.isCall())
+        return false;
+
+    const auto* definition = context.builtins.find(expression.asCall().head);
+    if (!definition)
+        return false;
+    const auto& arguments = expression.asCall().arguments;
+    switch (definition->id) {
+    case BuiltinId::Negate:
+        return arguments.size() == 1
+            && boundedExactOrderingExpression(
+                arguments[0], context, remainingNodes, radicalAtoms);
+    case BuiltinId::Add:
+    case BuiltinId::Multiply:
+        if (arguments.empty())
+            return false;
+        for (const Expr& argument : arguments)
+            if (!boundedExactOrderingExpression(
+                    argument, context, remainingNodes, radicalAtoms))
+                return false;
+        return true;
+    case BuiltinId::Subtract:
+    case BuiltinId::Divide:
+        return arguments.size() == 2
+            && boundedExactOrderingExpression(
+                arguments[0], context, remainingNodes, radicalAtoms)
+            && boundedExactOrderingExpression(
+                arguments[1], context, remainingNodes, radicalAtoms);
+    case BuiltinId::Power: {
+        if (arguments.size() != 2)
+            return false;
+        const auto exponent = exactInteger(arguments[1]);
+        if (!exponent)
+            return false;
+        const auto magnitude = numeric::tryToUint64(exponent->abs());
+        return magnitude && *magnitude <= 16
+            && boundedExactOrderingExpression(
+                arguments[0], context, remainingNodes, radicalAtoms);
+    }
+    case BuiltinId::Sqrt:
+    case BuiltinId::Cbrt:
+        if (arguments.size() != 1 || radicalAtoms >= maximumRadicalAtoms)
+            return false;
+        ++radicalAtoms;
+        return boundedExactOrderingExpression(
+            arguments[0], context, remainingNodes, radicalAtoms);
+    default:
+        // In particular, do not materialize arbitrary-degree cached Root values merely
+        // to answer a local Abs/Sign query.
+        return false;
+    }
+}
+
+[[nodiscard]] bool shouldProbeExactOrdering(
+    const Expr& expression,
+    const SimplificationContext& context) {
+    constexpr std::size_t maximumNodes = 48;
+    std::size_t remainingNodes = maximumNodes;
+    std::size_t radicalAtoms = 0;
+    return boundedExactOrderingExpression(
+        expression, context, remainingNodes, radicalAtoms);
 }
 
 void sortCanonical(std::vector<Expr>& expressions) {
@@ -643,6 +828,116 @@ void collectProductParts(
     return buildProductNormalForm(std::move(parts), builtins);
 }
 
+[[nodiscard]] std::optional<Rational> positiveRationalSquareRootRadicand(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!isHead(expression, builtins, BuiltinId::Sqrt)
+        || expression.asCall().arguments.size() != 1)
+        return std::nullopt;
+    const auto radicand = expression::exact::realRational(
+        expression.asCall().arguments.front());
+    if (!radicand || *radicand <= Rational{BigInt{0}})
+        return std::nullopt;
+    return radicand;
+}
+
+[[nodiscard]] std::optional<Expr> combinePositiveRationalSquareRoots(
+    const std::vector<Expr>& arguments,
+    const evaluation::BuiltinRegistry& builtins) {
+    Rational combinedRadicand{BigInt{1}};
+    std::size_t radicalCount = 0;
+    std::vector<Expr> factors;
+    factors.reserve(arguments.size());
+    for (const Expr& argument : arguments) {
+        const auto radicand = positiveRationalSquareRootRadicand(argument, builtins);
+        if (!radicand) {
+            factors.push_back(argument);
+            continue;
+        }
+        combinedRadicand *= *radicand;
+        ++radicalCount;
+    }
+    if (radicalCount < 2)
+        return std::nullopt;
+    factors.push_back(Expr::call(
+        builtins.symbol(BuiltinId::Sqrt),
+        {Expr{Number{combinedRadicand}}}));
+    return canonicalMultiply(factors, builtins);
+}
+
+[[nodiscard]] Expr positiveIntegerPowerExpression(
+    const Expr& base,
+    const BigInt& exponent,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (exponent == BigInt{1})
+        return base;
+    return Expr::call(
+        builtins.symbol(BuiltinId::Power), {base, Expr{Number{exponent}}});
+}
+
+[[nodiscard]] std::optional<Expr> principalSquareRootIntegerPower(
+    const Expr& base,
+    const BigInt& exponent,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!isHead(base, builtins, BuiltinId::Sqrt)
+        || base.asCall().arguments.size() != 1
+        || exponent.isZero()
+        || exponent == BigInt{1})
+        return std::nullopt;
+
+    const Expr& radicand = base.asCall().arguments.front();
+    const bool negative = exponent.isNegative();
+    const BigInt magnitude = exponent.abs();
+    const bool odd = !(magnitude % BigInt{2}).isZero();
+    const BigInt pairedPower = magnitude / BigInt{2};
+
+    Expr reduced = base;
+    if (pairedPower.isZero()) {
+        reduced = base;
+    }
+    else {
+        Expr rationalPart = positiveIntegerPowerExpression(
+            radicand, pairedPower, builtins);
+        if (!odd)
+            reduced = std::move(rationalPart);
+        else
+            reduced = Expr::call(
+                builtins.symbol(BuiltinId::Multiply),
+                {std::move(rationalPart), base});
+    }
+
+    if (!negative)
+        return reduced;
+    return Expr::call(
+        builtins.symbol(BuiltinId::Divide),
+        {integerExpr(1), std::move(reduced)});
+}
+
+[[nodiscard]] std::optional<Expr> signedBaseIntegerPower(
+    const Expr& base,
+    const BigInt& exponent,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!isHead(base, builtins, BuiltinId::Negate)
+        || base.asCall().arguments.size() != 1
+        || exponent.isZero())
+        return std::nullopt;
+
+    const Expr& unsignedBase = base.asCall().arguments.front();
+    const BigInt magnitude = exponent.abs();
+    const bool odd = !(magnitude % BigInt{2}).isZero();
+    Expr magnitudePower = positiveIntegerPowerExpression(
+        unsignedBase, magnitude, builtins);
+    Expr result = exponent.isNegative()
+        ? Expr::call(
+            builtins.symbol(BuiltinId::Divide),
+            {integerExpr(1), std::move(magnitudePower)})
+        : std::move(magnitudePower);
+    if (!odd)
+        return result;
+    return Expr::call(
+        builtins.symbol(BuiltinId::Negate), {std::move(result)});
+}
+
 
 [[nodiscard]] const std::vector<Expr>* hypergeometric1F1Arguments(
     const Expr& expression,
@@ -882,6 +1177,9 @@ struct PositiveIntegerPower final {
     const auto& arguments = expression.asCall().arguments;
     const mathematics::KnowledgeContext knowledge = context.knowledge();
 
+    if (const auto exact = collapseExactPhiRational(expression, context))
+        return *exact;
+
     switch (definition->id) {
     case BuiltinId::Add: {
         Expr canonical = canonicalAdd(arguments, context);
@@ -901,6 +1199,9 @@ struct PositiveIntegerPower final {
                     && !provablyDefined(argument, context))
                     return expression;
         }
+        if (const auto radicals = combinePositiveRationalSquareRoots(
+                arguments, context.builtins))
+            return *radicals;
         return canonicalMultiply(arguments, context.builtins);
 
     case BuiltinId::Subtract: {
@@ -1096,6 +1397,14 @@ struct PositiveIntegerPower final {
                     value = Number{BigInt{1}} / value;
                 return Expr{std::move(value)};
             }
+        }
+        if (const auto exponent = exactInteger(arguments[1])) {
+            if (const auto signedPower = signedBaseIntegerPower(
+                    arguments[0], *exponent, context.builtins))
+                return *signedPower;
+            if (const auto squareRootPower = principalSquareRootIntegerPower(
+                    arguments[0], *exponent, context.builtins))
+                return *squareRootPower;
         }
         // (a^m)^n=a^(mn) はm,nが正のexact integerなら複素数全体で安全。
         // 一般複素指数には拡張せず，Powerのbranch semanticsを保持する。
@@ -1351,6 +1660,29 @@ struct PositiveIntegerPower final {
         }
 
         const mathematics::ValueFacts facts = knowledge.facts(input);
+        if (provablyDefined(input, context)
+            && shouldProbeExactOrdering(input, context)) {
+            if (knowledge.prove(mathematics::relation(
+                    RelationKind::Equal, input, integerExpr(0))) == TruthValue::True)
+                return integerExpr(0);
+            if (knowledge.prove(mathematics::relation(
+                    RelationKind::GreaterEqual, input, integerExpr(0))) == TruthValue::True)
+                return input;
+            if (knowledge.prove(mathematics::relation(
+                    RelationKind::LessEqual, input, integerExpr(0))) == TruthValue::True) {
+                // Abs[a-b]で符号だけが確定した場合は，全体Negateを増やさず
+                // -a+bへ局所的に平坦化する。一般のNegate[Subtract]規則にはしない。
+                if (isHead(input, context.builtins, BuiltinId::Subtract)
+                    && input.asCall().arguments.size() == 2) {
+                    return Expr::call(context.builtins.symbol(BuiltinId::Add), {
+                        Expr::call(context.builtins.symbol(BuiltinId::Negate), {
+                            input.asCall().arguments[0]}),
+                        input.asCall().arguments[1]});
+                }
+                return Expr::call(
+                    context.builtins.symbol(BuiltinId::Negate), {input});
+            }
+        }
         if (facts.sign == mathematics::RealSign::Zero)
             return integerExpr(0);
         if (facts.isProvablyReal()) {
@@ -1394,6 +1726,17 @@ struct PositiveIntegerPower final {
 
         const mathematics::ValueFacts facts = knowledge.facts(input);
         if (provablyDefined(input, context)) {
+            if (shouldProbeExactOrdering(input, context)) {
+                if (knowledge.prove(mathematics::relation(
+                        RelationKind::Equal, input, integerExpr(0))) == TruthValue::True)
+                    return integerExpr(0);
+                if (knowledge.prove(mathematics::relation(
+                        RelationKind::Greater, input, integerExpr(0))) == TruthValue::True)
+                    return integerExpr(1);
+                if (knowledge.prove(mathematics::relation(
+                        RelationKind::Less, input, integerExpr(0))) == TruthValue::True)
+                    return integerExpr(-1);
+            }
             if (facts.sign == mathematics::RealSign::Zero)
                 return integerExpr(0);
             if (facts.sign == mathematics::RealSign::Positive)

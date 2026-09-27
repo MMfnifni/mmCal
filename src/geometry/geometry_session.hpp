@@ -32,11 +32,14 @@ struct ExactLine2D final {
     ExactPoint2D second;
 };
 
-// Circleは半径そのものではなくr^2を保持する。平方根を導入せず，
-// 交点・接線等の後続exact geometryでそのまま利用できる。
+// Circleは交点等で平方根を避けるためr^2を主値として保持する。
+// construction/queryが正のrそのものを既にexactに持つ場合だけpositiveRadiusへcacheする。
+// これにより3拘束円をdocument化するとき，sqrt[expanded r^2]を再構成して
+// 高価な代数数処理へ戻る必要がない。
 struct ExactCircle2D final {
     ExactPoint2D center;
     expression::Expr radiusSquared;
+    std::optional<expression::Expr> positiveRadius = std::nullopt;
 };
 
 using GeometryValue = std::variant<ExactPoint2D, ExactSegment2D, ExactLine2D, ExactCircle2D>;
@@ -182,6 +185,13 @@ using CircleThreeConstraint = std::variant<
     const expression::Expr& expression,
     const evaluation::BuiltinRegistry& builtins);
 
+// q in Q(sqrt(r)) が同じ二次体の完全平方なら，principal sqrt(q) を
+// u+v*sqrt(r) のcanonical exact式へ戻す。例: sqrt(9-4sqrt(2)) -> -1+2sqrt(2)。
+[[nodiscard]] std::optional<expression::Expr> canonicalQuadraticSurdSquareRootExpression(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics);
+
 // GUI documentとは独立したexact geometry評価session。
 // object IDとdefinitionはfrontendがsource of truthとして保持し，このsessionは
 // dependency graphとcanonical exact valueのcacheだけを持つ。
@@ -264,9 +274,23 @@ public:
     [[nodiscard]] GeometryQueryResult intersections(
         const GeometryValue& first,
         const GeometryValue& second) const;
+    [[nodiscard]] GeometryQueryResult lineThroughPoints(
+        const ExactPoint2D& first,
+        const ExactPoint2D& second) const;
     [[nodiscard]] GeometryQueryResult tangentsThroughPoint(
         GeometryObjectId point,
         GeometryObjectId circle) const;
+    // LinearFunctionConstruction用のprimitive exact経路。document IDへ依存せず，
+    // 既にlower済みのPoint/Circleから直接finite line候補を構成する。
+    [[nodiscard]] GeometryQueryResult tangentsThroughPoint(
+        const ExactPoint2D& point,
+        const ExactCircle2D& circle) const;
+    [[nodiscard]] GeometryQueryResult commonTangents(
+        const ExactCircle2D& first,
+        const ExactCircle2D& second) const;
+    [[nodiscard]] GeometryQueryResult circlesFromCenterAndTangent(
+        GeometryObjectId center,
+        const GeometryValue& support) const;
     [[nodiscard]] GeometryQueryResult circlesFromThreeConstraints(
         const std::array<CircleThreeConstraint, 3>& constraints) const;
 

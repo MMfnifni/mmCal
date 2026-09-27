@@ -15,6 +15,19 @@ struct AlgebraTransformOptions final {
     std::size_t maximumExpandedTerms = 4096;
 };
 
+struct AlgebraTransformResult final {
+    expression::Expr expression;
+    // trueなら結果が入力と同じでも「既に展開済み」ではなく，項数上限で保持された。
+    bool heldForResourceLimit = false;
+};
+
+[[nodiscard]] AlgebraTransformResult expandExpressionDetailed(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    AlgebraTransformOptions options = {});
+
 [[nodiscard]] expression::Expr expandExpression(
     const expression::Expr& expression,
     const evaluation::BuiltinRegistry& builtins,

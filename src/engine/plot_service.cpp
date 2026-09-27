@@ -477,6 +477,7 @@ void writeSegment(PayloadWriter& writer, const plot::PlotSceneSegment& segment) 
     case plot::PlotPipelineStatus::RangeEstimationFailed: return "RangeEstimationFailed";
     case plot::PlotPipelineStatus::ViewTransformFailed: return "ViewTransformFailed";
     case plot::PlotPipelineStatus::AdaptiveSamplingFailed: return "AdaptiveSamplingFailed";
+    case plot::PlotPipelineStatus::AdaptiveSamplingResourceLimit: return "AdaptiveSamplingResourceLimit";
     case plot::PlotPipelineStatus::IntersectionFailed: return "IntersectionFailed";
     case plot::PlotPipelineStatus::SceneBuildFailed: return "SceneBuildFailed";
     case plot::PlotPipelineStatus::AxisLayoutFailed: return "AxisLayoutFailed";
@@ -575,6 +576,10 @@ Frame PlotService::buildPlot(
             wireRequest.viewportWidthMm,
             wireRequest.viewportHeightMm};
         pipelineOptions.cancellation = &cancellation;
+        // 画面表示では形状の細分化を維持し，semantic anchorの探索はExportに任せる。
+        pipelineOptions.adaptiveSampling.preserveAxisIntersections = false;
+        pipelineOptions.adaptiveSampling.preserveLocalExtrema = false;
+        pipelineOptions.preserveCurveIntersections = false;
 
         const mathematics::AngleSemantics angles{wireRequest.angleUnit};
         const auto* infinity = session_.symbolRegistry().find(symbols::PredefinedSymbolId::Infinity);
@@ -671,6 +676,9 @@ Frame PlotService::buildParametricPlot(
         pipelineOptions.parametricViewRangeOverride = fixedCurveViewRange(
             wireRequest, pipelineOptions.coarseSampling.precisionBits);
         pipelineOptions.cancellation = &cancellation;
+        pipelineOptions.adaptiveSampling.preserveAxisIntersections = false;
+        pipelineOptions.adaptiveSampling.preserveLocalExtrema = false;
+        pipelineOptions.preserveCurveIntersections = false;
 
         const mathematics::AngleSemantics angles{wireRequest.angleUnit};
         const auto* infinity = session_.symbolRegistry().find(symbols::PredefinedSymbolId::Infinity);

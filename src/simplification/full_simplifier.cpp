@@ -1,20 +1,26 @@
 // 候補探索型FullSimplify
 #include "full_simplifier.hpp"
 #include "expression/array_utils.hpp"
+#include "expression/exact_value.hpp"
 
 #include "expression_cost.hpp"
 #include "mathematics/definedness.hpp"
+#include "mathematics/exact_algebra.hpp"
+#include "mathematics/exact_roots.hpp"
 #include "mathematics/predicate.hpp"
 #include "mathematics/trigonometric_polynomial.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/number.hpp"
+#include "numeric/rational.hpp"
+#include "numeric/real_number.hpp"
 #include "simplifier.hpp"
 #include "solver/solution_set.hpp"
 #include "symbolic/algebra_transforms.hpp"
 #include "symbolic/polynomial.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -359,6 +365,245 @@ using expression::Expr;
     return candidate;
 }
 
+struct QuadraticSurdTerm final {
+    numeric::Rational coefficient;
+    std::optional<numeric::Rational> radicand;
+};
+
+[[nodiscard]] std::optional<QuadraticSurdTerm> quadraticSurdTerm(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins) {
+    using evaluation::BuiltinId;
+    using numeric::BigInt;
+    using numeric::Rational;
+
+    if (const auto rational = expression::exact::realRational(expression))
+        return QuadraticSurdTerm{*rational, std::nullopt};
+
+    if (isHead(expression, builtins, BuiltinId::Sqrt)
+        && expression.asCall().arguments.size() == 1) {
+        const auto radicand = expression::exact::realRational(
+            expression.asCall().arguments.front());
+        if (!radicand || *radicand <= Rational{BigInt{0}})
+            return std::nullopt;
+        return QuadraticSurdTerm{Rational{BigInt{1}}, *radicand};
+    }
+
+    if (isHead(expression, builtins, BuiltinId::Negate)
+        && expression.asCall().arguments.size() == 1) {
+        auto term = quadraticSurdTerm(expression.asCall().arguments.front(), builtins);
+        if (!term)
+            return std::nullopt;
+        term->coefficient = -term->coefficient;
+        return term;
+    }
+
+    if (isHead(expression, builtins, BuiltinId::Multiply)) {
+        QuadraticSurdTerm result{Rational{BigInt{1}}, std::nullopt};
+        for (const Expr& factor : expression.asCall().arguments) {
+            const auto term = quadraticSurdTerm(factor, builtins);
+            if (!term || (result.radicand && term->radicand))
+                return std::nullopt;
+            result.coefficient *= term->coefficient;
+            if (term->radicand)
+                result.radicand = term->radicand;
+        }
+        if (result.coefficient.isZero())
+            result.radicand.reset();
+        return result;
+    }
+
+    if (isHead(expression, builtins, BuiltinId::Divide)
+        && expression.asCall().arguments.size() == 2) {
+        auto numerator = quadraticSurdTerm(expression.asCall().arguments[0], builtins);
+        const auto denominator = expression::exact::realRational(
+            expression.asCall().arguments[1]);
+        if (!numerator || !denominator || denominator->isZero())
+            return std::nullopt;
+        numerator->coefficient /= *denominator;
+        return numerator;
+    }
+
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<std::array<QuadraticSurdTerm, 2>> twoTermSurdSum(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins) {
+    using evaluation::BuiltinId;
+
+    if (isHead(expression, builtins, BuiltinId::Add)
+        && expression.asCall().arguments.size() == 2) {
+        auto first = quadraticSurdTerm(expression.asCall().arguments[0], builtins);
+        auto second = quadraticSurdTerm(expression.asCall().arguments[1], builtins);
+        if (first && second)
+            return std::array<QuadraticSurdTerm, 2>{*first, *second};
+        return std::nullopt;
+    }
+
+    if (isHead(expression, builtins, BuiltinId::Subtract)
+        && expression.asCall().arguments.size() == 2) {
+        auto first = quadraticSurdTerm(expression.asCall().arguments[0], builtins);
+        auto second = quadraticSurdTerm(expression.asCall().arguments[1], builtins);
+        if (!first || !second)
+            return std::nullopt;
+        second->coefficient = -second->coefficient;
+        return std::array<QuadraticSurdTerm, 2>{*first, *second};
+    }
+
+    return std::nullopt;
+}
+
+[[nodiscard]] numeric::Rational quadraticSurdTermSquare(
+    const QuadraticSurdTerm& term) {
+    numeric::Rational result = term.coefficient * term.coefficient;
+    if (term.radicand)
+        result *= *term.radicand;
+    return result;
+}
+
+[[nodiscard]] Expr quadraticSurdTermExpression(
+    const QuadraticSurdTerm& term,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!term.radicand)
+        return Expr{numeric::Number{term.coefficient}};
+    Expr radical = Expr::call(
+        builtins.symbol(evaluation::BuiltinId::Sqrt),
+        {Expr{numeric::Number{*term.radicand}}});
+    return mathematics::scaleExactExpression(term.coefficient, radical, builtins);
+}
+
+[[nodiscard]] std::optional<Expr> rationalizeQuadraticSurdVariant(
+    const Expr& expression,
+    const SimplificationContext& context) {
+    using evaluation::BuiltinId;
+    using mathematics::RelationKind;
+    using mathematics::TruthValue;
+    using numeric::BigInt;
+    using numeric::Rational;
+
+    if (!isHead(expression, context.builtins, BuiltinId::Divide)
+        || expression.asCall().arguments.size() != 2)
+        return std::nullopt;
+    const Expr& numerator = expression.asCall().arguments[0];
+    const Expr& denominator = expression.asCall().arguments[1];
+    auto terms = twoTermSurdSum(denominator, context.builtins);
+    if (!terms || (!(*terms)[0].radicand && !(*terms)[1].radicand)
+        || !provablyDefined(denominator, context))
+        return std::nullopt;
+
+    const mathematics::KnowledgeContext knowledge = context.knowledge();
+    if (knowledge.prove(mathematics::relation(
+            RelationKind::NotEqual, denominator, integer(0))) != TruthValue::True)
+        return std::nullopt;
+
+    Rational norm = quadraticSurdTermSquare((*terms)[0])
+        - quadraticSurdTermSquare((*terms)[1]);
+    if (norm.isZero())
+        return std::nullopt;
+
+    // D=t0+t1 に対し、normの符号が正になる向きの共役を選ぶ。
+    // これにより 1/(sqrt[2]+sqrt[3]) は負分母を経由せず sqrt[3]-sqrt[2] になる。
+    if (norm < Rational{BigInt{0}}) {
+        std::swap((*terms)[0], (*terms)[1]);
+        norm = -norm;
+    }
+    Expr conjugate = Expr::call(context.builtins.symbol(BuiltinId::Subtract), {
+        quadraticSurdTermExpression((*terms)[0], context.builtins),
+        quadraticSurdTermExpression((*terms)[1], context.builtins)});
+
+    // parserで得たexact certificateに加え、共役積そのものも代数数backendで検証する。
+    // ここを通らない形には変換を適用しない。
+    Expr certificate = Expr::call(context.builtins.symbol(BuiltinId::Multiply), {
+        denominator, conjugate});
+    if (knowledge.prove(mathematics::relation(
+            RelationKind::Equal, certificate,
+            Expr{numeric::Number{norm}})) != TruthValue::True)
+        return std::nullopt;
+
+    Expr scaled = Expr::call(context.builtins.symbol(BuiltinId::Multiply), {
+        numerator, std::move(conjugate)});
+    return mathematics::scaleExactExpression(
+        Rational{BigInt{1}} / norm, scaled, context.builtins);
+}
+
+[[nodiscard]] std::optional<Expr> denestQuadraticSurdVariant(
+    const Expr& expression,
+    const SimplificationContext& context) {
+    using evaluation::BuiltinId;
+    using mathematics::RelationKind;
+    using mathematics::TruthValue;
+    using numeric::BigInt;
+    using numeric::Rational;
+
+    if (!isHead(expression, context.builtins, BuiltinId::Sqrt)
+        || expression.asCall().arguments.size() != 1)
+        return std::nullopt;
+    const Expr& radicandExpression = expression.asCall().arguments.front();
+    const auto terms = twoTermSurdSum(radicandExpression, context.builtins);
+    if (!terms)
+        return std::nullopt;
+
+    const QuadraticSurdTerm* rationalTerm = nullptr;
+    const QuadraticSurdTerm* radicalTerm = nullptr;
+    for (const QuadraticSurdTerm& term : *terms) {
+        if (term.radicand) {
+            if (radicalTerm)
+                return std::nullopt;
+            radicalTerm = &term;
+        }
+        else {
+            if (rationalTerm)
+                return std::nullopt;
+            rationalTerm = &term;
+        }
+    }
+    if (!rationalTerm || !radicalTerm || radicalTerm->coefficient.isZero())
+        return std::nullopt;
+
+    const Rational a = rationalTerm->coefficient;
+    const Rational b = radicalTerm->coefficient;
+    const Rational discriminant = a * a - b * b * *radicalTerm->radicand;
+    if (discriminant < Rational{BigInt{0}})
+        return std::nullopt;
+    const auto exactDiscriminantRoot = mathematics::exactSquareRoot(
+        numeric::RealNumber{discriminant});
+    if (!exactDiscriminantRoot)
+        return std::nullopt;
+
+    const Rational d = exactDiscriminantRoot->toRational();
+    const Rational two{BigInt{2}};
+    const Rational u = (a + d) / two;
+    const Rational v = (a - d) / two;
+    if (u < Rational{BigInt{0}} || v < Rational{BigInt{0}})
+        return std::nullopt;
+
+    const auto squareRootExpression = [&](const Rational& value) {
+        return Expr::call(context.builtins.symbol(BuiltinId::Sqrt), {
+            Expr{numeric::Number{value}}});
+    };
+    Expr candidate = squareRootExpression(u);
+    if (!v.isZero()) {
+        const BuiltinId operation = b.numerator().isNegative()
+            ? BuiltinId::Subtract : BuiltinId::Add;
+        candidate = Expr::call(context.builtins.symbol(operation), {
+            std::move(candidate), squareRootExpression(v)});
+    }
+
+    const mathematics::KnowledgeContext knowledge = context.knowledge();
+    const Expr candidateSquared = Expr::call(context.builtins.symbol(BuiltinId::Power), {
+        candidate, integer(2)});
+    if (!provablyDefined(candidate, context)
+        || knowledge.prove(mathematics::relation(
+            RelationKind::Equal, candidateSquared,
+            radicandExpression)) != TruthValue::True
+        || knowledge.prove(mathematics::relation(
+            RelationKind::GreaterEqual, candidate,
+            integer(0))) != TruthValue::True)
+        return std::nullopt;
+    return candidate;
+}
+
 [[nodiscard]] bool lessCost(
     const ExpressionCost& lhs,
     const ExpressionCost& rhs) noexcept {
@@ -564,6 +809,11 @@ private:
     const Expr& expression,
     const SimplificationContext& context) {
     std::vector<Expr> variants;
+    if (const auto denested = denestQuadraticSurdVariant(expression, context))
+        variants.push_back(*denested);
+    if (const auto rationalized = rationalizeQuadraticSurdVariant(expression, context))
+        variants.push_back(*rationalized);
+
     if (polynomialTransformWithinBudget(expression, context)) {
         variants.push_back(symbolic::expandExpression(
             expression, context.builtins, context.mathematics, context.angleSemantics));

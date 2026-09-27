@@ -2,13 +2,19 @@
 #include "special_function_extension_tests.hpp"
 
 #include "error/error_message.hpp"
+#include "approximation/certified_special_functions.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
+#include "numeric/big_float.hpp"
+#include "numeric/big_int.hpp"
+#include "numeric/rational.hpp"
 #include "test_framework.hpp"
 
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mmcal::tests {
 namespace {
@@ -66,12 +72,85 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[erfc[1],20]"),
         std::string{"0.15729920705028513066"},
         "erfc certified evaluation is accurate");
+    // 独立の高精度10進級数から得た期待値で，二進小数・経路境界・相殺を調べる。
+    tests.expectEqual(eval(session, "N[erf[1],100]"),
+        std::string{"0.8427007929497148693412206350826092592960669979663029084599378978347172540960108412619833253481448885"},
+        "erf interval recurrence preserves 100 certified decimal digits");
+    tests.expectEqual(eval(session, "N[erf[39/10],50]"),
+        std::string{"0.99999996520775140276825772169236483848633444519505"},
+        "erf certified interval recurrence handles non-dyadic input near four");
+    tests.expectEqual(eval(session, "N[erf[41/10],50]"),
+        std::string{"0.99999999329997234591510162727326619236581527977676"},
+        "erf retains certified rounding across the asymptotic selection boundary");
+    tests.expectEqual(eval(session, "N[erfc[61/10],50]"),
+        std::string{"0.0000000000000000063146021501936904066059443647239109120974223178866"},
+        "erfc resolves a small positive tail to 50 significant digits");
+    tests.expectEqual(eval(session, "N[erf[-39/10],40]"),
+        std::string{"-0.9999999652077514027682577216923648384863"},
+        "erf retains odd symmetry with certified rounding");
+    const auto inputInterval = approximation::RealInterval::fromRationalBounds(
+        numeric::Rational{numeric::BigInt{39}, numeric::BigInt{10}},
+        numeric::Rational{numeric::BigInt{41}, numeric::BigInt{10}}, 160);
+    const auto erfInterval = approximation::encloseErfReal(inputInterval, 128);
+    const auto erfcInterval = approximation::encloseErfcReal(inputInterval, 128);
+    tests.expect(erfInterval.contains(numeric::Rational::parse(
+            "0.99999996520775140276825772169236483848633444519505"))
+            && erfInterval.contains(numeric::Rational::parse(
+                "0.99999999329997234591510162727326619236581527977676")),
+        "erf interval still encloses both ends of a non-point input");
+    tests.expect(erfcInterval.contains(numeric::Rational::parse(
+            "0.00000000670002765408489837272673380763418472022324"))
+            && erfcInterval.contains(numeric::Rational::parse(
+                "0.00000003479224859723174227830763516151366555480495")),
+        "erfc interval reverses endpoint order while enclosing both values");
+    const auto roundedSixPoint = approximation::RealInterval::point(
+        numeric::BigFloat::fromRational(
+            numeric::Rational{numeric::BigInt{61}, numeric::BigInt{10}}, 64));
+    tests.expect(approximation::encloseErfcReal(roundedSixPoint, 80).contains(
+            numeric::Rational::parse(
+                "0.00000000000000000631460215019369040660594436472391")),
+        "erfc asymptotic route encloses an independently calculated near-saturation value");
     tests.expectEqual(eval(session, "N[erf[1+I],30]"),
         std::string{"1.31615128169794764488027108024+0.190453469237834686284108861969I"},
         "erf has a certified entire complex series backend");
     tests.expectEqual(eval(session, "N[erfc[1+I],30]"),
         std::string{"-0.316151281697947644880271080244-0.190453469237834686284108861969I"},
         "erfc reuses the certified complex erf enclosure");
+    tests.expectEqual(eval(session, "N[erf[11+8I/3],20]"),
+        std::string{"1.0+0.0000000000000000000000000000000000000000000000000012168041945476137973I"},
+        "complex erf encloses its small imaginary tail without a large-argument Maclaurin sum");
+    tests.expectEqual(eval(session, "N[erf[-11+8I/3],20]"),
+        std::string{"-1.0+0.0000000000000000000000000000000000000000000000000012168041945476137973I"},
+        "complex erf uses odd symmetry in the left half-plane");
+    tests.expectEqual(eval(session, "N[erfc[11+8I/3],20]"),
+        std::string{"-0.0000000000000000000000000000000000000000000000000012116640362444742537-0.0000000000000000000000000000000000000000000000000012168041945476137973I"},
+        "complex erfc retains relative precision for a nonzero exponentially small tail");
+    tests.expectEqual(eval(session, "N[erfc[8+4I],20]"),
+        std::string{"-0.0000000000000000000000050207638093871164656-0.000000000000000000000089417411000865388710I"},
+        "complex erfc integrates beyond the asymptotic accuracy limit instead of rounding to zero");
+    tests.expectEqual(eval(session, "N[erfc[8+8I],20]"),
+        std::string{"-0.049851754157031847582-0.0011870025535653592863I"},
+        "complex erfc convergent contour handles a large imaginary part");
+    tests.expectEqual(eval(session, "N[erf[8+8I],20]"),
+        std::string{"1.0498517541570318476+0.0011870025535653592863I"},
+        "complex erf reuses the certified convergent erfc enclosure");
+    tests.expectEqual(eval(session, "N[erf[4+8I],20]"),
+        std::string{"28599346860838225810.0+33995400520875318284.0I"},
+        "complex erf avoids loss of significant digits from cancellation in the entire series");
+    const auto complexBoxSide = approximation::RealInterval::fromRationalBounds(
+        numeric::Rational{numeric::BigInt{8}},
+        numeric::Rational{numeric::BigInt{801}, numeric::BigInt{100}}, 160);
+    const auto complexErfcBox = approximation::encloseErfcComplex(
+        approximation::ComplexInterval{complexBoxSide, complexBoxSide}, 128);
+    tests.expect(complexErfcBox.real().contains(numeric::Rational::parse(
+            "-0.0498517541570318475816743858317"))
+            && complexErfcBox.imaginary().contains(numeric::Rational::parse(
+                "-0.00118700255356535928627925948304"))
+            && complexErfcBox.real().contains(numeric::Rational::parse(
+                "-0.0476318574152702194164611402233"))
+            && complexErfcBox.imaginary().contains(numeric::Rational::parse(
+                "0.0145467724824547010208826859010")),
+        "complex erfc integral encloses both corners of a non-point complex input");
     tests.expectEqual(eval(session, "D[erf[x],x]"),
         std::string{"2*exp[-x^2]/sqrt[Pi]"},
         "erf derivative is symbolic and exact");
@@ -112,6 +191,31 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[fresnelc[8+I],20]"),
         std::string{"-1613473902.7057768968+193865931.68895630904I"},
         "complex Fresnel no longer has the historical |z|=8 work boundary");
+    // The reference digits here were generated independently with a 650-digit
+    // Decimal implementation of both entire Fresnel series (not the mmCal
+    // interval backend).  In particular, a long suffix of zeroes must not be
+    // accepted as an 80-digit answer after cancellation.
+    for (const auto& [argument, expected20, expected80] :
+         std::array<std::tuple<const char*, const char*, const char*>, 3>{{
+             {"8+2I", "31187949616743239335.0",
+              "31187949616743239334.615920659481678143104431469609992188239685459641838056981130"},
+             {"8+201I/100", "29928294989094387721.0",
+              "29928294989094387721.018862111825175229238724046872799079481969442825745844224678"},
+             {"11+6I", "12507098748442236823000000000000000000000000000000000000000000000000000000000000000000000.0",
+              "12507098748442236822760245035142108808047429096460707960131933146605457480200301000000000.0"}
+         }}) {
+        const std::string expression = std::string{"N[re[fresnelc["}
+            + argument + "]],20]";
+        tests.expectEqual(eval(session, expression), std::string{expected20},
+            "complex Fresnel keeps independent 20-digit reference through angle changes");
+        const std::string highPrecision = std::string{"N[re[fresnelc["}
+            + argument + "]],80]";
+        tests.expectEqual(eval(session, highPrecision), std::string{expected80},
+            "complex Fresnel keeps independent 80-digit reference without false zeroes");
+    }
+    tests.expectEqual(eval(session, "N[re[fresnelc[20+6I]],80]"),
+        std::string{"116127893146949957384771595926792790576591824013722233139478810568064287487738140000000000000000000000000000000000000000000000000000000000000000000000000000000000.0"},
+        "complex Fresnel erfc sector keeps 80 independent significant digits");
     tests.expectEqual(eval(session, "N[fresnelc[32+I],20]"),
         std::string{"-227144419018168036370000000000000000000000.0+7027787067654522305300000000000000000000.0I"},
         "complex Fresnel uses the certified asymptotic wedge for large near-axis arguments");
@@ -177,6 +281,15 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[hypergeometric2F1[1/2,1/3,5/4,1/2+I/4],30]"),
         std::string{"1.07686246822300103290787411965+0.0572588164342812322158675308896I"},
         "2F1 has a certified complex Gauss-series backend inside the unit disk");
+    tests.expectEqual(eval(session, "N[hypergeometric2F1[1/2,1/3,5/4,2/5+3I/5],20]"),
+        std::string{"1.0267973023242019843+0.10342899940106519468I"},
+        "2F1 complex interval powers converge when rectangular multiplication would stagnate");
+    tests.expectEqual(eval(session, "N[hypergeometric2F1[1/2,1/3,5/4,2/5-5I/8],20]"),
+        std::string{"1.0242817239378515971-0.10643579037141824488I"},
+        "2F1 complex interval powers converge beyond the rectangular norm boundary");
+    tests.expectEqual(eval(session, "N[hypergeometric2F1[1/2,1/3,5/4,99/100+I/100],20]"),
+        std::string{"1.3823105959958287986+0.034601657838272386950I"},
+        "2F1 reuses a contracting power block near the unit circle");
     tests.expectEqual(eval(session, "N[hypergeometric2F1[1,1,2,N[1/2,5]],20]"),
         std::string{"1.3863"},
         "2F1 keeps finite-precision real inputs real below the principal branch cut");
@@ -505,6 +618,12 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[polylog[2,2+I],20]"),
         std::string{"1.1866885370000578311+2.4077407693457720017I"},
         "dilogarithm inversion certifies complex values outside the unit disk away from the cut");
+    tests.expectEqual(eval(session, "N[polylog[2,-1/3+11I/7],20]"),
+        std::string{"-0.63121760600850243656+1.2008770136209652292I"},
+        "dilogarithm continuation keeps its transformed complex-series enclosure contracting");
+    tests.expectEqual(eval(session, "N[polylog[3,99/100+I/100],20]"),
+        std::string{"1.1856824783871066984+0.016032846585783879405I"},
+        "higher polylog reuses a contracting power block near the unit circle");
 
     tests.expectEqual(eval(session, "beta[2,3]"), std::string{"1/12"},
         "Beta at positive integers is exact");

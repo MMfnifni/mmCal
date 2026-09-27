@@ -6,6 +6,7 @@
 #include "numeric/real_number.hpp"
 
 #include <cstddef>
+#include <utility>
 
 namespace mmcal::approximation {
 
@@ -47,6 +48,11 @@ struct CertifiedTrigResult final {
     std::size_t precisionBits);
 
 [[nodiscard]] CertifiedTrigEnclosure encloseTanRadianInterval(
+    const RealInterval& argument,
+    std::size_t precisionBits);
+
+// Plot の tan/cot では同じ引数縮約から sin と cos の保証付き区間を得る。
+[[nodiscard]] std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
     const RealInterval& argument,
     std::size_t precisionBits);
 

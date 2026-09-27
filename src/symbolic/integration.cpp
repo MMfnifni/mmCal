@@ -3104,28 +3104,39 @@ struct EllipticTrigKernel final {
     if (directSinCos) {
         const bool sine = id == BuiltinId::Sin;
         const BuiltinId companion = sine ? BuiltinId::Cos : BuiltinId::Sin;
-        primitives[0] = sourceArgument;
-        primitives[1] = sine
-            ? negate(builtins, mathematics, angles, same(companion))
-            : same(companion);
+        // I_n = boundary_n + (n-1)/n I_(n-2) を入れ子ASTのまま構築すると，
+        // n=257でmaterialization後の再簡約・formatter走査が二次的に膨らむ。
+        // 同じ漸化式をexact Rational係数へ畳み込み，O(n)個の平坦な和を一度だけ作る。
+        // これにより数学的な標準reduction formulaは変えず，256→257の表現上の崖を除く。
+        std::vector<Expr> terms;
+        terms.reserve(static_cast<std::size_t>(*order / 2 + 1));
+        Rational recurrenceCoefficient{BigInt{1}};
+        for (std::uint64_t n = *order; n >= 2; n -= 2) {
+            Rational coefficient = recurrenceCoefficient
+                / Rational{BigInt::fromUnsigned(n)};
+            if (sine)
+                coefficient = -coefficient;
 
-        // I_n(sin/cos)の標準reduction formula。高次数だけをここへ送り，
-        // 低次数のflat Fourier canonical formは既存経路へ任せる。
-        for (std::uint64_t n = 2; n <= *order; ++n) {
-            Expr boundary = multiply(builtins, mathematics, angles, {
+            terms.push_back(multiply(builtins, mathematics, angles, {
+                rational(std::move(coefficient)),
                 power(builtins, mathematics, angles, same(id),
                     integer(static_cast<std::int64_t>(n - 1))),
-                same(companion)});
-            if (sine)
-                boundary = negate(builtins, mathematics, angles, std::move(boundary));
-            boundary = divide(builtins, mathematics, angles,
-                std::move(boundary), integer(static_cast<std::int64_t>(n)));
-            Expr recurrence = multiply(builtins, mathematics, angles, {
-                rational(Rational{BigInt::fromUnsigned(n - 1), BigInt::fromUnsigned(n)}),
-                *primitives[static_cast<std::size_t>(n - 2)]});
-            primitives[static_cast<std::size_t>(n)] = add(
-                builtins, mathematics, angles, {std::move(boundary), std::move(recurrence)});
+                same(companion)}));
+            recurrenceCoefficient *= Rational{
+                BigInt::fromUnsigned(n - 1), BigInt::fromUnsigned(n)};
         }
+
+        Expr basePrimitive = (*order & 1U) == 0
+            ? sourceArgument
+            : (sine
+                ? negate(builtins, mathematics, angles, same(companion))
+                : same(companion));
+        terms.push_back(multiply(builtins, mathematics, angles, {
+            rational(std::move(recurrenceCoefficient)), std::move(basePrimitive)}));
+
+        return multiply(builtins, mathematics, angles, {
+            std::move(inverseScale),
+            add(builtins, mathematics, angles, std::move(terms))});
     }
     else if (id == BuiltinId::Tan || id == BuiltinId::Cot) {
         primitives[0] = sourceArgument;

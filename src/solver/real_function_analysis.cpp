@@ -292,6 +292,17 @@ void appendPredicate(DomainRequirements& requirements, mathematics::Predicate pr
         if (baseFacts.sign == RealSign::NonNegative) {
             if (exponentFacts.sign == RealSign::Positive)
                 return result;
+            // b^(a/b) では指数自身が b=0 を除外する。b>=0 が既に
+            // 証明されていれば，その共通domain上の底は厳密に正となる。
+            // 1/x 型を x=0 で不明扱いして正側まで捨てない。
+            if (arguments[1].isCall()
+                && builtins.isCallTo(arguments[1], BuiltinId::Divide)
+                && arguments[1].asCall().arguments.size() == 2
+                && arguments[1].asCall().arguments[1] == arguments[0]) {
+                appendPredicate(result, mathematics::relation(
+                    RelationKind::Greater, arguments[0], integerExpr(0)));
+                return result;
+            }
             if (signIsNonPositive(exponentFacts.sign)) {
                 appendPredicate(result, mathematics::relation(
                     RelationKind::Greater, arguments[0], integerExpr(0)));

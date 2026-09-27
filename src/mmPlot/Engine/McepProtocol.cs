@@ -14,6 +14,7 @@ internal enum McepMessageType : ushort
     Shutdown = 5,
     BuildParametricPlot = 6,
     ExportGraphics = 7,
+    NormalizeExpression = 8,
     GeometryMutation = 16,
     GeometryQuery = 17,
 
@@ -23,6 +24,7 @@ internal enum McepMessageType : ushort
     Pong = 0x8004,
     ShutdownAck = 0x8005,
     ExportGraphicsResult = 0x8007,
+    NormalizeExpressionResult = 0x8008,
     GeometryMutationResult = 0x8010,
     GeometryQueryResult = 0x8011,
     Error = 0xFFFF
@@ -56,7 +58,8 @@ internal enum McepCapability : ulong
     UnresolvedOscillation = 1UL << 5,
     GeometryQueries = 1UL << 6,
     PlotParametric = 1UL << 7,
-    GraphicsExport = 1UL << 8
+    GraphicsExport = 1UL << 8,
+    ExpressionNormalization = 1UL << 9
 }
 
 
@@ -92,7 +95,8 @@ internal sealed record GraphicsExportObject(
     string? YExpression = null,
     string? Parameter = null,
     string? Lower = null,
-    string? Upper = null);
+    string? Upper = null,
+    bool IsHoleMarker = false);
 
 internal sealed record GraphicsExportRequest(
     string DestinationPath,
@@ -108,7 +112,8 @@ internal sealed record GraphicsExportRequest(
     byte Antialiasing,
     GraphicsExportBackground Background,
     bool BlackOnWhite,
-    IReadOnlyList<GraphicsExportObject> Objects);
+    IReadOnlyList<GraphicsExportObject> Objects,
+    string? PdfCreatorTool = null);
 
 internal sealed record GraphicsExportResult(string Path, ulong BytesWritten);
 
@@ -137,7 +142,7 @@ internal sealed class McepException(EngineError error) : Exception($"{error.Code
 internal static class McepProtocol
 {
     public const ushort Major = 1;
-    public const ushort Minor = 17;
+    public const ushort Minor = 20;
     public const uint MaximumPayloadBytes = 64U * 1024U * 1024U;
     private const int HeaderBytes = 24;
     private static ReadOnlySpan<byte> Magic => "MCEP"u8;
@@ -253,6 +258,21 @@ internal static class McepProtocol
         return writer.ToArray();
     }
 
+    public static byte[] NormalizeExpressionPayload(string expression)
+    {
+        var writer = new McepPayloadWriter();
+        writer.WriteString(expression);
+        return writer.ToArray();
+    }
+
+    public static string DecodeNormalizeExpressionResult(byte[] payload)
+    {
+        var reader = new McepPayloadReader(payload);
+        var expression = reader.ReadString();
+        reader.RequireEnd();
+        return expression;
+    }
+
     public static byte[] ExportGraphicsPayload(GraphicsExportRequest request)
     {
         var writer = new McepPayloadWriter();
@@ -296,6 +316,17 @@ internal static class McepProtocol
                 default:
                     throw new ArgumentOutOfRangeException(nameof(request), "Unknown graphics export object kind.");
             }
+        }
+        // 旧Engine payloadとの互換のため拡張はobject列の末尾へ置く。
+        // 非PDFでも穴マーカーの外観を保持する。
+        if (request.PdfCreatorTool is not null
+            || request.Objects.Any(item => item.IsHoleMarker))
+        {
+            writer.WriteString(request.PdfCreatorTool ?? string.Empty);
+            var holes = request.Objects.Where(item => item.IsHoleMarker).ToArray();
+            writer.WriteUInt32(checked((uint)holes.Length));
+            foreach (var hole in holes)
+                writer.WriteUInt64(hole.Id);
         }
         return writer.ToArray();
     }
@@ -425,6 +456,50 @@ internal static class McepProtocol
         return writer.ToArray();
     }
 
+    public static byte[] FormulaFeatureQueryPayload(
+        GeometryQueryOperation operation,
+        string expression,
+        string variable,
+        PlotViewRange range)
+    {
+        if (operation is not (GeometryQueryOperation.FormulaMaximum
+            or GeometryQueryOperation.FormulaMinimum
+            or GeometryQueryOperation.FormulaIsolated
+            or GeometryQueryOperation.FormulaHole
+            or GeometryQueryOperation.FormulaVerticalAsymptote
+            or GeometryQueryOperation.FormulaExtremum
+            or GeometryQueryOperation.FormulaDiscontinuity
+            or GeometryQueryOperation.FormulaAsymptote))
+            throw new ArgumentOutOfRangeException(nameof(operation));
+        var writer = new McepPayloadWriter();
+        writer.WriteByte((byte)operation);
+        writer.WriteString(expression);
+        writer.WriteString(variable);
+        writer.WriteDouble(range.XMinimum);
+        writer.WriteDouble(range.XMaximum);
+        writer.WriteDouble(range.YMinimum);
+        writer.WriteDouble(range.YMaximum);
+        return writer.ToArray();
+    }
+
+    public static byte[] FormulaPointAtXQueryPayload(
+        string expression,
+        string variable,
+        string coordinate,
+        PlotViewRange range)
+    {
+        var writer = new McepPayloadWriter();
+        writer.WriteByte((byte)GeometryQueryOperation.FormulaPointAtX);
+        writer.WriteString(expression);
+        writer.WriteString(variable);
+        writer.WriteString(coordinate);
+        writer.WriteDouble(range.XMinimum);
+        writer.WriteDouble(range.XMaximum);
+        writer.WriteDouble(range.YMinimum);
+        writer.WriteDouble(range.YMaximum);
+        return writer.ToArray();
+    }
+
     public static byte[] FormulaGeometryIntersectionQueryPayload(
         string expression,
         string variable,
@@ -436,6 +511,43 @@ internal static class McepProtocol
         writer.WriteString(expression);
         writer.WriteString(variable);
         writer.WriteUInt64(geometryObjectId);
+        writer.WriteDouble(range.XMinimum);
+        writer.WriteDouble(range.XMaximum);
+        writer.WriteDouble(range.YMinimum);
+        writer.WriteDouble(range.YMaximum);
+        return writer.ToArray();
+    }
+
+    public static byte[] ExplicitLineIntersectionQueryPayload(
+        GeometryLineGeometry line,
+        LineSupportInput target,
+        PlotViewRange range)
+    {
+        if (!range.IsValid)
+            throw new ArgumentException("Intersection range must be finite and increasing.", nameof(range));
+
+        var writer = new McepPayloadWriter();
+        writer.WriteByte((byte)GeometryQueryOperation.ExplicitLineIntersection);
+        writer.WriteString(line.First.X.ExactSource);
+        writer.WriteString(line.First.Y.ExactSource);
+        writer.WriteString(line.Second.X.ExactSource);
+        writer.WriteString(line.Second.Y.ExactSource);
+        writer.WriteByte((byte)target.Kind);
+        switch (target.Kind)
+        {
+            case LineSupportKind.GeometryObject:
+                writer.WriteUInt64(target.ObjectId
+                    ?? throw new ArgumentException("Geometry target requires an object ID.", nameof(target)));
+                break;
+            case LineSupportKind.Formula:
+                writer.WriteString(target.FormulaSource
+                    ?? throw new ArgumentException("Formula target requires an expression.", nameof(target)));
+                writer.WriteString(target.Variable
+                    ?? throw new ArgumentException("Formula target requires a variable.", nameof(target)));
+                break;
+            default:
+                throw new ArgumentException("Explicit-line intersection target must be a geometry object or Formula.", nameof(target));
+        }
         writer.WriteDouble(range.XMinimum);
         writer.WriteDouble(range.XMaximum);
         writer.WriteDouble(range.YMinimum);
@@ -487,6 +599,42 @@ internal static class McepProtocol
             }
         }
 
+        writer.WriteDouble(searchRange.XMinimum);
+        writer.WriteDouble(searchRange.XMaximum);
+        writer.WriteDouble(searchRange.YMinimum);
+        writer.WriteDouble(searchRange.YMaximum);
+        return writer.ToArray();
+    }
+
+    public static byte[] CircleCenterTangentQueryPayload(
+        CircleCenterTangentInput input,
+        PlotViewRange searchRange)
+    {
+        if (!searchRange.IsValid)
+            throw new ArgumentException("Circle search range must be finite and increasing.", nameof(searchRange));
+
+        var writer = new McepPayloadWriter();
+        writer.WriteByte((byte)GeometryQueryOperation.CircleCenterTangent);
+        writer.WriteUInt64(input.CenterPointObjectId);
+        writer.WriteByte((byte)input.Support.Kind);
+        switch (input.Support.Kind)
+        {
+            case LineSupportKind.GeometryObject:
+                writer.WriteUInt64(input.Support.ObjectId
+                    ?? throw new ArgumentException("Geometry support requires an object ID.", nameof(input)));
+                break;
+            case LineSupportKind.Formula:
+                writer.WriteString(input.Support.FormulaSource
+                    ?? throw new ArgumentException("Formula support requires an expression.", nameof(input)));
+                writer.WriteString(input.Support.Variable
+                    ?? throw new ArgumentException("Formula support requires a variable.", nameof(input)));
+                break;
+            case LineSupportKind.XAxis:
+            case LineSupportKind.YAxis:
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(input));
+        }
         writer.WriteDouble(searchRange.XMinimum);
         writer.WriteDouble(searchRange.XMaximum);
         writer.WriteDouble(searchRange.YMinimum);
@@ -771,8 +919,11 @@ internal static class McepProtocol
             ReadGeometryPoint(reader), ReadGeometryPoint(reader)),
         GeometryValueKind.Circle => new GeometryCircleGeometry(
             ReadGeometryPoint(reader), ReadGeometryScalar(reader)),
+        GeometryValueKind.CircleWithRadius => new GeometryCircleGeometry(
+            ReadGeometryPoint(reader), ReadGeometryScalar(reader), ReadGeometryScalar(reader)),
         _ => throw new InvalidDataException($"Unknown geometry value kind {(byte)valueKind}.")
     };
+
 
     private static GeometryPointValue ReadGeometryPoint(McepPayloadReader reader) =>
         new(ReadGeometryScalar(reader), ReadGeometryScalar(reader));

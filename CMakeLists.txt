@@ -38,7 +38,11 @@ target_include_directories(mmCal.Benchmarks PRIVATE
 
 file(GLOB_RECURSE MMCAL_TEST_SOURCES CONFIGURE_DEPENDS "tests/*.cpp")
 add_executable(mmCal.Tests ${MMCAL_TEST_SOURCES})
-target_sources(mmCal.Tests PRIVATE src/engine/circle_constraint_solver.cpp)
+target_sources(mmCal.Tests PRIVATE
+    src/engine/circle_constraint_solver.cpp
+    src/engine/engine_protocol.cpp
+    src/engine/geometry_service.cpp
+    src/engine/export_service.cpp)
 target_link_libraries(mmCal.Tests PRIVATE mmCal.Core)
 target_include_directories(mmCal.Tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

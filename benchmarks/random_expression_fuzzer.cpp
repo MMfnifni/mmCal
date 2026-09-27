@@ -783,9 +783,12 @@ struct Failure final {
 
         if (testCase.invariant == Invariant::DerivativeOfIntegral) {
             session.resetForIndependentEvaluation();
+            // generatorの対象は多項式である。fullSimplifyは巨大候補を意図的に
+            // 展開しないため，同値な(x-a)^nが残る場合がある。ここではexactな
+            // polynomial residualをoracleとし，heuristicな式コストへ依存しない。
             const Expr residual = evaluate(
                 session,
-                "fullSimplify[D[integrate[(" + source + "),x],x]-(" + source + ")]" );
+                "expand[D[integrate[(" + source + "),x],x]-(" + source + ")]" );
             session.resetForIndependentEvaluation();
             const Expr zero = evaluate(session, "0");
             if (!(residual == zero))

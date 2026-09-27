@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## Unreleased(v1.6.1)
+
+- 複素`hypergeometric2F1` / `polylog`の級数で，複素区間の逐次冪乗に伴う幅の増大を抑えた。`erf` / `erfc`は実数級数の区間計算と複素右半平面の保証付き漸近・収束積分経路を拡張し，小さいtailの精度も保持する。
+- PDFの数値tokenを指数表記なしで出力し，極小座標を含むPDFの互換性を修正した。
+- `sin` / `cos`高次冪のexact recurrenceを平坦な和として構築し，direct積分とcanonical formatterにあった256→257の性能崖を解消した。
+- `nintegrate`を単一global Newton–Cotes上界からcertified adaptive subdivisionへ変更した。`[-1,1]`中心写像，正規化した導函数tower，16次中心Taylor則により，Gaussianの`[-1,1]`，`[-5,5]`，`[-10,10]`を局所誤差上界から直接保証する。係数付き二次指数函数ではexactな反復微分漸化式を再利用し，汎用高階因数分解の反復を避ける。
+- 符号付き整数冪，principal平方根の冪・積，exactな`Phi`恒等式，`abs` / `sign`のexact代数的順序について，boundedかつbranch-safeな簡約を拡張した。`fullSimplify`は証明可能な二次根号のdenestと二項exact根号分母の有理化も行い，記号的またはbranchを証明できない形は保持する。
+- exact Bernoulli数の遅延生成と精度依存Stirling次数によりgeneric Gammaの高精度計画を再設計し，旧500→600桁境界を越えて1000桁級のcertified enclosureまで保持する。
+- resource上限で保持した`expand`と，backend／証明上限で保持した`isprime`，`nextprime`，`prevprime`，`factorint`，`totient`へ明示的なheld-result Warningを追加した。
 - `minimalPolynomial`，`seriesCoefficient`，`residue`，`characteristicPolynomial`を追加した。CLIには`-v` / `--version`も追加した。
 - 一般exact Rational行列の`eigenvalues` / `eigenvectors` / `eigensystem`を拡張し，代数的固有値を含むexact結果を扱えるようにした。対角化可能な重根にも対応し，defective matrixは未評価を保持する。
 - `cases` / `SolutionSet`を`at` / `toNormal`へ接続し，条件を保持したままbranch選択・通常式化・後段の記号計算へ再利用できるようにした。

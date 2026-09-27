@@ -1396,11 +1396,35 @@ void checkRationalCoefficientBits(const Rational& value) {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
-    if (order == 0
-        || !isHead(expression, builtins, BuiltinId::Exp)
-        || expression.asCall().arguments.size() != 1)
+    if (order == 0)
         return std::nullopt;
-    const Expr& exponent = expression.asCall().arguments[0];
+
+    // 数値積分のaffine変換後などに生じる c*exp[q(x)] も同じ漸化式で扱う。
+    // exp以外の因子は微分変数に依存しないものだけを許し，戻り値では元の
+    // expression全体を共通因子として保持する。
+    const Expr* exponential = nullptr;
+    if (isHead(expression, builtins, BuiltinId::Exp)
+        && expression.asCall().arguments.size() == 1) {
+        exponential = &expression;
+    }
+    else if (isHead(expression, builtins, BuiltinId::Multiply)) {
+        for (const Expr& factor : expression.asCall().arguments) {
+            if (isHead(factor, builtins, BuiltinId::Exp)
+                && factor.asCall().arguments.size() == 1
+                && containsVariable(factor.asCall().arguments[0], variable)) {
+                if (exponential)
+                    return std::nullopt;
+                exponential = &factor;
+                continue;
+            }
+            if (containsVariable(factor, variable))
+                return std::nullopt;
+        }
+    }
+    if (!exponential)
+        return std::nullopt;
+
+    const Expr& exponent = exponential->asCall().arguments[0];
     if (!containsVariable(exponent, variable))
         return std::nullopt;
 

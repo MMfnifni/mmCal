@@ -207,6 +207,7 @@ struct PlotSamplingResult final {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const CoarseSamplingOptions& options = {},
-    const ExactCurveGeometry* exactGeometry = nullptr);
+    const ExactCurveGeometry* exactGeometry = nullptr,
+    const PlotProgram* sharedProgram = nullptr);
 
 } // namespace mmcal::plot

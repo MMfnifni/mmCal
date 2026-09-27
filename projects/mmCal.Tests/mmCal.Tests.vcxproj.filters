@@ -114,7 +114,22 @@
     <ClInclude Include="..\..\tests\engine\circle_constraint_solver_tests.hpp">
       <Filter>tests\engine</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\tests\engine\geometry_service_tests.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\tests\engine\export_service_tests.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\engine\circle_constraint_solver.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\engine_protocol.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\geometry_service.hpp">
+      <Filter>tests\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\export_service.hpp">
       <Filter>tests\engine</Filter>
     </ClInclude>
     <ClInclude Include="..\..\tests\symbols\symbol_table_tests.hpp">
@@ -287,7 +302,22 @@
     <ClCompile Include="..\..\tests\engine\circle_constraint_solver_tests.cpp">
       <Filter>tests\engine</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\tests\engine\geometry_service_tests.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\tests\engine\export_service_tests.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\engine\circle_constraint_solver.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\engine_protocol.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\geometry_service.cpp">
+      <Filter>tests\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\export_service.cpp">
       <Filter>tests\engine</Filter>
     </ClCompile>
     <ClCompile Include="..\..\tests\symbols\symbol_table_tests.cpp">

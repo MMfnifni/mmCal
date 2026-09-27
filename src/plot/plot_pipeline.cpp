@@ -159,6 +159,38 @@ namespace {
         && screenSpacePhaseLodEligible(*dependent, variable, builtins, depth + 1);
 }
 
+[[nodiscard]] bool containsUntrackedOscillation(
+    const expression::Expr& expression,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    std::size_t depth = 0) {
+    if (depth >= 128)
+        return true;
+    if (!expression.isCall() || !symbolic::containsSymbol(expression, variable))
+        return false;
+    const auto& call = expression.asCall();
+    if (const auto* definition = builtins.find(call.head)) {
+        // これらの位相はsin/cosのphase programには含まれない。
+        switch (definition->id) {
+        case evaluation::BuiltinId::Tan:
+        case evaluation::BuiltinId::Cot:
+        case evaluation::BuiltinId::Sec:
+        case evaluation::BuiltinId::Csc:
+        case evaluation::BuiltinId::FresnelC:
+        case evaluation::BuiltinId::FresnelS:
+        case evaluation::BuiltinId::SineIntegralSi:
+        case evaluation::BuiltinId::CosineIntegralCi:
+            return true;
+        default:
+            break;
+        }
+    }
+    for (const auto& argument : call.arguments)
+        if (containsUntrackedOscillation(argument, variable, builtins, depth + 1))
+            return true;
+    return false;
+}
+
 void collectTrigPhaseExpressions(
     const expression::Expr& expression,
     const evaluation::BuiltinRegistry& builtins,
@@ -206,6 +238,34 @@ void collectTrigPhaseExpressions(
         result.push_back(*compiled.program);
     }
     return result;
+}
+
+[[nodiscard]] std::optional<PlotProgram> compileHarmonicCarrierProgram(
+    const HarmonicSpectrum& spectrum,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics) {
+    std::optional<numeric::Rational> maximumFrequency;
+    for (const auto& frequency : spectrum.frequencies) {
+        if (frequency.isZero())
+            continue;
+        if (!maximumFrequency || frequency > *maximumFrequency)
+            maximumFrequency = frequency;
+    }
+    if (!maximumFrequency)
+        return std::nullopt;
+
+    expression::Expr phase{variable};
+    if (*maximumFrequency != numeric::Rational{numeric::BigInt{1}}) {
+        phase = expression::Expr::call(
+            builtins.symbol(evaluation::BuiltinId::Multiply),
+            {expression::Expr{numeric::Number{*maximumFrequency}}, std::move(phase)});
+    }
+    const auto compiled = compilePlotProgram(phase, variable, builtins, mathematics);
+    if (!compiled || compiled.program->resultRegister >= compiled.program->variableDependent.size()
+        || !compiled.program->variableDependent[compiled.program->resultRegister])
+        return std::nullopt;
+    return *compiled.program;
 }
 
 [[nodiscard]] double bigFloatToDouble(const numeric::BigFloat& value) {
@@ -361,12 +421,14 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
     std::vector<PlotAnalysis> analyses;
     std::vector<PlotProgram> programs;
     std::vector<std::vector<PlotProgram>> phasePrograms;
+    std::vector<bool> harmonicPhaseLod;
     std::vector<SampledCurve> coarseCurves;
     std::vector<PlotCoarseInspection> coarseInspections;
     std::vector<PlotRangeEstimate> ranges;
     analyses.reserve(requests.size());
     programs.reserve(requests.size());
     phasePrograms.reserve(requests.size());
+    harmonicPhaseLod.reserve(requests.size());
     coarseCurves.reserve(requests.size());
     coarseInspections.reserve(requests.size());
     ranges.reserve(requests.size());
@@ -398,8 +460,26 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
         if (!compiled)
             return geometryFailure(PlotPipelineStatus::CompileFailed, curveIndex);
         programs.push_back(*compiled.program);
-        phasePrograms.push_back(compileTrigPhasePrograms(
-            evaluationExpression, curveRequest.variable, builtins, mathematics));
+
+        // 有限trigonometric polynomialなら，個々の元phaseではなく最終波形に
+        // 実際に現れ得る最大harmonicをcarrierとして追跡する。例えば
+        // sin[x]+sin[x]^2 は {0,1,2}，sin[x]cos[2x] は {1,3} なので，
+        // 2x/3xを位相上限に使えばscreen-space LODを安全に適用できる。
+        // chord errorは実函数そのものでも検査するため，低調波成分の形状精度も失わない。
+        auto phases = compileTrigPhasePrograms(
+            evaluationExpression, curveRequest.variable, builtins, mathematics);
+        bool usesHarmonicCarrier = false;
+        if (const auto spectrum = analyzeHarmonicSpectrum(
+                evaluationExpression, curveRequest.variable, builtins, mathematics, angles)) {
+            if (const auto carrier = compileHarmonicCarrierProgram(
+                    *spectrum, curveRequest.variable, builtins, mathematics)) {
+                phases.clear();
+                phases.push_back(*carrier);
+                usesHarmonicCarrier = true;
+            }
+        }
+        phasePrograms.push_back(std::move(phases));
+        harmonicPhaseLod.push_back(usesHarmonicCarrier);
 
         const bool densityApplies = options.forceSampledGeometry
             || programs.back().geometryKind == PlotCurveGeometryKind::Generic;
@@ -483,20 +563,22 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             || programs[curveIndex].geometryKind == PlotCurveGeometryKind::Generic;
         auto adaptiveOptions = adaptiveDensityOptions(
             options.adaptiveSampling, requests[curveIndex].options, densityApplies);
-        // 位相だけを粗くするLODは，単一sin/cos波形の定数scale/offsetに限定する。
-        // sin[x]cos[x]等の高調波合成へ1/4 turnを適用すると節点aliasを作り得るため，
-        // 複合trig式は従来の1/8 turn規則を維持する。
-        adaptiveOptions.enableScreenSpacePhaseLod = screenSpacePhaseLodEligible(
-            requests[curveIndex].expression, requests[curveIndex].variable, builtins);
-        // 単一sin/cos波形はphase evaluator自身が位相進みとscreen-space LODを
-        // 一貫して判定できる。coarse inspectionのOscillatory spanをさらにforced refinementへ
-        // 入れると，viewportを少し広げた時だけ粗meshの位相差が閾値を越え，
-        // 画面上では小さくなった波形なのにsample数が逆に増える不連続が起きる。
-        // simple phase LOD対象ではこの二重判定を避ける。複合trig等は従来どおり
-        // suspicious spanを保守的に強制refineする。
-        const bool phaseLodOwnsOscillationRefinement = adaptiveOptions.enableScreenSpacePhaseLod;
+        // 単一sin/cosに加え，有限HarmonicSpectrumを証明できたtrig polynomialにも
+        // screen-space phase LODを許可する。harmonic側は最大周波数carrierを追うため，
+        // sin[x]^2 や sin[x]cos[2x]でも1/4 turn LODが高調波を取り逃がさない。
+        adaptiveOptions.enableScreenSpacePhaseLod = harmonicPhaseLod[curveIndex]
+            || screenSpacePhaseLodEligible(
+                requests[curveIndex].expression, requests[curveIndex].variable, builtins);
+        // 位相programがある場合はLODの有無にかかわらず，その位相進みと
+        // 曲線のchord誤差をadaptive側で調べる。粗sampleの折返し回数だけで
+        // 両端の極値間すべてへ物理幅0.75 mmのforced refinementを重ねると，
+        // 少し引いて三つ目の極値が入った瞬間にsmoothな部分まで過密になる。
+        const bool phaseOwnsOscillationRefinement = !phasePrograms[curveIndex].empty()
+            && phasePrograms[curveIndex].size() < 8
+            && !containsUntrackedOscillation(
+                requests[curveIndex].expression, requests[curveIndex].variable, builtins);
         for (const auto& span : coarseInspections[curveIndex].suspiciousSpans) {
-            if ((phaseLodOwnsOscillationRefinement && span.kind == PlotSuspicionKind::Oscillatory)
+            if ((phaseOwnsOscillationRefinement && span.kind == PlotSuspicionKind::Oscillatory)
                 || span.kind != PlotSuspicionKind::Oscillatory
                 || span.segmentIndex >= coarseCurves[curveIndex].segments.size())
                 continue;
@@ -515,6 +597,8 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             angles, adaptiveOptions, phasePrograms[curveIndex]);
         if (cancelled(options))
             return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
+        if (refined.status == AdaptiveSamplingStatus::ResourceLimit)
+            return geometryFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, curveIndex);
         if (!refined)
             return geometryFailure(PlotPipelineStatus::AdaptiveSamplingFailed, curveIndex);
         refinedCurves.push_back(*refined.curve);
@@ -524,7 +608,7 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
     if (cancelled(options))
         return geometryFailure(PlotPipelineStatus::Cancelled);
 
-    if (refinedCurves.size() > 1) {
+    if (options.preserveCurveIntersections && refinedCurves.size() > 1) {
         const auto intersections = refineCurveIntersections(
             programs, refinedCurves, angles, options.intersections, &*transform);
         if (!intersections)
@@ -808,6 +892,8 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     const PlotPipelineOptions& options) {
     if (requests.empty())
         return parametricFailure(PlotPipelineStatus::EmptyRequest);
+    if (cancelled(options))
+        return parametricFailure(PlotPipelineStatus::Cancelled);
 
     std::vector<PlotRequest> optionRequests;
     optionRequests.reserve(requests.size());
@@ -829,6 +915,7 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     std::vector<PlotAnalysis> xAnalyses;
     std::vector<PlotAnalysis> yAnalyses;
     std::vector<std::pair<PlotProgram, PlotProgram>> programs;
+    std::vector<std::optional<PlotProgram>> sharedPrograms;
     std::vector<std::optional<ExactCurveGeometry>> exactGeometries;
     std::vector<std::optional<ExactCurveRange2D>> exactRanges;
     std::vector<SampledCurve2D> coarseCurves;
@@ -837,11 +924,14 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     xAnalyses.reserve(requests.size());
     yAnalyses.reserve(requests.size());
     programs.reserve(requests.size());
+    sharedPrograms.reserve(requests.size());
     exactGeometries.reserve(requests.size());
     exactRanges.reserve(requests.size());
     coarseCurves.reserve(requests.size());
 
     for (std::size_t i = 0; i < effectiveRequests.size(); ++i) {
+        if (cancelled(options))
+            return parametricFailure(PlotPipelineStatus::Cancelled, i);
         const auto& request = effectiveRequests[i];
         PlotRequest xr{request.xExpression, request.parameter, request.lower, request.upper, request.options};
         PlotRequest yr{request.yExpression, request.parameter, request.lower, request.upper, request.options};
@@ -851,22 +941,25 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
             || yAnalyses.back().samplingSafety != PlotSamplingSafety::Safe)
             return parametricFailure(PlotPipelineStatus::UnsafeDiscontinuity, i);
 
-        auto compileCoordinate = [&](expression::Expr expression, const PlotAnalysis& analysis) -> std::optional<PlotProgram> {
+        auto evaluationExpression = [&](expression::Expr expression, const PlotAnalysis& analysis) {
             if (analysis.domain.coverage == PlotDomainCoverage::Complete) {
                 simplification::SimplificationContext context{builtins, mathematics, angles, assumptions};
                 context.assumeExpressionsDefined = true;
                 expression = simplification::Simplifier{}.simplify(expression, context);
             }
-            const auto compiled = compilePlotProgram(expression, request.parameter, builtins, mathematics);
-            if (!compiled)
-                return std::nullopt;
-            return *compiled.program;
+            return expression;
         };
-        auto xp = compileCoordinate(request.xExpression, xAnalyses.back());
-        auto yp = compileCoordinate(request.yExpression, yAnalyses.back());
+        const auto xExpression = evaluationExpression(request.xExpression, xAnalyses.back());
+        const auto yExpression = evaluationExpression(request.yExpression, yAnalyses.back());
+        auto xp = compilePlotProgram(xExpression, request.parameter, builtins, mathematics);
+        auto yp = compilePlotProgram(yExpression, request.parameter, builtins, mathematics);
         if (!xp || !yp)
             return parametricFailure(PlotPipelineStatus::CompileFailed, i);
-        programs.emplace_back(std::move(*xp), std::move(*yp));
+        programs.emplace_back(std::move(*xp.program), std::move(*yp.program));
+        // 巨大な式で共有IRがresource capを超えた場合は従来の別評価へ戻す。
+        auto shared = compileParametricPlotProgram(
+            xExpression, yExpression, request.parameter, builtins, mathematics);
+        sharedPrograms.push_back(shared ? std::move(shared.program) : std::nullopt);
 
         const auto domain = intersectParametricDomains(
             xAnalyses.back().domain, yAnalyses.back().domain, xr,
@@ -888,7 +981,10 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
         coarseOptions.forcePolylineGeometry = options.forceSampledGeometry;
         const auto sampled = coarseSampleParametricPlot(
             request, *domain, programs.back().first, programs.back().second,
-            builtins, mathematics, angles, coarseOptions, exactGeometryForSampling);
+            builtins, mathematics, angles, coarseOptions, exactGeometryForSampling,
+            sharedPrograms.back() ? &*sharedPrograms.back() : nullptr);
+        if (cancelled(options))
+            return parametricFailure(PlotPipelineStatus::Cancelled, i);
         std::optional<ExactCurveRange2D> exactRange;
         if (exactGeometryApplicable) {
             exactRange = estimateExactCurveRange(
@@ -948,6 +1044,8 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     std::vector<SampledCurve2D> refinedCurves;
     refinedCurves.reserve(coarseCurves.size());
     for (std::size_t i = 0; i < coarseCurves.size(); ++i) {
+        if (cancelled(options))
+            return parametricFailure(PlotPipelineStatus::Cancelled, i);
         const bool densityApplies = std::any_of(
             coarseCurves[i].segments.begin(), coarseCurves[i].segments.end(),
             [](const auto& segment) {
@@ -957,7 +1055,13 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
             options.adaptiveSampling, effectiveRequests[i].options, densityApplies);
         const auto refined = refineParametricPlotSamples(
             programs[i].first, programs[i].second, coarseCurves[i], *transform,
-            angles, adaptiveOptions);
+            angles, adaptiveOptions,
+            sharedPrograms[i] ? &*sharedPrograms[i] : nullptr,
+            options.cancellation);
+        if (cancelled(options) || refined.status == AdaptiveSamplingStatus::Cancelled)
+            return parametricFailure(PlotPipelineStatus::Cancelled, i);
+        if (refined.status == AdaptiveSamplingStatus::ResourceLimit)
+            return parametricFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, i);
         if (!refined)
             return parametricFailure(PlotPipelineStatus::AdaptiveSamplingFailed, i);
         refinedCurves.push_back(*refined.curve);

@@ -15,7 +15,7 @@
 namespace mmcal::engine {
 
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 17;
+inline constexpr std::uint16_t kProtocolMinor = 20;
 inline constexpr std::uint32_t kMaxFrameBytes = 64u * 1024u * 1024u;
 
 // MCEP (mmCal Engine Protocol) はtransport非依存のlength-framed binary protocol。
@@ -28,6 +28,7 @@ enum class MessageType : std::uint16_t {
     Shutdown = 5,
     BuildParametricPlot = 6,
     ExportGraphics = 7,
+    NormalizeExpression = 8,
     GeometryMutation = 16,
     GeometryQuery = 17,
 
@@ -37,6 +38,7 @@ enum class MessageType : std::uint16_t {
     Pong = 0x8004,
     ShutdownAck = 0x8005,
     ExportGraphicsResult = 0x8007,
+    NormalizeExpressionResult = 0x8008,
     GeometryMutationResult = 0x8010,
     GeometryQueryResult = 0x8011,
     Error = 0xFFFF
@@ -67,7 +69,8 @@ enum class Capability : std::uint64_t {
     UnresolvedOscillation = 1ull << 5,
     GeometryQueries = 1ull << 6,
     PlotParametric = 1ull << 7,
-    GraphicsExport = 1ull << 8
+    GraphicsExport = 1ull << 8,
+    ExpressionNormalization = 1ull << 9
 };
 
 struct Frame final {

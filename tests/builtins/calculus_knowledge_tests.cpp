@@ -264,6 +264,8 @@ void runCalculusKnowledgeTests(TestRunner& tests) {
         "affine exponential asymptotics are known");
     tests.expectEqual(eval(session, "limit[(1+x)^(1/x),x,0]"), std::string{"E"},
         "finite-point base-one powers use a branch-safe logarithmic normalization");
+    tests.expectEqual(eval(session, "limit[x^(1/x),x,0,1]"), std::string{"0"},
+        "positive reciprocal self-power approaches the undefined origin without attaining it");
     tests.expectEqual(eval(session, "limit[(1+2x)^(3/x),x,0]"), std::string{"exp[6]"},
         "finite-point base-one powers preserve exact affine scale factors");
     tests.expectEqual(eval(session, "limit[cos[x]^(1/x^2),x,0]"), std::string{"exp[-1/2]"},
@@ -1068,6 +1070,9 @@ void runCalculusKnowledgeTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "D[exp[-x^2],{x,4}]"),
         std::string{"(16x^4-48x^2+12)exp[-x^2]"},
         "repeated derivatives of quadratic exponentials retain a collected polynomial factor");
+    tests.expectEqual(eval(session, "D[3*exp[-x^2],{x,4}]"),
+        std::string{"3(16x^4-48x^2+12)exp[-x^2]"},
+        "repeated quadratic-exponential derivatives preserve variable-independent factors");
     tests.expectEqual(eval(session, "D[exp[x]*cos[x],{x,12}]"),
         std::string{"-64cos[x]exp[x]"},
         "repeated derivatives flatten exact linear combinations instead of accumulating nested product-rule terms");

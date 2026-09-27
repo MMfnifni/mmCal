@@ -58,6 +58,37 @@ using numeric::RealNumber;
     return RealInterval{-radius, radius};
 }
 
+// Taylor の x^2 は非負なので，積の極値に必要な端点だけを外向きに計算する。
+// 0 を跨ぐ区間も，左端と右端それぞれの符号で正しい組合せを選べる。
+[[nodiscard]] RealInterval multiplyByNonnegativeInterval(
+    const RealInterval& value, const RealInterval& nonnegative, std::size_t bits) {
+    if (nonnegative.lower().isNegative())
+        return multiply(value, nonnegative, bits);
+    using numeric::RoundingMode;
+    const BigFloat& scaleLower = value.lower().isNegative()
+        ? nonnegative.upper() : nonnegative.lower();
+    const BigFloat& scaleUpper = value.upper().isNegative()
+        ? nonnegative.lower() : nonnegative.upper();
+    return RealInterval{
+        numeric::multiply(value.lower(), scaleLower, bits, RoundingMode::TowardNegative),
+        numeric::multiply(value.upper(), scaleUpper, bits, RoundingMode::TowardPositive)};
+}
+
+// Taylor の分母は常に正。一般の区間除算の8回の演算を2回にできる。
+[[nodiscard]] RealInterval divideByPositiveInterval(
+    const RealInterval& value, const RealInterval& positive, std::size_t bits) {
+    if (!positive.lower().isPositive())
+        return divide(value, positive, bits);
+    using numeric::RoundingMode;
+    const BigFloat& divisorLower = value.lower().isNegative()
+        ? positive.lower() : positive.upper();
+    const BigFloat& divisorUpper = value.upper().isNegative()
+        ? positive.upper() : positive.lower();
+    return RealInterval{
+        numeric::divide(value.lower(), divisorLower, bits, RoundingMode::TowardNegative),
+        numeric::divide(value.upper(), divisorUpper, bits, RoundingMode::TowardPositive)};
+}
+
 [[nodiscard]] CertifiedTrigEnclosure encloseTaylorPoint(
     FunctionId function,
     const Rational& x,
@@ -123,12 +154,16 @@ using numeric::RealNumber;
     for (;;) {
         evaluation::consumeEvaluationBudget(
             evaluation::EvaluationResource::CertifiedRefinement);
-        const Rational denominatorValue{firstFactor * secondFactor};
-        const RealInterval denominator = RealInterval::fromRational(
-            denominatorValue, workBits);
+        BigInt denominatorValue = firstFactor * secondFactor;
+        // 整数分母をこのprecisionでexactに保持できる間は，Rationalから両端を
+        // 二度除算して作る必要がない。巨大分母のみ従来の外向き区間を使う。
+        const RealInterval denominator = denominatorValue.bitLength() <= workBits
+            ? RealInterval::point(BigFloat::fromBigInt(denominatorValue, workBits))
+            : RealInterval::fromRational(Rational{std::move(denominatorValue)}, workBits);
 
-        RealInterval nextTerm = divide(
-            multiply(term, xSquared, workBits), denominator, workBits);
+        RealInterval nextTerm = divideByPositiveInterval(
+            multiplyByNonnegativeInterval(term, xSquared, workBits),
+            denominator, workBits);
         nextTerm = negate(nextTerm);
 
         // exactな次項はnextTerm区間内にある。従ってこのBはTaylor剰余の安全な上界。
@@ -170,6 +205,28 @@ using numeric::RealNumber;
     //
     // x in [a,b], c=(a+b)/2, r=(b-a)/2 なら、f(c)のcertified intervalを
     // [-r,+r]だけ拡張すれば、単調性や象限境界を仮定せずf([a,b])を必ず包含できる。
+    // 区間幅が要求精度より十分狭いなら，左端のexactなdyadicだけをTaylorで評価する。
+    // sin/cosは1-Lipschitzなので，入力区間幅を外向きに丸めた値だけ両側へ
+    // 広げれば中点をRationalで構成しなくても包含を保てる。
+    const std::size_t narrowBits = checkedPrecisionAdd(
+        precisionBits, 16, "Trigonometric interval precision is too large");
+    if (narrowBits <= static_cast<std::size_t>(
+            std::numeric_limits<BigFloat::exponent_type>::max())) {
+        const BigFloat width = numeric::subtract(
+            radians.upper(), radians.lower(), narrowBits,
+            numeric::RoundingMode::TowardPositive);
+        const BigFloat threshold = BigFloat::fromDyadic(
+            BigInt{1}, -static_cast<BigFloat::exponent_type>(narrowBits), narrowBits);
+        if (width <= threshold) {
+            CertifiedTrigEnclosure point = encloseTaylorPoint(
+                function, radians.lower().toRational(), narrowBits);
+            const RealInterval expanded = add(
+                point.interval, symmetricInterval(width), narrowBits);
+            return CertifiedTrigEnclosure{
+                expanded.roundedOutward(precisionBits), point.termsUsed, precisionBits};
+        }
+    }
+
     const Rational lower = radians.lower().toRational();
     const Rational upper = radians.upper().toRational();
     const Rational center = (lower + upper) / rational(2);
@@ -404,6 +461,28 @@ struct ReducedRadianInterval final {
         return encloseTaylorPoint(FunctionId::Cos, argument, precisionBits);
     }
 
+    // 3/4 < Pi/4。この範囲では既にTaylorに適した大きさなので，Piの取得や
+    // 象限判定を行わずexactな入力を直接評価できる。
+    const Rational magnitude = argument.numerator().isNegative() ? -argument : argument;
+    if (magnitude <= rational(3, 4)) {
+        if (function == FunctionId::Sin || function == FunctionId::Cos)
+            return encloseTaylorPoint(function, argument, precisionBits);
+        const std::size_t workBits = checkedPrecisionAdd(
+            precisionBits, 24, "Tangent working precision is too large");
+        const CertifiedTrigEnclosure sine = encloseTaylorPoint(
+            FunctionId::Sin, argument, workBits);
+        const CertifiedTrigEnclosure cosine = encloseTaylorPoint(
+            FunctionId::Cos, argument, workBits);
+        if (cosine.interval.containsZero())
+            throw PrecisionInsufficient{"Tangent denominator cannot yet be proven nonzero"};
+        return CertifiedTrigEnclosure{
+            approximation::divide(sine.interval, cosine.interval, workBits)
+                .roundedOutward(precisionBits),
+            checkedPrecisionAdd(sine.termsUsed, cosine.termsUsed,
+                "Tangent Taylor term count overflow"),
+            precisionBits};
+    }
+
     const ReducedRadianInterval reduced = reduceRadianArgument(argument, precisionBits);
     if (function == FunctionId::Sin || function == FunctionId::Cos)
         return mapReducedSinCos(function, reduced, precisionBits);
@@ -587,6 +666,31 @@ CertifiedTrigEnclosure encloseTanRadianInterval(
             .roundedOutward(precisionBits),
         checkedPrecisionAdd(sine.termsUsed, cosine.termsUsed, "Tangent Taylor term count overflow"),
         precisionBits};
+}
+
+std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
+    const RealInterval& argument, std::size_t precisionBits) {
+    if (argument.isPoint()) {
+        const Rational radians = argument.lower().toRational();
+        const Rational magnitude = radians.numerator().isNegative() ? -radians : radians;
+        if (magnitude <= rational(3, 4))
+            return {encloseTaylorPoint(FunctionId::Sin, radians, precisionBits).interval,
+                    encloseTaylorPoint(FunctionId::Cos, radians, precisionBits).interval};
+
+        const ReducedRadianInterval reduced = reduceRadianArgument(radians, precisionBits);
+        return {mapReducedSinCos(FunctionId::Sin, reduced, precisionBits).interval,
+                mapReducedSinCos(FunctionId::Cos, reduced, precisionBits).interval};
+    }
+
+    const Rational lower = argument.lower().toRational();
+    const Rational upper = argument.upper().toRational();
+    if (lower >= rational(-4) && upper <= rational(4))
+        return {encloseFunctionAtRadianInterval(FunctionId::Sin, argument, precisionBits).interval,
+                encloseFunctionAtRadianInterval(FunctionId::Cos, argument, precisionBits).interval};
+
+    const ReducedRadianInterval reduced = reduceRadianInterval(argument, precisionBits);
+    return {mapReducedSinCos(FunctionId::Sin, reduced, precisionBits).interval,
+            mapReducedSinCos(FunctionId::Cos, reduced, precisionBits).interval};
 }
 
 CertifiedTrigEnclosure encloseSinTurns(

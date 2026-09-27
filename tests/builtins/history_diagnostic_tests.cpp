@@ -122,6 +122,32 @@ void runHistoryDiagnosticTests(TestRunner& tests) {
     tests.expect(!hasWarning(warnings, "D::unevaluated"),
         "completed D does not emit an unevaluated warning");
 
+    kernel::KernelSession heldResults;
+    tests.expectEqual(eval(heldResults, "expand[(x+1)^4096]"),
+        std::string{"(x+1)^4096"},
+        "resource-limited expand preserves the held canonical expression");
+    tests.expect(hasWarning(heldResults, "expand::held"),
+        "resource-limited expand emits explicit Held diagnostic metadata");
+    tests.expectEqual(eval(heldResults, "expand[(x+1)^8]"),
+        std::string{"x^8+8x^7+28x^6+56x^5+70x^4+56x^3+28x^2+8x+1"},
+        "completed expand still materializes normally");
+    tests.expect(!hasWarning(heldResults, "expand::held"),
+        "completed expand does not retain a stale Held diagnostic");
+    const std::string expandedSixteen = eval(heldResults, "expand[(x+1)^16]");
+    tests.expect(
+        expandedSixteen.find("(x+1)^16") == std::string::npos
+            && !hasWarning(heldResults, "expand::held"),
+        "polynomial fallback completion clears an intermediate expansion-limit signal");
+    tests.expectEqual(eval(heldResults, "isprime[18446744073709551616]"),
+        std::string{"isprime[18446744073709551616]"},
+        "unsupported integer primality preserves the held canonical expression");
+    tests.expect(hasWarning(heldResults, "isprime::held"),
+        "unsupported integer primality emits explicit Held diagnostic metadata");
+    tests.expectEqual(eval(heldResults, "isprime[97]"), std::string{"True"},
+        "supported primality still evaluates normally");
+    tests.expect(!hasWarning(heldResults, "isprime::held"),
+        "completed primality does not retain a stale Held diagnostic");
+
     tests.expectEqual(eval(warnings, "solve[sin[x]==0,x]"),
         std::string{"{x == Pi k where k in Integer}"},
         "symbolic periodic solve returns its exact integer family");

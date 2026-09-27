@@ -251,23 +251,51 @@ constexpr std::array<BernoulliLiteral, 64> bernoulliEvenLiterals = {{
 class BernoulliEvenCache final {
 public:
     [[nodiscard]] Rational get(std::size_t k) {
-        if (k == 0 || k > bernoulliEvenLiterals.size())
-            throw std::out_of_range("Bernoulli index exceeds the certified Stirling table");
+        if (k == 0)
+            throw std::out_of_range("Bernoulli index must be positive");
 
         std::lock_guard lock{mutex_};
-        std::optional<Rational>& value = values_[k - 1];
-        if (!value) {
-            const BernoulliLiteral& literal = bernoulliEvenLiterals[k - 1];
-            value.emplace(
-                BigInt::parse(literal.numerator),
-                BigInt::parse(literal.denominator));
-        }
-        return *value;
+        while (values_.size() < k)
+            appendNext();
+        return values_[k - 1];
     }
 
 private:
+    void appendNext() {
+        const std::size_t k = values_.size() + 1;
+        if (k <= bernoulliEvenLiterals.size()) {
+            const BernoulliLiteral& literal = bernoulliEvenLiterals[k - 1];
+            values_.emplace_back(
+                BigInt::parse(literal.numerator),
+                BigInt::parse(literal.denominator));
+            return;
+        }
+
+        // sum_{j=0}^{n} C(n+1,j) B_j = 0 からB_nをexactに生成する。
+        // n=2kではB_1=-1/2と既知の偶数Bernoulli数だけが非零なので，
+        // 全Bernoulli表を保持せず，固定literal表を越えた次数だけを遅延拡張できる。
+        const std::size_t n = 2 * k;
+        const std::size_t binomialOrder = n + 1;
+        Rational sum{BigInt{1}}; // C(n+1,0) B_0
+        BigInt binomial{1};
+        for (std::size_t j = 1; j < n; ++j) {
+            consumeCertifiedWork();
+            binomial = (binomial
+                * BigInt::fromUnsigned(static_cast<std::uint64_t>(binomialOrder - j + 1)))
+                / BigInt::fromUnsigned(static_cast<std::uint64_t>(j));
+            if (j == 1) {
+                sum += Rational{binomial} * rational(-1, 2);
+            }
+            else if ((j & 1U) == 0) {
+                sum += Rational{binomial} * values_[j / 2 - 1];
+            }
+        }
+        values_.push_back(
+            -sum / Rational{BigInt::fromUnsigned(static_cast<std::uint64_t>(n + 1))});
+    }
+
     std::mutex mutex_;
-    std::array<std::optional<Rational>, 64> values_;
+    std::vector<Rational> values_;
 };
 
 [[nodiscard]] Rational bernoulliEven(std::size_t k) {
@@ -427,7 +455,8 @@ struct StirlingPlan final {
         inputLower, maximumK, high, thresholdBits)) {
         consumeCertifiedWork();
         if (high >= 1'000'000 / 2)
-            throw std::overflow_error("Gamma precision requires an excessive recurrence shift");
+            throw CertifiedBackendUnsupported{
+                "Certified Gamma precision exceeds the dynamic Stirling order/shift budget"};
         high *= 2;
     }
 
@@ -498,8 +527,15 @@ struct StirlingPlan final {
 
     constexpr std::size_t highPrecisionPlannerThreshold = 768;
     if (precisionBits > highPrecisionPlannerThreshold) {
+        // 固定k=64では600 decimal digits付近から必要shiftが100万を越える。
+        // precisionに応じてB_(2k)を遅延生成し，series orderとargument shiftを
+        // 釣り合わせる。k<=256なら1000桁級でもrising productは数千因子に収まる。
+        constexpr std::size_t maximumDynamicK = 256;
+        const std::size_t maximumK = std::min<std::size_t>(
+            maximumDynamicK,
+            std::max<std::size_t>(64, (precisionBits + 7) / 8));
         const StirlingPlan plan = chooseHighPrecisionStirlingPlan(
-            inputLower, precisionBits, 64);
+            inputLower, precisionBits, maximumK);
         constexpr std::size_t maximumCacheEntries = 16;
         if (cache.size() == maximumCacheEntries)
             cache.erase(cache.begin());
@@ -513,7 +549,8 @@ struct StirlingPlan final {
         64, std::max<std::size_t>(16, (precisionBits + 4) / 5));
     const auto plan = findStirlingPlan(inputLower, threshold, maximumK);
     if (!plan)
-        throw std::overflow_error("Gamma precision requires an excessive recurrence shift");
+        throw CertifiedBackendUnsupported{
+            "Certified Gamma precision exceeds the current Stirling order/shift budget"};
 
     // planはexact Rational boundだけから決まり再利用しても意味論が変わらない。thread-local bounded cacheでmutexも共有状態も増やさない。
     constexpr std::size_t maximumCacheEntries = 16;
@@ -956,46 +993,74 @@ struct FresnelPair final {
 [[nodiscard]] RealInterval pointErfSeriesPositive(
     const Rational& x,
     std::size_t precisionBits) {
-    const std::size_t workBits = checkedAdd(
-        precisionBits, 32, "erf working precision is too large");
-    const Rational threshold = binaryThreshold(checkedAdd(
-        workBits, 12, "erf precision is too large"));
     const Rational x2 = x * x;
+    // 交代級数の絶対和は x*exp(x^2) 以下である。区間演算時の相殺に
+    // 十分なguardを与え、入力BigFloatの巨大な厳密有理数を項ごとに増幅しない。
+    const Rational scaledGuard = x2 * rational(3);
+    BigInt guardQuotient = scaledGuard.numerator() / scaledGuard.denominator();
+    if (!(scaledGuard.numerator() % scaledGuard.denominator()).isZero())
+        guardQuotient += BigInt{1};
+    const auto guardMagnitude = numeric::tryToUint64(guardQuotient);
+    const std::size_t cancellationGuard = guardMagnitude
+        ? static_cast<std::size_t>(std::min<std::uint64_t>(*guardMagnitude, 250'000ULL))
+        : 250'000U;
+    const std::size_t workBits = checkedAdd(
+        precisionBits, checkedAdd(64, cancellationGuard,
+            "erf cancellation guard is too large"),
+        "erf working precision is too large");
+    const Rational threshold = binaryThreshold(checkedAdd(
+        precisionBits, 12, "erf precision is too large"));
+    const BigFloat targetLower = BigFloat::fromRational(
+        threshold, workBits, numeric::RoundingMode::TowardNegative);
+    const BigFloat one = BigFloat::fromBigInt(
+        BigInt{1}, workBits, numeric::RoundingMode::NearestEven);
+    const RealInterval x2Interval = exactInterval(x2, workBits);
 
-    Rational term = x;
-    Rational sum = term;
-    Rational tailBound;
+    RealInterval term = exactInterval(x, workBits);
+    RealInterval sum = term;
     std::uint64_t n = 0;
     for (;;) {
         evaluation::consumeEvaluationBudget(
             evaluation::EvaluationResource::CertifiedRefinement);
         const std::uint64_t next = n + 1;
-        const Rational ratio = -x2
-            * Rational{BigInt::parse(std::to_string(2 * n + 1))}
-            / Rational{
-                BigInt::parse(std::to_string(next))
-                * BigInt::parse(std::to_string(2 * n + 3))};
-        const Rational nextTerm = term * ratio;
+        const RealInterval ratio = multiply(
+            x2Interval,
+            exactInterval(Rational{
+                BigInt::fromUnsigned(2 * n + 1),
+                BigInt::fromUnsigned(next) * BigInt::fromUnsigned(2 * n + 3)}, workBits),
+            workBits);
+        const RealInterval nextTerm = negate(multiply(term, ratio, workBits));
 
         // 次項以降の絶対比は x^2/(n+2) より小さい。
-        const Rational q = x2 / Rational{BigInt::parse(std::to_string(n + 2))};
-        if (q < rational(1)) {
-            tailBound = absRational(nextTerm) / (rational(1) - q);
-            if (tailBound <= threshold)
-                break;
+        const BigFloat qUpper = numeric::divide(
+            x2Interval.upper(), BigFloat::fromBigInt(
+                BigInt::fromUnsigned(n + 2), workBits),
+            workBits, numeric::RoundingMode::TowardPositive);
+        if (qUpper < one) {
+            const BigFloat tailUpper = numeric::divide(
+                absoluteInterval(nextTerm, workBits).upper(),
+                numeric::subtract(one, qUpper, workBits,
+                    numeric::RoundingMode::TowardNegative),
+                workBits, numeric::RoundingMode::TowardPositive);
+            if (tailUpper <= targetLower) {
+                const RealInterval boundedSum = add(
+                    sum, RealInterval{-tailUpper, tailUpper}, workBits);
+                const RealInterval value = multiply(
+                    boundedSum, twoOverSqrtPi(workBits), workBits);
+                if (value.upper().toRational() - value.lower().toRational()
+                    > binaryThreshold(checkedAdd(
+                        precisionBits, 4, "erf precision is too large")))
+                    throw PrecisionInsufficient{"erf interval cancellation requires more precision"};
+                return value.roundedOutward(precisionBits);
+            }
         }
 
-        sum += nextTerm;
+        sum = add(sum, nextTerm, workBits);
         term = nextTerm;
         n = next;
         if (n > 1'000'000)
             throw std::overflow_error("erf series did not converge within the iteration limit");
     }
-
-    const RealInterval sumWithTail = RealInterval::fromRationalBounds(
-        sum - tailBound, sum + tailBound, workBits);
-    return multiply(sumWithTail, twoOverSqrtPi(workBits), workBits)
-        .roundedOutward(precisionBits);
 }
 
 [[nodiscard]] std::optional<RealInterval> pointErfcAsymptoticPositive(
@@ -1004,7 +1069,7 @@ struct FresnelPair final {
     const std::size_t workBits = checkedAdd(
         precisionBits, 40, "erfc working precision is too large");
     const Rational threshold = binaryThreshold(checkedAdd(
-        workBits, 12, "erfc precision is too large"));
+        precisionBits, 12, "erfc precision is too large"));
     const Rational x2 = x * x;
 
     const RealInterval xInterval = exactInterval(x, workBits);
@@ -1042,6 +1107,17 @@ struct FresnelPair final {
     return std::nullopt;
 }
 
+[[nodiscard]] bool tryErfcAsymptoticFirst(
+    const Rational& x,
+    std::size_t precisionBits) {
+    // 漸近級数の最小項が到達し得るbit数は概ね 2*x^2/log(2) である。
+    // それを大きく超える要求では高価な厳密Rationalの試行を省く。
+    // 誤判定しても保証付きMaclaurinへ進むだけで包含の正しさは変わらない。
+    return x * x * rational(3)
+        >= unsignedRational(checkedAdd(
+            precisionBits, 12, "erfc precision is too large"));
+}
+
 [[nodiscard]] RealInterval pointErf(
     const Rational& x,
     std::size_t precisionBits) {
@@ -1053,8 +1129,10 @@ struct FresnelPair final {
     if (x < rational(4))
         return pointErfSeriesPositive(x, precisionBits);
 
-    if (const auto erfc = pointErfcAsymptoticPositive(x, precisionBits))
-        return subtract(exactInterval(1, precisionBits), *erfc, precisionBits);
+    if (tryErfcAsymptoticFirst(x, precisionBits)) {
+        if (const auto erfc = pointErfcAsymptoticPositive(x, precisionBits))
+            return subtract(exactInterval(1, precisionBits), *erfc, precisionBits);
+    }
     return pointErfSeriesPositive(x, precisionBits);
 }
 
@@ -1067,8 +1145,10 @@ struct FresnelPair final {
         return subtract(exactInterval(2, precisionBits), pointErfc(-x, precisionBits), precisionBits);
     if (x < rational(4))
         return subtract(exactInterval(1, precisionBits), pointErfSeriesPositive(x, precisionBits), precisionBits);
-    if (const auto asymptotic = pointErfcAsymptoticPositive(x, precisionBits))
-        return *asymptotic;
+    if (tryErfcAsymptoticFirst(x, precisionBits)) {
+        if (const auto asymptotic = pointErfcAsymptoticPositive(x, precisionBits))
+            return *asymptotic;
+    }
     return subtract(exactInterval(1, precisionBits), pointErfSeriesPositive(x, precisionBits), precisionBits);
 }
 
@@ -3125,6 +3205,74 @@ namespace {
     return exactComplex(rational(real), rational(0), precisionBits);
 }
 
+// ComplexInterval の逐次積は複素絶対値 |z| ではなく
+// |Re z|+|Im z| に従って幅が増える。|z|<1 でも後者が 1 以上なら
+// 収束級数の項が見かけ上減らなくなる。
+// 冪を二進法で囲み直し，十分縮む z^(2^j) があればそのブロックだけを
+// 逐次乗算する。縮むブロックを得られない場合も毎項を二進法で囲う。
+class CertifiedComplexPowerSequence final {
+public:
+    CertifiedComplexPowerSequence(const ComplexInterval& base, std::size_t bits)
+        : bits_(bits), blockPower_(exactComplex(1, bits)),
+          blockFactor_(exactComplex(1, bits)) {
+        dyadicPowers_.push_back(base.roundedOutward(bits));
+        for (std::uint64_t length = 1; length <= 256; length *= 2) {
+            const ComplexInterval& factor = dyadicPowers_.back();
+            const Rational rectangleNorm = intervalAbsUpper(factor.real(), bits)
+                + intervalAbsUpper(factor.imaginary(), bits);
+            if (rectangleNorm <= rational(1, 2)) {
+                blockLength_ = length;
+                blockFactor_ = factor;
+                remainderPowers_.reserve(static_cast<std::size_t>(length));
+                for (std::uint64_t remainder = 0; remainder < length; ++remainder)
+                    remainderPowers_.push_back(binaryPower(remainder));
+                return;
+            }
+            if (length < 256)
+                dyadicPowers_.push_back(multiply(factor, factor, bits_));
+        }
+    }
+
+    [[nodiscard]] ComplexInterval power(std::uint64_t exponent) {
+        if (blockLength_ == 0)
+            return binaryPower(exponent);
+        const std::uint64_t blocks = exponent / blockLength_;
+        if (blocks < completedBlocks_)
+            return binaryPower(exponent);
+        while (completedBlocks_ < blocks) {
+            blockPower_ = multiply(blockPower_, blockFactor_, bits_);
+            ++completedBlocks_;
+        }
+        return multiply(
+            blockPower_, remainderPowers_[static_cast<std::size_t>(exponent % blockLength_)], bits_);
+    }
+
+private:
+    [[nodiscard]] ComplexInterval binaryPower(std::uint64_t exponent) {
+        ComplexInterval result = exactComplex(1, bits_);
+        std::size_t bit = 0;
+        while (exponent != 0) {
+            if (bit >= dyadicPowers_.size()) {
+                const ComplexInterval& previous = dyadicPowers_.back();
+                dyadicPowers_.push_back(multiply(previous, previous, bits_));
+            }
+            if (exponent & 1U)
+                result = multiply(result, dyadicPowers_[bit], bits_);
+            exponent >>= 1U;
+            ++bit;
+        }
+        return result;
+    }
+
+    std::size_t bits_;
+    std::uint64_t blockLength_ = 0;
+    std::uint64_t completedBlocks_ = 0;
+    ComplexInterval blockPower_;
+    ComplexInterval blockFactor_;
+    std::vector<ComplexInterval> dyadicPowers_;
+    std::vector<ComplexInterval> remainderPowers_;
+};
+
 
 [[nodiscard]] Rational complexAbsUpper(
     const ComplexInterval& value,
@@ -3767,11 +3915,196 @@ namespace {
     return pointLambertWLogContraction(z, branch, precisionBits);
 }
 
+// Re(z)>0 で erfc(z)=2 exp(-z²)/sqrt(Pi) ∫₀∞ exp(-2zt-t²) dt。
+// exp(-t²) の N 項 Taylor 展開の剰余は t^(2N)/N! 以下であり，
+// |exp(-2zt)|=exp(-2 Re(z)t) を積分すると，次の誤差上界が得られる：
+// exp(Im(z)²-Re(z)²)/(sqrt(Pi) Re(z)) * (2N-1)!!/(2 Re(z)²)^N。
+// 複素数の漸近項に交代符号の仮定を置かず，矩形入力全体を包含する。
+[[nodiscard]] std::optional<ComplexInterval> pointErfcComplexRightHalfPlane(
+    const ComplexInterval& z,
+    std::size_t precisionBits,
+    bool requireRelativePrecision) {
+    const std::size_t workBits = checkedAdd(
+        precisionBits, 72, "complex erfc asymptotic precision is too large");
+    const Rational a = z.real().lower().toRational();
+    if (a <= rational(0) || a * a <= rational(1, 2))
+        return std::nullopt;
+
+    const Rational b = intervalAbsUpper(z.imaginary(), workBits);
+    const Rational aSquared = a * a;
+    const RealInterval rootPi = encloseSqrt(enclosePi(workBits).interval, workBits).interval;
+    const Rational magnitudeBound = encloseExp(
+        exactInterval(b * b - aSquared, workBits), workBits).interval.upper().toRational()
+        / (rootPi.lower().toRational() * a);
+    const Rational absoluteTarget = binaryThreshold(checkedAdd(
+        precisionBits, 20, "complex erfc asymptotic target precision is too large"));
+    const Rational target = requireRelativePrecision
+        ? magnitudeBound * absoluteTarget : absoluteTarget;
+    if (!requireRelativePrecision && magnitudeBound <= target)
+        return inflateComplex(exactComplex(0, workBits), magnitudeBound, workBits)
+            .roundedOutward(precisionBits);
+
+    const ComplexInterval argument = z.roundedOutward(workBits);
+    const ComplexInterval one = exactComplex(1, workBits);
+    const ComplexInterval inverseZ = divide(one, argument, workBits);
+    const ComplexInterval inverseZSquared = multiply(inverseZ, inverseZ, workBits);
+    ComplexInterval term = inverseZ;
+    ComplexInterval sum = term;
+    Rational remainderBound = magnitudeBound;
+
+    constexpr std::uint64_t maximumTerms = 4096;
+    for (std::uint64_t n = 1; n <= maximumTerms; ++n) {
+        consumeCertifiedWork();
+        const Rational numerator{BigInt::fromUnsigned(2 * n - 1)};
+        const Rational factor = numerator / (rational(2) * aSquared);
+        remainderBound *= factor;
+        if (remainderBound <= target) {
+            const ComplexInterval exponential = encloseComplexExp(
+                negate(multiply(argument, argument, workBits)), workBits).interval;
+            const ComplexInterval prefactor = divide(
+                exponential, ComplexInterval::fromReal(rootPi), workBits);
+            return inflateComplex(
+                multiply(prefactor, sum, workBits), remainderBound, workBits)
+                .roundedOutward(precisionBits);
+        }
+        // 漸近級数の剰余上界が最小値を越えれば，Maclaurin 級数へ戻す。
+        if (factor >= rational(1))
+            return std::nullopt;
+        term = multiplyByRational(
+            multiply(term, inverseZSquared, workBits), -numerator / rational(2), workBits);
+        sum = add(sum, term, workBits);
+    }
+    return std::nullopt;
+}
+
+// 漸近級数の最小項が要求精度に届かないときは，右半平面の積分を有限区間で
+// 計算する。erfc(z) = (2/sqrt(Pi)) ∫₀ᵀ exp(-(z+t)²) dt + erfc(z+T)。
+// 幅1/2の区間では exp(-2(z+t₀)h-h²) の収束Taylor係数を漸化式で求める。
+// |h|=1 上のCauchy評価から，N項で切った積分の誤差は
+// exp(Im(z)²-Re(z)²+2(A+|Im(z)|)+1)*2^(-N) 以下 (A=Re(z)+T)。
+// 最後のerfc(z+T)も右半平面の積分の絶対値で直接抑える。
+[[nodiscard]] std::optional<ComplexInterval> pointErfcComplexConvergentRightHalfPlane(
+    const ComplexInterval& z,
+    std::size_t precisionBits,
+    bool requireRelativePrecision) {
+    const Rational a = z.real().lower().toRational();
+    if (a <= rational(0))
+        return std::nullopt;
+    const std::size_t workBits = checkedAdd(
+        precisionBits, 128, "complex erfc integral precision is too large");
+    const Rational b = intervalAbsUpper(z.imaginary(), workBits);
+    const Rational realMagnitude = intervalAbsUpper(z.real(), workBits);
+    // 原点付近のMaclaurin級数は短く，積分路の分割を要しない。
+    if (realMagnitude * realMagnitude + b * b <= rational(16))
+        return std::nullopt;
+    const RealInterval rootPi = encloseSqrt(
+        enclosePi(workBits).interval, workBits).interval;
+    const Rational rootPiLower = rootPi.lower().toRational();
+    const auto erfcBound = [&](const Rational& realLower) {
+        return encloseExp(exactInterval(b * b - realLower * realLower, workBits),
+            workBits).interval.upper().toRational() / (rootPiLower * realLower);
+    };
+    const Rational magnitudeBound = erfcBound(a);
+    const Rational absoluteTarget = binaryThreshold(checkedAdd(
+        precisionBits, 20, "complex erfc integral target precision is too large"));
+    const Rational target = requireRelativePrecision
+        ? magnitudeBound * absoluteTarget : absoluteTarget;
+    if (!requireRelativePrecision && magnitudeBound <= target)
+        return inflateComplex(exactComplex(0, workBits), magnitudeBound, workBits)
+            .roundedOutward(precisionBits);
+
+    std::size_t segments = 0;
+    constexpr std::size_t maximumSegments = 4096;
+    for (; segments < maximumSegments; ++segments) {
+        const Rational end = a + Rational{
+            BigInt::fromUnsigned(segments), BigInt{2}};
+        if (erfcBound(end) <= target / rational(4))
+            break;
+        consumeCertifiedWork();
+    }
+    if (segments == maximumSegments)
+        return std::nullopt;
+
+    const Rational A = a + Rational{
+        BigInt::fromUnsigned(segments), BigInt{2}};
+    const Rational upperA = z.real().upper().toRational()
+        + Rational{BigInt::fromUnsigned(segments), BigInt{2}};
+    // 各係数の絶対値は exp(2(upperA+b)+1) 以下。prefactor を含めて
+    // 全区間のTaylor剰余が目標誤差の1/4を下回るまでNを増やす。
+    const Rational coefficientBound = encloseExp(exactInterval(
+        b * b - a * a + rational(2) * (upperA + b) + rational(1), workBits),
+        workBits).interval.upper().toRational();
+    Rational totalRemainder = rational(2) * Rational{
+        BigInt::fromUnsigned(segments)} * coefficientBound / rootPiLower;
+    std::size_t numberTerms = 0;
+    constexpr std::size_t maximumTerms = 4096;
+    while (totalRemainder > target / rational(4) && numberTerms < maximumTerms) {
+        totalRemainder /= rational(2);
+        ++numberTerms;
+    }
+    if (numberTerms == maximumTerms)
+        return std::nullopt;
+
+    const ComplexInterval zWork = z.roundedOutward(workBits);
+    const ComplexInterval two = exactComplex(2, workBits);
+    const RealInterval twoOverRootPi = divide(
+        exactInterval(2, workBits), rootPi, workBits);
+    const Rational half = rational(1, 2);
+    ComplexInterval integral = exactComplex(0, workBits);
+    for (std::size_t segment = 0; segment < segments; ++segment) {
+        consumeCertifiedWork();
+        const Rational offset{BigInt::fromUnsigned(segment), BigInt{2}};
+        const ComplexInterval start = add(zWork,
+            exactComplex(offset, rational(0), workBits), workBits);
+        const ComplexInterval linear = negate(multiply(two, start, workBits));
+        ComplexInterval previous = exactComplex(1, workBits);
+        ComplexInterval current = linear;
+        ComplexInterval localIntegral = exactComplex(half, rational(0), workBits);
+        Rational moment = rational(1, 4); // h^(n+1) の端点値。積分では n+1 で割る。
+        for (std::size_t n = 1; n < numberTerms; ++n) {
+            consumeCertifiedWork();
+            localIntegral = add(localIntegral,
+                multiplyByRational(current, moment / Rational{
+                    BigInt::fromUnsigned(n + 1)}, workBits), workBits);
+            if (n + 1 == numberTerms)
+                break;
+            const ComplexInterval next = multiplyByRational(add(
+                multiply(linear, current, workBits),
+                multiplyByRational(previous, rational(-2), workBits), workBits),
+                Rational{BigInt{1}, BigInt::fromUnsigned(n + 1)}, workBits);
+            previous = current;
+            current = next;
+            moment *= half;
+        }
+        const ComplexInterval exponential = encloseComplexExp(negate(
+            multiply(start, start, workBits)), workBits).interval;
+        integral = add(integral,
+            multiply(localIntegral, exponential, workBits), workBits);
+    }
+    const Rational tail = erfcBound(A);
+    return inflateComplex(
+        multiply(integral, ComplexInterval::fromReal(twoOverRootPi), workBits),
+        totalRemainder + tail, workBits).roundedOutward(precisionBits);
+}
+
 [[nodiscard]] ComplexInterval pointErfComplex(
     const ComplexInterval& z,
     std::size_t precisionBits) {
     const std::size_t workBits = checkedAdd(
         precisionBits, 56, "complex erf working precision is too large");
+    if (z.real().lower().toRational() > rational(0)) {
+        if (const auto erfc = pointErfcComplexRightHalfPlane(z, precisionBits, false))
+            return subtract(exactComplex(1, precisionBits), *erfc, precisionBits);
+        if (const auto erfc = pointErfcComplexConvergentRightHalfPlane(
+                z, precisionBits, false))
+            return subtract(exactComplex(1, precisionBits), *erfc, precisionBits);
+    } else if (z.real().upper().toRational() < rational(0)) {
+        if (const auto erfc = pointErfcComplexRightHalfPlane(negate(z), precisionBits, false))
+            return subtract(*erfc, exactComplex(1, precisionBits), precisionBits);
+        if (const auto erfc = pointErfcComplexConvergentRightHalfPlane(
+                negate(z), precisionBits, false))
+            return subtract(*erfc, exactComplex(1, precisionBits), precisionBits);
+    }
     const Rational q = complexAbsUpper(z, workBits);
     const Rational qSquared = q * q;
     const Rational target = binaryThreshold(checkedAdd(
@@ -3816,6 +4149,57 @@ namespace {
         majorant = nextMajorant;
     }
     throw CertifiedBackendUnsupported{"complex erf series did not converge within the term limit"};
+}
+
+// 広がりのある入力を中心の点として評価し，導関数の全域上界で元の箱へ拡張する。
+// erf'(z)=2 exp(-z²)/sqrt(Pi)，erfc' はその負。これにより exp(-z²) の
+// 虚部区間が三角関数の象限境界を跨ぐ場合も，正しい包含を保てる。
+[[nodiscard]] std::optional<ComplexInterval> encloseComplexErfBoxByDerivative(
+    const ComplexInterval& input,
+    std::size_t precisionBits,
+    bool complementary) {
+    if (input.real().isPoint() && input.imaginary().isPoint())
+        return std::nullopt;
+    const std::size_t workBits = checkedAdd(
+        precisionBits, 72, "complex erf box precision is too large");
+    const Rational realLower = input.real().lower().toRational();
+    const Rational realUpper = input.real().upper().toRational();
+    const Rational imaginaryLower = input.imaginary().lower().toRational();
+    const Rational imaginaryUpper = input.imaginary().upper().toRational();
+    const BigFloat centerReal = BigFloat::fromRational(
+        (realLower + realUpper) / rational(2), workBits);
+    const BigFloat centerImaginary = BigFloat::fromRational(
+        (imaginaryLower + imaginaryUpper) / rational(2), workBits);
+    const Rational centerRealValue = centerReal.toRational();
+    const Rational centerImaginaryValue = centerImaginary.toRational();
+    const ComplexInterval center{
+        RealInterval::point(centerReal), RealInterval::point(centerImaginary)};
+    const Rational distance = std::max(
+        absRational(realLower - centerRealValue),
+        absRational(realUpper - centerRealValue))
+        + std::max(
+            absRational(imaginaryLower - centerImaginaryValue),
+            absRational(imaginaryUpper - centerImaginaryValue));
+    const RealInterval realHull = RealInterval::fromRationalBounds(
+        std::min(realLower, centerRealValue),
+        std::max(realUpper, centerRealValue), workBits);
+    const RealInterval imaginaryHull = RealInterval::fromRationalBounds(
+        std::min(imaginaryLower, centerImaginaryValue),
+        std::max(imaginaryUpper, centerImaginaryValue), workBits);
+    const Rational leastRealMagnitude = intervalAbsLower(realHull);
+    const Rational greatestImaginaryMagnitude = intervalAbsUpper(imaginaryHull, workBits);
+    const Rational derivativeBound = rational(2)
+        * encloseExp(exactInterval(
+            greatestImaginaryMagnitude * greatestImaginaryMagnitude
+                - leastRealMagnitude * leastRealMagnitude, workBits),
+            workBits).interval.upper().toRational()
+        / encloseSqrt(enclosePi(workBits).interval, workBits)
+            .interval.lower().toRational();
+    const ComplexInterval centerValue = complementary
+        ? encloseErfcComplex(center, workBits)
+        : pointErfComplex(center, workBits);
+    return inflateComplex(centerValue, derivativeBound * distance, workBits)
+        .roundedOutward(precisionBits);
 }
 
 [[nodiscard]] std::optional<ComplexInterval> pointE1ComplexAsymptotic(
@@ -4236,6 +4620,25 @@ struct ComplexFresnelPair final {
     ComplexInterval s;
 };
 
+// 大きな相殺を伴う級数や exp(i Pi z^2/2) を掛ける漸近展開では，
+// 剰余だけが小さくても丸め区間が広いことがある。結果の包含区間を必ず
+// 検査し，要求精度を得られない経路から別の経路へ切り替える。
+[[nodiscard]] bool fresnelEnclosureIsTight(
+    const ComplexInterval& value,
+    std::size_t precisionBits) {
+    // 呼出し側のexact Rational引数もprecisionBitsでdyadicに囲われる。
+    // 入力の伝播に最大16bitを割き，残りを結果の有効精度として要求する。
+    const Rational tolerance = binaryThreshold(
+        precisionBits > 16 ? precisionBits - 16 : 1);
+    const auto componentTight = [&](const RealInterval& part) {
+        const Rational lower = part.lower().toRational();
+        const Rational upper = part.upper().toRational();
+        const Rational scale = std::max(absRational(lower), absRational(upper));
+        return upper - lower <= scale * tolerance;
+    };
+    return componentTight(value.real()) && componentTight(value.imaginary());
+}
+
 [[nodiscard]] ComplexInterval rotateComplexQuarterTurns(
     const ComplexInterval& value,
     unsigned turns) {
@@ -4367,32 +4770,103 @@ mapFresnelToAsymptoticWedge(
         "complex Fresnel asymptotic expansion exceeded the term limit"};
 }
 
+// DLMF 7.5.7-8: C+iS=(1+i)erf((1-i)sqrt(Pi)z/2)/2, together with
+// C-iS=(1-i)erf((1+i)sqrt(Pi)z/2)/2.  Evaluate erfc directly in the
+// right half-plane to avoid subtracting nearly equal large erf values.
+// The existing erfc selector uses a certified remainder for its asymptotic
+// expansion and a convergent integral when the asymptotic optimum is too wide.
+[[nodiscard]] std::optional<ComplexInterval> pointFresnelComplexViaErfc(
+    const ComplexInterval& z,
+    std::size_t precisionBits,
+    bool sineVariant) {
+    const std::size_t bits = checkedAdd(
+        precisionBits, 80, "complex Fresnel erfc precision is too large");
+    const ComplexInterval one = exactComplex(1, bits);
+    const ComplexInterval i = exactComplex(rational(0), rational(1), bits);
+    const RealInterval factor = divide(
+        encloseSqrt(enclosePi(bits).interval, bits).interval,
+        exactInterval(2, bits), bits);
+    const ComplexInterval scaled = multiply(
+        z.roundedOutward(bits), ComplexInterval::fromReal(factor), bits);
+    const ComplexInterval wPlus = multiply(scaled, subtract(one, i, bits), bits);
+    const ComplexInterval wMinus = multiply(scaled, add(one, i, bits), bits);
+    if (wPlus.real().lower().toRational() <= rational(0)
+        || wMinus.real().lower().toRational() <= rational(0))
+        return std::nullopt;
+    const auto erfc = [&](const ComplexInterval& w) {
+        auto value = pointErfcComplexRightHalfPlane(w, bits, true);
+        if (!value)
+            value = pointErfcComplexConvergentRightHalfPlane(w, bits, true);
+        return value;
+    };
+    const auto plus = erfc(wPlus);
+    const auto minus = erfc(wMinus);
+    if (!plus || !minus)
+        return std::nullopt;
+    const ComplexInterval positiveTerm = multiplyByRational(
+        multiply(add(one, i, bits), *plus, bits), rational(1, 4), bits);
+    const ComplexInterval negativeTerm = multiplyByRational(
+        multiply(subtract(one, i, bits), *minus, bits), rational(1, 4), bits);
+    const ComplexInterval half = exactComplex(rational(1, 2), rational(0), bits);
+    const ComplexInterval result = sineVariant
+        ? add(half, multiply(i, subtract(positiveTerm, negativeTerm, bits), bits), bits)
+        : subtract(half, add(positiveTerm, negativeTerm, bits), bits);
+    const ComplexInterval rounded = result.roundedOutward(precisionBits);
+    return fresnelEnclosureIsTight(rounded, precisionBits)
+        ? std::optional<ComplexInterval>{rounded} : std::nullopt;
+}
+
 [[nodiscard]] ComplexInterval pointFresnelComplex(
     const ComplexInterval& z,
     std::size_t precisionBits,
     bool sineVariant) {
-    const std::size_t workBits = checkedAdd(
+    const std::size_t initialBits = checkedAdd(
         precisionBits, 56, "complex Fresnel working precision is too large");
-    const Rational q = complexAbsUpper(z, workBits);
+    const Rational q = complexAbsUpper(z, initialBits);
     // 複素Fresnel級数はentireであり，固定の|z|境界は数学的には不要である。
     // 大引数かつ軸近傍では保証付きf/g漸近展開を優先し，それ以外は
     // term上限と共通EvaluationBudgetで制御したMaclaurin級数へ戻す。
     if (q >= rational(8)) {
-        if (const auto mapped = mapFresnelToAsymptoticWedge(z, workBits)) {
+        if (const auto mapped = mapFresnelToAsymptoticWedge(z, initialBits)) {
             try {
                 const ComplexFresnelPair pair = pointFresnelComplexAsymptoticWedge(
                     mapped->first, precisionBits);
                 // mapped = i^k z。C(i^k z)=i^k C(z)，
                 // S(i^k z)=(-i)^k S(z)より元のorientationへ戻す。
-                return sineVariant
+                const ComplexInterval result = sineVariant
                     ? rotateComplexQuarterTurns(pair.s, mapped->second)
                     : rotateComplexQuarterTurns(pair.c, (4U - mapped->second) & 3U);
+                if (fresnelEnclosureIsTight(result, precisionBits))
+                    return result;
             } catch (const PrecisionInsufficient&) {
                 // 要求精度へ届かない小～中引数ではentireな級数へfallbackする。
             }
         }
     }
+    if (q * q >= rational(256)) {
+        try {
+            if (const auto viaErfc = pointFresnelComplexViaErfc(
+                    z, precisionBits, sineVariant))
+                return *viaErfc;
+        } catch (const PrecisionInsufficient&) {
+            // A different sector or cancellation pattern can favor the entire series.
+        } catch (const CertifiedBackendUnsupported&) {
+            // The finite integral backend has a bounded work budget.
+        }
+    }
     const Rational qSquared = q * q;
+    const auto squaredCeiling = ceilAbsToUint64(qSquared);
+    constexpr std::uint64_t maximumCancellationEstimate = 4096;
+    if (!squaredCeiling || *squaredCeiling > maximumCancellationEstimate)
+        throw CertifiedBackendUnsupported{
+            "complex Fresnel series requires more cancellation precision than supported"};
+    // 絶対値級数は最大でおよそ exp(Pi |z|^2/2) に成長する。
+    // 固定56bitでは，実際のC/Sへ戻るときに巨大な項の相殺を証明できない。
+    // log2(exp(Pi/2))<4 を使い，|z|^2からguardを決める。
+    const std::size_t guardBits = std::max<std::size_t>(
+        56, 64 + 4 * static_cast<std::size_t>(*squaredCeiling));
+    const std::size_t workBits = checkedAdd(
+        precisionBits, guardBits, "complex Fresnel cancellation precision is too large");
     const Rational qFourth = qSquared * qSquared;
     const RealInterval pi = enclosePi(workBits).interval;
     const RealInterval piSquaredQuarter = divide(
@@ -4452,14 +4926,60 @@ mapFresnelToAsymptoticWedge(
             const RealInterval tailInterval = divide(
                 nextMajorant, exactInterval(rational(1) - futureRatio, workBits), workBits);
             const Rational tail = tailInterval.upper().toRational();
-            if (tail <= target)
-                return inflateComplex(sum, tail, workBits).roundedOutward(precisionBits);
+            if (tail <= target) {
+                const ComplexInterval result = inflateComplex(sum, tail, workBits)
+                    .roundedOutward(precisionBits);
+                if (fresnelEnclosureIsTight(result, precisionBits))
+                    return result;
+                throw PrecisionInsufficient{
+                    "complex Fresnel interval cancellation did not reach the requested precision"};
+            }
         }
         term = std::move(next);
         sum = add(sum, term, workBits);
         majorant = nextMajorant;
     }
     throw CertifiedBackendUnsupported{"complex Fresnel series did not converge within the term limit"};
+}
+
+// Evaluate a dyadic center and enclose the variation of the entire input box.
+// Propagating the box through an alternating series otherwise loses roughly
+// exp(Pi*|z|^2/2) to dependency, even though the true derivative only grows
+// as exp(Pi*|Re(z) Im(z)|).  Both bounds are rigorous; the latter keeps the
+// requested effective digits through angular regime changes.
+[[nodiscard]] ComplexInterval encloseFresnelComplexBox(
+    const ComplexInterval& input,
+    std::size_t precisionBits,
+    bool sineVariant) {
+    if (input.real().isPoint() && input.imaginary().isPoint())
+        return pointFresnelComplex(input, precisionBits, sineVariant);
+    const std::size_t bits = checkedAdd(
+        precisionBits, 80, "complex Fresnel box precision is too large");
+    const Rational x0 = input.real().lower().toRational();
+    const Rational x1 = input.real().upper().toRational();
+    const Rational y0 = input.imaginary().lower().toRational();
+    const Rational y1 = input.imaginary().upper().toRational();
+    const BigFloat centerX = BigFloat::fromRational((x0 + x1) / rational(2), bits);
+    const BigFloat centerY = BigFloat::fromRational((y0 + y1) / rational(2), bits);
+    const Rational cx = centerX.toRational();
+    const Rational cy = centerY.toRational();
+    const Rational radius = std::max(absRational(cx - x0), absRational(cx - x1))
+        + std::max(absRational(cy - y0), absRational(cy - y1));
+    const Rational absX = std::max(absRational(x0), absRational(x1));
+    const Rational absY = std::max(absRational(y0), absRational(y1));
+    const RealInterval pi = enclosePi(bits).interval;
+    const Rational derivativeBound = encloseExp(
+        exactInterval(pi.upper().toRational() * absX * absY, bits), bits)
+        .interval.upper().toRational();
+    const ComplexInterval center{
+        RealInterval::point(centerX), RealInterval::point(centerY)};
+    const ComplexInterval value = pointFresnelComplex(center, bits, sineVariant);
+    const ComplexInterval result = inflateComplex(
+        value, derivativeBound * radius, bits).roundedOutward(precisionBits);
+    if (!fresnelEnclosureIsTight(result, precisionBits))
+        throw PrecisionInsufficient{"complex Fresnel input box needs more precision",
+            PrecisionInsufficientKind::InputInformation};
+    return result;
 }
 
 [[nodiscard]] ComplexInterval pointHypergeometric1F1Complex(
@@ -5029,15 +5549,16 @@ struct ComplexPsiPlan final {
     }
     const Rational target = binaryThreshold(checkedAdd(
         precisionBits, 20, "complex polylog target precision is too large"));
-    ComplexInterval term = z.roundedOutward(workBits); // k=1
-    ComplexInterval sum = term;
+    CertifiedComplexPowerSequence powers{z, workBits};
+    ComplexInterval sum = z.roundedOutward(workBits); // k=1
     constexpr std::uint64_t maximumTerms = 1'000'000;
     for (std::uint64_t k = 1; k + 1 < maximumTerms; ++k) {
         consumeCertifiedWork();
-        const BigInt kPower = numeric::pow(BigInt::fromUnsigned(k), order);
         const BigInt nextPower = numeric::pow(BigInt::fromUnsigned(k + 1), order);
-        ComplexInterval next = multiply(term, z, workBits);
-        next = multiplyByRational(next, Rational{kPower, nextPower}, workBits);
+        // 逐次乗算した複素長方形の幅を次項へ持ち越さない。
+        const ComplexInterval next = multiplyByRational(
+            powers.power(k + 1),
+            Rational{BigInt{1}, nextPower}, workBits);
 
         // |term_{j+1}/term_j|<=|z|より，次項から先を幾何級数でmajorizeする。
         const Rational nextBound = complexAbsUpper(next, workBits);
@@ -5045,7 +5566,6 @@ struct ComplexPsiPlan final {
         sum = add(sum, next, workBits);
         if (tail <= target)
             return inflateComplex(sum, tail, workBits).roundedOutward(precisionBits);
-        term = std::move(next);
     }
     throw CertifiedBackendUnsupported{"complex polylog series did not converge within the term limit"};
 }
@@ -5071,8 +5591,9 @@ struct ComplexPsiPlan final {
         const Rational target = binaryThreshold(checkedAdd(
             precisionBits, 22, "complex hypergeometric2F1 target precision is too large"));
 
-        ComplexInterval term = exactComplex(1, workBits);
-        ComplexInterval sum = term;
+        CertifiedComplexPowerSequence powers{z, workBits};
+        ComplexInterval coefficient = exactComplex(1, workBits);
+        ComplexInterval sum = coefficient;
         constexpr std::uint64_t maximumTerms = 250000;
         for (std::uint64_t k = 0; k < maximumTerms; ++k) {
             consumeCertifiedWork();
@@ -5085,14 +5606,16 @@ struct ComplexPsiPlan final {
                 throw PrecisionInsufficient{
                     "hypergeometric2F1 denominator parameter interval may contain a pole"};
             }
-            ComplexInterval next = multiply(term, add(a, index, workBits), workBits);
-            next = multiply(next, add(b, index, workBits), workBits);
-            next = multiply(next, z, workBits);
-            next = divide(next, denominatorFactor, workBits);
-            next = divide(next,
+            ComplexInterval nextCoefficient = multiply(
+                coefficient, add(a, index, workBits), workBits);
+            nextCoefficient = multiply(nextCoefficient, add(b, index, workBits), workBits);
+            nextCoefficient = divide(nextCoefficient, denominatorFactor, workBits);
+            nextCoefficient = divide(nextCoefficient,
                 exactComplex(static_cast<std::int64_t>(k + 1), workBits), workBits);
 
             const std::uint64_t n = k + 1;
+            const ComplexInterval next = multiply(
+                nextCoefficient, powers.power(n), workBits);
             const Rational N{BigInt::fromUnsigned(n)};
             if (N > absC) {
                 const Rational Q = q
@@ -5106,8 +5629,8 @@ struct ComplexPsiPlan final {
                         return inflateComplex(sum, tail, workBits).roundedOutward(precisionBits);
                 }
             }
-            term = std::move(next);
-            sum = add(sum, term, workBits);
+            coefficient = std::move(nextCoefficient);
+            sum = add(sum, next, workBits);
         }
         throw CertifiedBackendUnsupported{"complex hypergeometric2F1 series did not converge within the term limit"};
     }
@@ -5683,6 +6206,8 @@ RealInterval encloseLogGammaReal(
 RealInterval encloseErfReal(
     const RealInterval& input,
     std::size_t precisionBits) { // erfは実軸上で単調増加。
+    if (input.isPoint())
+        return pointErf(input.lower().toRational(), precisionBits);
     const RealInterval lower = pointErf(input.lower().toRational(), precisionBits);
     const RealInterval upper = pointErf(input.upper().toRational(), precisionBits);
     return RealInterval{lower.lower(), upper.upper()};
@@ -5691,6 +6216,8 @@ RealInterval encloseErfReal(
 RealInterval encloseErfcReal(
     const RealInterval& input,
     std::size_t precisionBits) { // erfcは実軸上で単調減少。
+    if (input.isPoint())
+        return pointErfc(input.lower().toRational(), precisionBits);
     const RealInterval lower = pointErfc(input.upper().toRational(), precisionBits);
     const RealInterval upper = pointErfc(input.lower().toRational(), precisionBits);
     return RealInterval{lower.lower(), upper.upper()};
@@ -5701,12 +6228,28 @@ ComplexInterval encloseErfComplex(
     std::size_t precisionBits) {
     if (precisionBits == 0)
         throw std::invalid_argument("erf precision must be at least one bit");
+    if (const auto box = encloseComplexErfBoxByDerivative(input, precisionBits, false))
+        return *box;
     return pointErfComplex(input, precisionBits);
 }
 
 ComplexInterval encloseErfcComplex(
     const ComplexInterval& input,
     std::size_t precisionBits) {
+    if (const auto box = encloseComplexErfBoxByDerivative(input, precisionBits, true))
+        return *box;
+    if (input.real().lower().toRational() > rational(0)) {
+        if (const auto erfc = pointErfcComplexRightHalfPlane(input, precisionBits, true))
+            return *erfc;
+        if (const auto erfc = pointErfcComplexConvergentRightHalfPlane(
+                input, precisionBits, true))
+            return *erfc;
+    } else if (input.real().upper().toRational() < rational(0)) {
+        if (const auto reflected = pointErfcComplexRightHalfPlane(
+                negate(input), precisionBits, false)) {
+            return subtract(exactComplex(2, precisionBits), *reflected, precisionBits);
+        }
+    }
     const std::size_t workBits = checkedAdd(
         precisionBits, 24, "complex erfc working precision is too large");
     return subtract(
@@ -5792,7 +6335,7 @@ ComplexInterval encloseFresnelCComplex(
     std::size_t precisionBits) {
     if (precisionBits == 0)
         throw std::invalid_argument("Fresnel C precision must be at least one bit");
-    return pointFresnelComplex(input, precisionBits, false);
+    return encloseFresnelComplexBox(input, precisionBits, false);
 }
 
 ComplexInterval encloseFresnelSComplex(
@@ -5800,7 +6343,7 @@ ComplexInterval encloseFresnelSComplex(
     std::size_t precisionBits) {
     if (precisionBits == 0)
         throw std::invalid_argument("Fresnel S precision must be at least one bit");
-    return pointFresnelComplex(input, precisionBits, true);
+    return encloseFresnelComplexBox(input, precisionBits, true);
 }
 
 RealInterval encloseHypergeometric1F1Real(

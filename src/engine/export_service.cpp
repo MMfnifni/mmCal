@@ -72,6 +72,7 @@ struct ExportObject final {
     std::string parameter;
     std::string lower;
     std::string upper;
+    bool holeMarker = false;
 };
 
 struct ExportRequest final {
@@ -187,6 +188,30 @@ struct ExportRequest final {
         }
         request.objects.push_back(std::move(object));
     }
+    if (!reader.empty()) {
+        const std::string creator = reader.readString();
+        if (!creator.empty()) {
+            if (request.format != GraphicsFormat::Pdf || creator.size() > 128
+                || std::any_of(creator.begin(), creator.end(), [](unsigned char ch) {
+                    return ch < 32 || ch > 126;
+                }))
+                throw ProtocolError{"Invalid PDF creator tool"};
+            request.renderOptions.pdf.creatorTool = creator;
+        }
+        const std::uint32_t holeCount = reader.readU32();
+        if (holeCount > request.objects.size())
+            throw ProtocolError{"Too many hole markers in graphics export"};
+        for (std::uint32_t i = 0; i < holeCount; ++i) {
+            const std::uint64_t id = reader.readU64();
+            const auto object = std::find_if(request.objects.begin(), request.objects.end(),
+                [id](const ExportObject& value) {
+                    return value.id == id && value.kind == ExportObject::Kind::Geometry;
+                });
+            if (object == request.objects.end() || object->holeMarker)
+                throw ProtocolError{"Hole marker must name one unique geometry object"};
+            object->holeMarker = true;
+        }
+    }
     reader.requireEnd();
 
     if (request.destinationUtf8.empty())
@@ -272,6 +297,7 @@ struct ExportRequest final {
     case plot::PlotPipelineStatus::RangeEstimationFailed: return "RangeEstimationFailed";
     case plot::PlotPipelineStatus::ViewTransformFailed: return "ViewTransformFailed";
     case plot::PlotPipelineStatus::AdaptiveSamplingFailed: return "AdaptiveSamplingFailed";
+    case plot::PlotPipelineStatus::AdaptiveSamplingResourceLimit: return "AdaptiveSamplingResourceLimit";
     case plot::PlotPipelineStatus::IntersectionFailed: return "IntersectionFailed";
     case plot::PlotPipelineStatus::SceneBuildFailed: return "SceneBuildFailed";
     case plot::PlotPipelineStatus::AxisLayoutFailed: return "AxisLayoutFailed";
@@ -534,7 +560,8 @@ void appendGeometry(
     graphics::GraphicsScene& scene,
     const ExportRequest& request,
     const GeometryRenderSnapshot& snapshot,
-    GraphicsColor color) {
+    GraphicsColor color,
+    bool holeMarker) {
     const GraphicsRectMm clip{0.0, 0.0, request.widthMm, request.heightMm};
     if (const auto* point = std::get_if<GeometryRenderPoint>(&snapshot.value)) {
         if (point->x < request.xMinimum || point->x > request.xMaximum
@@ -543,7 +570,10 @@ void appendGeometry(
         GraphicsCircleNode node;
         node.center = mapWorld(request, point->x, point->y);
         node.radiusMm = kPointRadiusMm;
-        node.fill = GraphicsFillStyle{color};
+        node.fill = GraphicsFillStyle{holeMarker
+            ? GraphicsColor{255, 255, 255, 255} : color};
+        if (holeMarker)
+            node.stroke = stroke(color, kCurveStrokeWidthMm);
         node.clipRect = clip;
         scene.nodes.push_back(std::move(node));
         return;
@@ -684,6 +714,50 @@ Frame ExportService::exportGraphics(
         appendBackground(scene, request);
         appendGridAndAxes(scene, request);
 
+        // Build Cartesian functions together so the plot pipeline can refine
+        // their shared intersection anchors. Keep the resulting curve index
+        // aligned with each original object for its color and stacking order.
+        std::vector<plot::PlotRequest> functionRequests;
+        std::vector<const ExportObject*> functionObjects;
+        const auto xMinimum = session_.parseExpression(doubleSource(request.xMinimum));
+        const auto xMaximum = session_.parseExpression(doubleSource(request.xMaximum));
+        const auto yMinimum = session_.parseExpression(doubleSource(request.yMinimum));
+        const auto yMaximum = session_.parseExpression(doubleSource(request.yMaximum));
+        for (const auto& object : request.objects) {
+            if (object.kind != ExportObject::Kind::Function)
+                continue;
+            const auto expression = session_.parseExpression(object.expression);
+            const auto variable = session_.parseExpression(object.variable);
+            if (!variable.isSymbol())
+                throw ProtocolError{"Export Function variable must be a symbol"};
+            plot::PlotRequestOptions options;
+            options.plotRange = plot::PlotRangeOption{yMinimum, yMaximum};
+            options.plotPoints = static_cast<std::size_t>(request.plotPoints);
+            functionRequests.push_back(plot::PlotRequest{
+                expression, variable.asSymbol(), xMinimum, xMaximum, std::move(options)});
+            functionObjects.push_back(&object);
+        }
+        std::optional<plot::PlotScene> jointFunctions;
+        if (!functionRequests.empty()) {
+            plot::PlotPipelineOptions options;
+            options.viewport = {request.widthMm, request.heightMm};
+            options.cancellation = &cancellation;
+            options.coarseSampling.precisionBits = precisionBits;
+            const auto built = plot::buildPlotGeometryPipeline(
+                functionRequests, session_.builtinRegistry(), session_.mathRegistry(), angles,
+                infinity->symbol, {}, options);
+            if (!built) {
+                const auto failedId = built.failedCurveIndex < functionObjects.size()
+                    ? functionObjects[built.failedCurveIndex]->id : 0;
+                return makeErrorFrame(requestId, ErrorDetails{
+                    built.status == plot::PlotPipelineStatus::Cancelled
+                        ? ErrorCategory::Cancelled : ErrorCategory::Plot,
+                    std::string{"Export.Plot."} + plotStatusCode(built.status),
+                    "Failed to build Functions for graphics export", failedId});
+            }
+            jointFunctions = std::move(built.output->plotScene);
+        }
+        std::size_t functionIndex = 0;
         for (const auto& object : request.objects) {
             if (cancellation.cancellationRequested())
                 return makeErrorFrame(requestId, ErrorDetails{
@@ -693,7 +767,7 @@ Frame ExportService::exportGraphics(
                 const auto snapshot = geometryService_.renderSnapshot(object.id);
                 if (!snapshot)
                     continue;
-                appendGeometry(scene, request, *snapshot, object.color);
+                appendGeometry(scene, request, *snapshot, object.color, object.holeMarker);
                 continue;
             }
 
@@ -703,29 +777,11 @@ Frame ExportService::exportGraphics(
             pipelineOptions.coarseSampling.precisionBits = precisionBits;
 
             if (object.kind == ExportObject::Kind::Function) {
-                const auto expression = session_.parseExpression(object.expression);
-                const auto variable = session_.parseExpression(object.variable);
-                if (!variable.isSymbol())
-                    throw ProtocolError{"Export Function variable must be a symbol"};
-                const auto xMinimum = session_.parseExpression(doubleSource(request.xMinimum));
-                const auto xMaximum = session_.parseExpression(doubleSource(request.xMaximum));
-                const auto yMinimum = session_.parseExpression(doubleSource(request.yMinimum));
-                const auto yMaximum = session_.parseExpression(doubleSource(request.yMaximum));
-                plot::PlotRequestOptions requestOptions;
-                requestOptions.plotRange = plot::PlotRangeOption{yMinimum, yMaximum};
-                requestOptions.plotPoints = static_cast<std::size_t>(request.plotPoints);
-                const plot::PlotRequest plotRequest{
-                    expression, variable.asSymbol(), xMinimum, xMaximum, std::move(requestOptions)};
-                const auto built = plot::buildPlotGeometryPipeline(
-                    plotRequest, session_.builtinRegistry(), session_.mathRegistry(), angles,
-                    infinity->symbol, {}, pipelineOptions);
-                if (!built)
-                    return makeErrorFrame(requestId, ErrorDetails{
-                        built.status == plot::PlotPipelineStatus::Cancelled
-                            ? ErrorCategory::Cancelled : ErrorCategory::Plot,
-                        std::string{"Export.Plot."} + plotStatusCode(built.status),
-                        "Failed to build Function for graphics export", object.id});
-                appendPlotCurveNodes(scene, built.output->plotScene, *transform, *axes.layout, object.color);
+                if (!jointFunctions || functionIndex >= jointFunctions->curves.size())
+                    throw ProtocolError{"Export Function curve index is missing"};
+                plot::PlotScene ownCurve;
+                ownCurve.curves.push_back(std::move(jointFunctions->curves[functionIndex++]));
+                appendPlotCurveNodes(scene, ownCurve, *transform, *axes.layout, object.color);
                 continue;
             }
 
