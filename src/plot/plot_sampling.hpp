@@ -25,7 +25,9 @@ enum class PlotPointTag : std::uint32_t {
     XAxisIntercept = 1u << 2,
     YAxisIntercept = 1u << 3,
     LocalExtremum = 1u << 4,
-    CurveIntersection = 1u << 5
+    CurveIntersection = 1u << 5,
+    FresnelCStationary = 1u << 6,
+    FresnelSStationary = 1u << 7
 };
 
 [[nodiscard]] constexpr PlotPointTag operator|(PlotPointTag lhs, PlotPointTag rhs) noexcept {

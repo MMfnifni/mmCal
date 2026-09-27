@@ -2596,6 +2596,8 @@ solve[sqrt[x]==y,x]
 -> {x == y^2 if re[y] > 0, x == y^2 if re[y] == 0 && im[y] >= 0}
 ```
 
+記号係数の正方線形系は，三角系の逐次代入，独立blockの分離，小さいblockの行列式，および一般の記号pivot除算を使わないFaddeev–LeVerrier漸化式で一意解を構成する。記号係数が多数独立していて行列式の展開が肥大化する場合は，`det[A_i]/det[A]`をexactな式として保持する。従来の一般密行列4変数上限はない。非零と証明できない行列式には`det[A]!=0`の条件を付け，零の側は一般のrank別解を推測せず`Unresolved`を保持する。必要な行列式や中間式が計算量budgetを超える場合は停止する。
+
 主値`sqrt`を反転する場合は，平方して得た候補だけでなく右辺がprincipal square rootの像に属する条件も保持する。generic complex parameter `y` では，像は`re[y] > 0`または`re[y] == 0 && im[y] >= 0`である。したがって`sqrt[x]==y`は条件付きの`x==y^2`として完全に表現し，証明不能だからと`UnresolvedSolutionSet`へ落とさない。
 
 `SolutionSet`はEmpty / Finite / Universal / Conditional / Unresolvedを区別する。
@@ -2937,7 +2939,7 @@ root[{1,0,1},2,Complex]+I
 ```
 
 Rootを個別に生成する際は，square-free monic多項式のまま止めず，**選択されたrootを含む有理既約因子をexactに証明できる場合だけminimal polynomialへ縮約**する。
-現在のbounded factorizationは次数16以下を対象とし，小素数体上の既約性証明とexact Kronecker factor探索を組み合わせる。
+現在のbounded factorizationは次数16以下を対象とし，小素数体上の既約性証明，Eisenstein判定，exact Kronecker factor探索を組み合わせる。Eisenstein等の直接的な既約性証明は，因子探索の次数上限を超える入力にも適用できる。
 実RootではSturm根数で対象因子への所属をexactに判定し，Complex Rootではcertified isolating diskと因子側root diskの一意対応を証明する。
 証明できなければ元のsquare-free定義多項式を保持し，minimal polynomialを推測しない。
 
@@ -2953,14 +2955,14 @@ root[{2,0,3,0,1},1,Complex]
 
 Root同士のfield arithmeticでは，operandのminimal polynomialがQ上既約と証明でき，候補`theta=alpha+c beta`について最初のexact線形従属から得た多項式が次数`deg(alpha)deg(beta)`を持ちQ上既約と証明できた場合，`theta`を**primitive element**として採用する。
 `Q(alpha,beta)=Q(theta)`を証明できた場合だけtensor-product basisからtheta power basisへexactに変換し，和・差・積・商のminimal polynomialをsimple extension内の線形従属から直接求める。
-証明できない重なり拡大やbudget超過では従来のresultant＋isolating-region再同定へ切り替える。
+証明できない重なり拡大やbudget超過ではresultant＋certifiedな根の再同定へ切り替える。primitive-elementのdense tensor linear algebraは候補次数24までとし，それを超える候補は整数値resultantの有限体像をCRTで復元する。Sylvester行列のHadamard上界を超えるmodulusが得られた場合だけ係数を採用し，整数格子上のexact interpolationを行う。実数の結果について既約性を証明できる場合は全根を列挙せず，演算から得た包含区間とSturm根数で対象の根を確定する。
 
 ```text
 root[{-2,0,1},2]+root[{-3,0,0,1},1]
 -> root[{1,-36,12,-6,-6,0,1},2]
 ```
 
-primitive-element reductionでsimple extensionを証明できた場合は，その結果を一度`root[minpoly,k]`へ表示して終わらせず，内部では`NumberFieldContext`と`AlgebraicElement`を保持する。Contextはgeneratorのminimal polynomial，選択されたReal/Complex embedding，`theta^d mod m(theta)`のreductionをimmutable sharedで保持し，Elementはpower basis上のexact Rational座標を持つ。同一Context内の後続`+ - * /`はresultantやprimitive-element探索へ戻らず，係数演算と`mod m(theta)`だけで処理する。Q上既約性を証明できる個別Rootにもgenerator fieldを付与するため，同一Rootの連続演算も元のsimple extensionを再利用できる。
+primitive-element reductionでsimple extensionを証明できた場合は，その結果を一度`root[minpoly,k]`へ表示して終わらせず，内部では`NumberFieldContext`と`AlgebraicElement`を保持する。Contextはgeneratorのminimal polynomial，選択されたReal/Complex embedding，`theta^d mod m(theta)`のreductionをimmutable sharedで保持し，Elementはpower basis上のexact Rational座標を持つ。同一Context内の後続`+ - * /`はresultantやprimitive-element探索へ戻らず，係数演算と`mod m(theta)`だけで処理する。構築時に証明した元の両operandの座標もbounded cacheに保存し，後続の合成結果と元operandの演算で再利用する。Q上既約性を証明できる個別Rootにもgenerator fieldを付与するため，同一Rootの連続演算も元のsimple extensionを再利用できる。
 
 ```text
 root[{1,-1,0,0,0,1},1,Complex]^2
@@ -3034,7 +3036,7 @@ solve[x == sqrt[2],x,Real]
 
 bridgeにはnode数と小整数冪のbudgetを設け，変換できない式は従来経路へ戻す。近似値からminimal polynomialを推測することはない。`0^0`等の未定義形はalgebraic bridgeへ入る前に`Indeterminate`となり，`a^0=1`はbaseのexact非zero性を証明できる場合だけ使う。
 
-resultant・primitive-element双方の次数爆発を避けるため，現在の**algebraic-field候補次数budgetは16**。完全な任意次数Q因子分解，異なるprimitive generator / subfield関係を含む一般number-field merge・正準化，証明計算基盤がsimple extensionを構成できない重なり拡大の一般reduction，未証明・非minimal表現まで含む完全なcross-context equality，現在のrefinement / algebraic construction budgetを超えるordering，`rootApproximant`はまだ未実装である。したがって現在の`AlgebraicNumber`はpersistent field lineageとbounded exact comparisonを持つ代数体計算基盤であり，完全な代数体canonicalizerではない。
+旧algebraic-field候補次数16の固定停止は撤廃した。primitive-element構築は候補次数24以下，それを超えるRoot間の演算はmodular resultantの推定作業量と最大256素数で制御し，Root生成自体の上限96も適用する。例えば2次×11次の合成と後続の同一体演算，3次×9次のexact resultantに対応する。費用上限・既約性の証明失敗・高次Rootの分離失敗では未評価を保持する。任意の可約高次多項式の完全なminimal-polynomial reductionは従来どおり次数16以下のbounded factorizationに限る。異なるprimitive generator / subfield関係を含む一般number-field merge・正準化，証明計算基盤がsimple extensionを構成できない重なり拡大の一般reduction，未証明・非minimal表現まで含む完全なcross-context equality，現在のrefinement / algebraic construction budgetを超えるordering，`rootApproximant`も未実装である。したがって現在の`AlgebraicNumber`はpersistent field lineageとbounded exact comparisonを持つ代数体計算基盤であり，完全な代数体canonicalizerではない。
 
 ---
 
@@ -3443,7 +3445,7 @@ parameterについて3次以下の多項式座標はsamplingせずexact geometry
 
 ### 29.3 option・viewport・clip
 
-現在の初期optionは`PlotRange`，`AspectRatio`，`Ticks`，`PlotPoints`。option名はいずれも予約語・predefined symbolではなく通常のSymbolで，`Rule`の左辺として`Plot`が局所的に解釈する。`PlotRange->{ymin,ymax}`はy方向viewportを有限な昇順区間へ明示固定し，Automaticのpaddingを加えない。`AspectRatio->r`は**height / width**で，正の有限定数を要求する。既定幅150 mmを保つため，`AspectRatio->1`は150×150 mm，`AspectRatio->0.5`は150×75 mmになる。未指定時は従来どおり150×100 mm（height/width = 2/3）。`Ticks`は既定`True`で，`Ticks->False`ではmajor tickとtick labelを両軸とも非表示にするが，x/y軸線自体は残す。`PlotPoints->n`は100〜1024の整数で，100を現行既定のcoarse sampling密度とする相対倍率である。200は初期meshを2倍にする。adaptive chord toleranceや再帰深度は変更せず，exact Line/Bézier/Circle/Ellipse/EllipticArcのgeometryは増密しない。
+現在の初期optionは`PlotRange`，`AspectRatio`，`Ticks`，`PlotPoints`。option名はいずれも予約語・predefined symbolではなく通常のSymbolで，`Rule`の左辺として`Plot`が局所的に解釈する。`PlotRange->{ymin,ymax}`はy方向viewportを有限な昇順区間へ明示固定し，Automaticのpaddingを加えない。`AspectRatio->r`は**height / width**で，正の有限定数を要求する。既定幅150 mmを保つため，`AspectRatio->1`は150×150 mm，`AspectRatio->0.5`は150×75 mmになる。未指定時は従来どおり150×100 mm（height/width = 2/3）。`Ticks`は既定`True`で，`Ticks->False`ではmajor tickとtick labelを両軸とも非表示にするが，x/y軸線自体は残す。`PlotPoints->n`は50〜1024の整数で，100を現行既定のcoarse sampling密度とする相対倍率である。50は初期meshを半分に，200は2倍にする。adaptive chord toleranceや再帰深度は変更せず，exact Line/Bézier/Circle/Ellipse/EllipticArcのgeometryは増密しない。
 
 明示`PlotRange`で範囲外になった曲線geometryは内部plot areaでclipし，tick label用marginへ線が漏れない。`Ticks->False`では不要なmajor tick列挙自体も省略する。`Show`で合成した各`Plot`はそれぞれの`PlotPoints`を保持できるが，明示`Ticks`が相互に矛盾する場合は`Export` / `toNormal`ともDomain errorになる。重複optionと未知optionはerror。
 

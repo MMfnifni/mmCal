@@ -213,7 +213,7 @@ private:
     [[nodiscard]] numeric::BigFloat evaluateFresnelCached(
         bool cosineIntegral,
         const numeric::BigFloat& input,
-        std::size_t workBits);
+        std::size_t sourceRegister);
     void initializeInvariants();
 };
 

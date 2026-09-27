@@ -176,6 +176,16 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[fresnels[6],20]"),
         std::string{"0.44696076123693027762"},
         "Fresnel S medium-range real series keeps its certified digits after cancellation optimization");
+    for (const int x : {3, 10}) {
+        const auto point = approximation::RealInterval::point(
+            numeric::BigFloat::fromBigInt(numeric::BigInt{x}, 96));
+        const auto both = approximation::encloseFresnelPairReal(point, 80);
+        const auto c = approximation::encloseFresnelCReal(point, 80);
+        const auto s = approximation::encloseFresnelSReal(point, 80);
+        tests.expect(!(both.first.upper() < c.lower() || c.upper() < both.first.lower())
+            && !(both.second.upper() < s.lower() || s.upper() < both.second.lower()),
+            "paired Fresnel enclosures agree with independent component evaluation");
+    }
     tests.expectEqual(eval(session, "N[fresnelc[1+I],30]"),
         std::string{"2.55579377810243902463452238835+2.55579377810243902463452238835I"},
         "Fresnel C has a certified entire complex series backend");
@@ -250,8 +260,15 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[hypergeometric1F1[1,2,N[1/2,5]],20]"),
         std::string{"1.2974"},
         "1F1 projects a finite-precision all-real complex enclosure back to a real result");
-    tests.expectEqual(eval(session, "hypergeometric1F1[0,0,2+I]"), std::string{"1"},
-        "terminating 1F1 defined before a denominator pole is independent of a complex z");
+    tests.expectEqual(eval(session, "hypergeometric1F1[0,0,2+I]"),
+        std::string{"hypergeometric1F1[0, 0, 2+I]"},
+        "a finite parameter limit at b=0 is not a direct value of 1F1");
+    tests.expectEqual(eval(session, "hypergeometric1F1[-1,-2,1/2]"),
+        std::string{"hypergeometric1F1[-1, -2, 1/2]"},
+        "a terminating polynomial at a denominator pole requires an explicit parameter limit");
+    tests.expect(evalError(session, "N[hypergeometric1F1[-1,-2,1/2],20]").type()
+            == error::CalcErrorType::Domain,
+        "numerical 1F1 also rejects the direct parameter-pole value");
     tests.expectEqual(eval(session, "hypergeometric1F1[0,3,1/x]"),
         std::string{"hypergeometric1F1[0, 3, 1/x]"},
         "1F1 zero-parameter degeneration preserves an undefined disappearing argument");
@@ -264,6 +281,12 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
 
     tests.expectEqual(eval(session, "hypergeometric2F1[-2,1,3,1/2]"), std::string{"17/24"},
         "terminating 2F1 polynomial is evaluated exactly");
+    tests.expectEqual(eval(session, "hypergeometric2F1[-1,2,-2,1/2]"),
+        std::string{"hypergeometric2F1[-1, 2, -2, 1/2]"},
+        "2F1 at a denominator pole does not silently choose the ordered limit of DLMF 15.2.5");
+    tests.expect(evalError(session, "N[hypergeometric2F1[-1,2,-2,1/2],20]").type()
+            == error::CalcErrorType::Domain,
+        "numerical 2F1 also rejects an unspecified ordered limit");
     tests.expectEqual(eval(session, "hypergeometric2F1[0,2,3,x]"), std::string{"1"},
         "2F1 with a zero numerator parameter reduces before numerical evaluation");
     tests.expectEqual(eval(session, "hypergeometric2F1[0,2,3,1/x]"),
@@ -420,6 +443,9 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[ellipticE[Pi/2,1],20]"),
         std::string{"1.0"},
         "ellipticE keeps the finite exact m=1 complete-boundary degeneration");
+    tests.expect(evalError(session, "N[ellipticF[Pi/2,1],20]").type()
+            == error::CalcErrorType::Domain,
+        "ellipticF at m=1 and Pi/2 reports a logarithmic singularity");
     tests.expectEqual(eval(session, "N[ellipticE[3Pi/2,1],20]"),
         std::string{"3.0"},
         "ellipticE m=1 degeneration preserves real period accumulation");
@@ -636,8 +662,15 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[beta[1/3,2/3],20]"),
         std::string{"3.6275987284684357012"},
         "Beta has a certified positive-real numerical backend");
-    tests.expect(evalError(session, "beta[-1/2,2]").type() == error::CalcErrorType::Domain,
-        "current Beta contract rejects non-positive real arguments");
+    tests.expectEqual(eval(session, "beta[-1/2,2]"), std::string{"-4"},
+        "Beta Gamma ratio continues exactly to a negative noninteger parameter");
+    tests.expectEqual(eval(session, "beta[-1/2,-1/2]"), std::string{"0"},
+        "finite numerator Gamma values divided by a denominator pole have a zero");
+    tests.expect(evalError(session, "beta[-1,1]").type() == error::CalcErrorType::Domain,
+        "a path-dependent simultaneous Gamma pole is not assigned the slice limit -1");
+    tests.expectEqual(eval(session, "N[beta[-1/2,3/2],20]"),
+        std::string{"-3.1415926535897932385"},
+        "negative noninteger Gamma ratio retains a certified numerical enclosure");
     tests.expectEqual(eval(session, "D[beta[x,3],x]"),
         std::string{"(digamma[x]-digamma[x+3])beta[x, 3]"},
         "Beta differentiates through its logarithmic Gamma derivative");

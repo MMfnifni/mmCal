@@ -416,6 +416,95 @@ void runExactAlgebraTests(TestRunner& tests) {
     {
         using numeric::BigInt;
         using numeric::Rational;
+        const auto binomial = [](std::size_t degree, std::int64_t constant) {
+            std::vector<Rational> polynomial(degree + 1);
+            polynomial.front() = Rational{BigInt{constant}};
+            polynomial.back() = Rational{BigInt{1}};
+            return polynomial;
+        };
+        const auto quadratic = symbolic::AlgebraicNumber::create(
+            binomial(2, -2), 2, symbolic::AlgebraicRootDomain::Real);
+        const auto eleventh = symbolic::AlgebraicNumber::create(
+            binomial(11, -3), 1, symbolic::AlgebraicRootDomain::Real);
+        const auto sum = quadratic && eleventh ? symbolic::AlgebraicNumber::combine(
+            *quadratic, *eleventh, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        tests.expect(sum && sum->polynomial().size() == 23
+                && sum->arithmeticElement(),
+            "Algebraic: a degree-22 compositum crosses the former degree-16 boundary");
+        const auto restored = sum && eleventh ? symbolic::AlgebraicNumber::combine(
+            *sum, *eleventh, symbolic::AlgebraicBinaryOperation::Subtract)
+            : std::nullopt;
+        tests.expect(restored && quadratic && restored->hasSameRootIdentity(*quadratic),
+            "Algebraic: a compositum reuses the certified operand embedding across a chain");
+
+        const auto imaginary = symbolic::AlgebraicNumber::create(
+            binomial(2, 1), 2, symbolic::AlgebraicRootDomain::Complex);
+        const auto complexSum = imaginary && eleventh ? symbolic::AlgebraicNumber::combine(
+            *imaginary, *eleventh, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        const auto complexRestored = complexSum && eleventh ? symbolic::AlgebraicNumber::combine(
+            *complexSum, *eleventh, symbolic::AlgebraicBinaryOperation::Subtract)
+            : std::nullopt;
+        tests.expect(complexSum && complexSum->polynomial().size() == 23
+                && complexRestored && imaginary
+                && complexRestored->hasSameRootIdentity(*imaginary),
+            "Algebraic: degree-22 complex arithmetic retains the selected embedding");
+
+        // The degree-27 path uses CRT-reconstructed integer resultants. The
+        // coefficients are independently characterized by Res_y(y^3-2,(x-y)^9-3).
+        const auto cubic = symbolic::AlgebraicNumber::create(
+            binomial(3, -2), 1, symbolic::AlgebraicRootDomain::Real);
+        const auto ninth = symbolic::AlgebraicNumber::create(
+            binomial(9, -3), 1, symbolic::AlgebraicRootDomain::Real);
+        const auto modularSum = cubic && ninth ? symbolic::AlgebraicNumber::combine(
+            *cubic, *ninth, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        const std::array<std::int64_t, 28> expected{
+            -1331, 0, 0, -33552, 0, 0, -232920, 0, 0, -220605,
+            0, 0, -59976, 0, 0, -792, 0, 0, -681, 0, 0, 144,
+            0, 0, -18, 0, 0, 1};
+        tests.expect(modularSum && modularSum->polynomial().size() == expected.size()
+                && std::equal(modularSum->polynomial().begin(),
+                    modularSum->polynomial().end(), expected.begin(),
+                    [](const Rational& coefficient, std::int64_t value) {
+                        return coefficient == Rational{BigInt{value}};
+                    }),
+            "Algebraic: degree-27 modular resultant reconstructs every exact coefficient");
+        const auto modularProduct = cubic && ninth ? symbolic::AlgebraicNumber::combine(
+            *cubic, *ninth, symbolic::AlgebraicBinaryOperation::Multiply)
+            : std::nullopt;
+        const auto modularQuotient = cubic && ninth ? symbolic::AlgebraicNumber::combine(
+            *cubic, *ninth, symbolic::AlgebraicBinaryOperation::Divide)
+            : std::nullopt;
+        tests.expect(modularProduct && modularProduct->polynomial().size() == 10
+                && modularProduct->polynomial()[0] == Rational{BigInt{-24}}
+                && modularProduct->rootIndex() == 1
+                && modularQuotient && modularQuotient->polynomial().size() == 10
+                && modularQuotient->polynomial()[0]
+                    == Rational{BigInt{-8}, BigInt{3}}
+                && modularQuotient->rootIndex() == 1,
+            "Algebraic: modular product and quotient preserve exact reduced roots");
+
+        auto fractionalThirteenth = binomial(13, -3);
+        fractionalThirteenth.front() = Rational{BigInt{-3}, BigInt{2}};
+        const auto thirteenth = symbolic::AlgebraicNumber::create(
+            fractionalThirteenth, 1, symbolic::AlgebraicRootDomain::Real);
+        const auto scaledSum = quadratic && thirteenth
+            ? symbolic::AlgebraicNumber::combine(
+                *quadratic, *thirteenth, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        tests.expect(thirteenth && thirteenth->withGeneratorField().arithmeticElement()
+                && scaledSum && scaledSum->polynomial().size() == 27
+                && scaledSum->polynomial()[0]
+                    == Rational{BigInt{-32759}, BigInt{4}}
+                && scaledSum->rootIndex() == 2,
+            "Algebraic: Eisenstein certification and integer-scaled modular samples handle Rational coefficients");
+    }
+
+    {
+        using numeric::BigInt;
+        using numeric::Rational;
         const std::array<Rational, 4> first{
             Rational{BigInt{1}}, Rational{BigInt{3}},
             Rational{BigInt{-231}, BigInt{4}}, Rational{BigInt{1}}};

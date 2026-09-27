@@ -2,6 +2,7 @@
 #include "evaluation/evaluation_budget.hpp"
 
 #include "approximation/certified_constants.hpp"
+#include "approximation/certified_sqrt.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rounding_mode.hpp"
 
@@ -418,6 +419,7 @@ struct RefineContext final {
     bool resourceLimit = false;
     bool cancelled = false;
     const evaluation::EvaluationCancellationToken* cancellation = nullptr;
+    bool directFresnel = false;
 };
 
 [[nodiscard]] bool needsForcedRefinement(
@@ -559,6 +561,20 @@ void refinePair(
     bool needsRefinement = !middle.finite() || !left.finite() || !right.finite()
         || phaseAssessment.needsRefinement
         || needsForcedRefinement(left, right, refinementSpan, context);
+    if (!needsRefinement && context.directFresnel) {
+        // phi(x)/(2Pi)=x^2/4. Keep adjacent vertices within 1/8 turn
+        // independently of the vanishing Fresnel amplitude at large |x|.
+        const auto square = [](const BigFloat& value) {
+            const auto exact = value.toRational();
+            return exact * exact;
+        };
+        const auto leftSquare = square(left.parameter);
+        const auto rightSquare = square(right.parameter);
+        const auto phaseSpread = left.parameter.isNegative() != right.parameter.isNegative()
+            ? std::max(leftSquare, rightSquare)
+            : (leftSquare > rightSquare ? leftSquare - rightSquare : rightSquare - leftSquare);
+        needsRefinement = phaseSpread > numeric::Rational{BigInt{1}, BigInt{2}};
+    }
     if (!needsRefinement && leftView && rightView) {
         const auto middleView = context.transform.map(middle.x, middle.y);
         needsRefinement = middleView
@@ -569,6 +585,14 @@ void refinePair(
     if (!needsRefinement && phaseAssessment.discardMiddleWhenResolved) {
         ++context.statistics.phaseLodRelaxations;
         return;
+    }
+    if (!needsRefinement && context.directFresnel && leftView && rightView) {
+        // The phase bound already protects the oscillation. A midpoint whose
+        // deviation is far below the line tolerance need not be a vertex.
+        const auto middleView = context.transform.map(middle.x, middle.y);
+        if (middleView && pointSegmentDistance(*middleView, *leftView, *rightView)
+            <= context.options.chordToleranceMm * 0.15)
+            return;
     }
 
     // 通常はchord probeの中点もvertexとして保持し，coarse meshを過度に疎にしない。
@@ -741,6 +765,12 @@ void refineParametricCoordinateExtrema(
         CurveSample2D left = samples[candidate.centerIndex - 1];
         CurveSample2D center = samples[candidate.centerIndex];
         CurveSample2D right = samples[candidate.centerIndex + 1];
+        const PlotPointTag exactTag = coordinate == CurveCoordinate2D::X
+            ? PlotPointTag::FresnelCStationary : PlotPointTag::FresnelSStationary;
+        if (hasPlotPointTag(center.tags, exactTag)) {
+            ++statistics.localExtrema;
+            continue;
+        }
         const auto better = [coordinate, maximum = candidate.maximum](
             const CurveSample2D& lhs, const CurveSample2D& rhs) {
             const auto& l = coordinateValue(lhs, coordinate);
@@ -960,6 +990,14 @@ void refineLocalExtrema(
         CurveSample2D center = samples[candidate.centerIndex];
         CurveSample2D right = samples[candidate.centerIndex + 1];
 
+        // A certified phase stationary point already fixes the extremum parameter.
+        // Searching for the maximum of rounded ordinates would spend many expensive
+        // Fresnel evaluations and can even move away from the true stationary point.
+        if (hasPlotPointTag(center.tags, PlotPointTag::LocalExtremum)) {
+            ++statistics.localExtrema;
+            continue;
+        }
+
         auto better = [maximum = candidate.maximum](
             const CurveSample2D& lhs, const CurveSample2D& rhs) {
             return maximum ? lhs.y > rhs.y : lhs.y < rhs.y;
@@ -1035,6 +1073,80 @@ void refineLocalExtrema(
     });
 }
 
+[[nodiscard]] std::optional<bool> directFresnelPhase(const PlotProgram& program) {
+    const auto result = program.resultRegister;
+    const auto integral = std::find_if(program.instructions.begin(), program.instructions.end(),
+        [result](const PlotInstruction& instruction) {
+            return instruction.destination == result;
+        });
+    if (integral == program.instructions.end()
+        || (integral->opcode != PlotOpcode::FresnelC
+            && integral->opcode != PlotOpcode::FresnelS))
+        return std::nullopt;
+    const auto argument = std::find_if(program.instructions.begin(), program.instructions.end(),
+        [registerIndex = integral->lhs](const PlotInstruction& instruction) {
+            return instruction.destination == registerIndex;
+        });
+    if (argument == program.instructions.end() || argument->opcode != PlotOpcode::Variable)
+        return std::nullopt;
+    return integral->opcode == PlotOpcode::FresnelC;
+}
+
+template<typename Evaluator>
+void insertFresnelStationarySamples(
+    std::vector<CurveSample2D>& seeds,
+    bool cosineIntegral,
+    Evaluator& evaluator,
+    std::size_t precisionBits,
+    std::size_t maximumSamples,
+    std::size_t& totalSamples,
+    AdaptiveSamplingStatistics& statistics) {
+    if (seeds.size() < 2)
+        return;
+    // C'(x)=cos(Pi*x^2/2) and S'(x)=sin(Pi*x^2/2): exact extrema
+    // have x^2=2k+1 and x^2=2k respectively. The finite cap is a
+    // resource policy, not a claim that further stationary points do not exist.
+    const auto maximumMagnitude = std::max(absolute(seeds.front().parameter),
+        absolute(seeds.back().parameter));
+    const auto squaredLimit = maximumMagnitude.toRational()
+        * maximumMagnitude.toRational();
+    if (squaredLimit > numeric::Rational{BigInt{8192}})
+        return;
+    const auto lower = seeds.front().parameter;
+    const auto upper = seeds.back().parameter;
+    const PlotPointTag exactTag = cosineIntegral
+        ? PlotPointTag::FresnelCStationary : PlotPointTag::FresnelSStationary;
+    for (std::size_t k = cosineIntegral ? 1 : 2; k <= 8192; k += 2) {
+        const numeric::Rational square{BigInt::fromUnsigned(k)};
+        if (square > squaredLimit)
+            break;
+        const auto enclosure = approximation::encloseSqrt(square, precisionBits + 16).interval;
+        const BigFloat positive = midpoint(
+            enclosure.lower(), enclosure.upper(), precisionBits);
+        for (const BigFloat& stationary : { -positive, positive }) {
+            if (stationary <= lower || stationary >= upper)
+                continue;
+            const auto found = std::lower_bound(seeds.begin(), seeds.end(), stationary,
+                [](const CurveSample2D& sample, const BigFloat& x) {
+                    return sample.parameter < x;
+                });
+            if (found != seeds.end() && found->parameter == stationary) {
+                found->tags |= PlotPointTag::LocalExtremum | exactTag;
+                continue;
+            }
+            if (totalSamples >= maximumSamples)
+                return;
+            auto sample = evaluator.evaluate(
+                stationary, PlotPointTag::LocalExtremum | exactTag);
+            if (!sample.finite())
+                continue;
+            seeds.insert(found, std::move(sample));
+            ++totalSamples;
+            ++statistics.insertedSamples;
+        }
+    }
+}
+
 } // namespace
 
 AdaptiveSamplingResult refinePlotSamples(
@@ -1064,6 +1176,7 @@ AdaptiveSamplingResult refinePlotSamples(
     BigFloatPlotExecutor executor{program, coarse.precisionBits, angles};
     AdaptiveSamplingStatistics statistics;
     PlotGraphEvaluator evaluator{executor, statistics};
+    const auto fresnelPhase = directFresnelPhase(program);
     std::optional<PhaseRefinementEvaluator> phaseRefinement;
     try {
         if (!phasePrograms.empty())
@@ -1103,6 +1216,10 @@ AdaptiveSamplingResult refinePlotSamples(
         }
 
         std::vector<CurveSample2D> seeds = source.samples;
+        if (fresnelPhase && source.geometryKind == PlotSegmentGeometryKind::Polyline)
+            insertFresnelStationarySamples(
+                seeds, *fresnelPhase, evaluator, coarse.precisionBits,
+                options.maxTotalSamples, totalSamples, statistics);
         if (source.geometryKind == PlotSegmentGeometryKind::Polyline) {
             // 通常は証明済みasymptote/有限極限だけopen boundaryへ近づく。
             // ただしsin/cosの位相を追跡している場合は，sin[1/x]等でcoarse sampleが
@@ -1140,7 +1257,7 @@ AdaptiveSamplingResult refinePlotSamples(
                 evaluator, transform, options, statistics,
                 coarse.precisionBits, totalSamples, segmentIndex,
                 phaseRefinement ? &*phaseRefinement : nullptr,
-                &unresolvedSpans, false};
+                &unresolvedSpans, false, false, nullptr, fresnelPhase.has_value()};
             refinePair(seeds[i], seeds[i + 1], 0, context, target.samples);
             totalSamples = context.totalSamples;
             if (context.resourceLimit) {
@@ -1222,6 +1339,8 @@ AdaptiveSamplingResult refineParametricPlotSamples(
     ParametricCurveEvaluator evaluator{
         *xExecutor, *yExecutor, statistics,
         sharedExecutor ? &*sharedExecutor : nullptr};
+    const auto fresnelX = directFresnelPhase(xProgram);
+    const auto fresnelY = directFresnelPhase(yProgram);
     SampledCurve2D refined;
     refined.precisionBits = coarse.precisionBits;
     refined.segments.reserve(coarse.segments.size());
@@ -1245,16 +1364,28 @@ AdaptiveSamplingResult refineParametricPlotSamples(
             continue;
         }
 
-        target.samples.reserve(source.samples.size() * 2);
-        for (std::size_t i = 0; i + 1 < source.samples.size(); ++i) {
-            target.samples.push_back(source.samples[i]);
+        std::vector<CurveSample2D> seeds = source.samples;
+        if (source.geometryKind == PlotSegmentGeometryKind::Polyline) {
+            if (fresnelX && *fresnelX)
+                insertFresnelStationarySamples(
+                    seeds, true, evaluator, coarse.precisionBits,
+                    options.maxTotalSamples, totalSamples, statistics);
+            if (fresnelY && !*fresnelY)
+                insertFresnelStationarySamples(
+                    seeds, false, evaluator, coarse.precisionBits,
+                    options.maxTotalSamples, totalSamples, statistics);
+        }
+        target.samples.reserve(seeds.size() * 2);
+        for (std::size_t i = 0; i + 1 < seeds.size(); ++i) {
+            target.samples.push_back(seeds[i]);
             if (source.geometryKind != PlotSegmentGeometryKind::Polyline)
                 continue;
             RefineContext context{
                 evaluator, transform, options, statistics,
                 coarse.precisionBits, totalSamples, 0, nullptr, nullptr,
-                false, false, cancellation};
-            refinePair(source.samples[i], source.samples[i + 1], 0, context, target.samples);
+                false, false, cancellation, fresnelX && fresnelY
+                    && *fresnelX && !*fresnelY};
+            refinePair(seeds[i], seeds[i + 1], 0, context, target.samples);
             totalSamples = context.totalSamples;
             if (context.cancelled)
                 return AdaptiveSamplingResult{
@@ -1265,7 +1396,7 @@ AdaptiveSamplingResult refineParametricPlotSamples(
             }
         }
         if (!resourceLimit)
-            target.samples.push_back(source.samples.back());
+            target.samples.push_back(seeds.back());
 
         if (!resourceLimit && options.preserveAxisIntersections) {
             insertParametricAxisRoots(

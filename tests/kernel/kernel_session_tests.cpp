@@ -934,6 +934,21 @@ void runKernelSessionTests(TestRunner& tests) {
         tests.expect(everyFunctionHasDetailedHelp,
             "CLI: every source-callable builtin has curated detailed help");
 
+        const auto helpContains = [&](std::string_view name, std::string_view expected) {
+            std::ostringstream details;
+            return cli::handleReplHelpCommand(
+                std::string{":help "} + std::string{name},
+                helpSession.builtinRegistry(), details)
+                && details.str().find(expected) != std::string::npos;
+        };
+        tests.expect(
+            helpContains("solve", "Square symbolic-coefficient linear systems")
+                && helpContains("lambertw", "any integer branch")
+                && helpContains("zeta", "critical strip and left half-plane")
+                && helpContains("ellipticF", "no fixed |m|<1 restriction")
+                && helpContains("Plot", "from 50 through 1024"),
+            "CLI: help reflects current symbolic, complex, and Plot capabilities");
+
         std::ostringstream constantOutput;
         tests.expect(
             cli::handleReplHelpCommand(
@@ -1434,6 +1449,41 @@ void runKernelSessionTests(TestRunner& tests) {
         evaluateAndFormat(session, "solve[{a*x + y == 1, x + y == 2}, {x, y}, a != 1]"),
         std::string{"{{x == -1/(a-1), y == (2a-1)/(a-1)} if a != 1}"},
         "KernelSession: a user constraint can select the nonsingular symbolic linear-system branch");
+    tests.expectEqual(
+        evaluateAndFormat(session,
+            "solve[{a*x+y==1,x==2,z==3,w==4,v==5},{x,y,z,w,v}]"),
+        std::string{"{{x == 2, y == -(2a-1), z == 3, w == 4, v == 5}}"},
+        "KernelSession: five-variable system has a unique solution even when its first pivot vanishes");
+    tests.expectEqual(
+        evaluateAndFormat(session,
+            "solve[{a*x+y==1,x+y==2,z==3,w==4,v==5},{x,y,z,w,v}]"),
+        std::string{"cases[{{x == -1/(a-1), y == (2a-1)/(a-1), z == 3, w == 4, v == 5}} if a != 1; Unresolved if a == 1]"},
+        "KernelSession: independent blocks retain compact exact values and one singular condition");
+    tests.expectEqual(
+        evaluateAndFormat(session,
+            "solve[{a*x+y+v==2,x+y+z==3,y+z+w==4,z+w+v==5,x+w+v==6},{x,y,z,w,v}]"),
+        std::string{"cases[{{x == -7/(a-4), y == -(-4a+2)/(a-4), z == -(a+3)/(a-4), w == -(11-a)/(a-4), v == -(-5a+6)/(a-4)}} if -(a-4) != 0; Unresolved if -(a-4) == 0]"},
+        "KernelSession: dense symbolic five-variable recurrence keeps the determinant condition");
+    {
+        std::ostringstream source;
+        source << "solve[{";
+        for (int row = 0; row < 6; ++row) {
+            if (row != 0)
+                source << ',';
+            for (int column = 0; column < 6; ++column) {
+                if (column != 0)
+                    source << '+';
+                source << 'a' << row << column << "*x" << column;
+            }
+            source << "==" << row + 1;
+        }
+        source << "},{x0,x1,x2,x3,x4,x5}]";
+        const std::string result = evaluateAndFormat(session, source.str());
+        tests.expect(result.find("det[") != std::string::npos
+                         && result.find("Unresolved if det[") != std::string::npos
+                         && result.size() < 5000,
+            "KernelSession: many independent coefficients retain exact compact determinants");
+    }
     tests.expectEqual(
         evaluateAndFormat(session,
             "solve[{a*x==1,b*y==2,c*z==3,d*w==4,e*v==5},{x,y,z,w,v}]"),

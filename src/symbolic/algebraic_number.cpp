@@ -151,8 +151,9 @@ void normalize(Polynomial& polynomial) {
 }
 
 
-// minimal polynomial縮約はresultant次数budgetと同程度の小～中次数へ限定する。
-// 高次数を無理にfactorしてRoot生成自体を重くしない。
+// 一般可約入力のminimal polynomial縮約は小～中次数へ限定する。
+// 高次数を無理にfactorしてRoot生成自体を重くしない。既約と直接証明できる
+// 高次多項式はこのfactor探索上限とは独立に扱う。
 constexpr std::size_t maximumMinimalPolynomialDegree = 16;
 constexpr std::size_t maximumKroneckerDivisors = 4096;
 constexpr std::size_t maximumKroneckerCombinations = 200'000;
@@ -403,9 +404,46 @@ void subtractModX(ModPolynomial& polynomial, std::uint32_t prime) {
     return true;
 }
 
+[[nodiscard]] bool eisensteinIrreducibleOverQ(const Polynomial& polynomial) {
+    // Clear Rational denominators before applying Eisenstein. This is a
+    // sufficient certificate and avoids an expensive factor search for
+    // binomials such as x^13-3 whose reductions may split at small primes.
+    BigInt denominatorLcm{1};
+    for (const Rational& coefficient : polynomial) {
+        denominatorLcm = numeric::lcm(denominatorLcm, coefficient.denominator());
+        if (denominatorLcm.bitLength() > 2048)
+            return false;
+    }
+    std::vector<BigInt> integers;
+    integers.reserve(polynomial.size());
+    for (const Rational& coefficient : polynomial)
+        integers.push_back(coefficient.numerator()
+            * (denominatorLcm / coefficient.denominator()));
+
+    constexpr std::uint32_t primes[] = {
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47
+    };
+    for (const std::uint32_t prime : primes) {
+        if (integers.back().modulo(prime) == 0
+            || integers.front().modulo(prime * prime) == 0)
+            continue;
+        bool dividesNonLeading = true;
+        for (std::size_t i = 0; i + 1 < integers.size(); ++i)
+            if (integers[i].modulo(prime) != 0) {
+                dividesNonLeading = false;
+                break;
+            }
+        if (dividesNonLeading)
+            return true;
+    }
+    return false;
+}
+
 [[nodiscard]] bool provenIrreducibleOverQ(const Polynomial& polynomial) {
     if (polynomial.size() <= 2)
         return polynomial.size() == 2;
+    if (polynomial.size() > 9 && eisensteinIrreducibleOverQ(polynomial))
+        return true;
     constexpr std::uint32_t primes[] = {
         2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47
     };
@@ -2060,7 +2098,12 @@ RationalComplexDisk ComplexAlgebraicNumber::refined(std::size_t precisionBits) c
 
 namespace {
 
-constexpr std::size_t maximumAlgebraicArithmeticDegree = 16;
+// Root isolation has a separate degree bound. A primitive-element construction
+// uses dense Rational tensor linear algebra, so prefer it only for small fields;
+// larger cross-field operations use a modular resultant with a work budget.
+constexpr std::size_t maximumPrimitiveElementDegree = 24;
+constexpr std::uint64_t maximumModularResultantWork = 40'000'000;
+constexpr std::size_t maximumModularResultantPrimes = 256;
 
 [[nodiscard]] Rational determinant(std::vector<std::vector<Rational>> matrix) {
     if (matrix.empty())
@@ -2193,6 +2236,145 @@ constexpr std::size_t maximumAlgebraicArithmeticDegree = 16;
     return result;
 }
 
+[[nodiscard]] std::uint32_t modularResultant(
+    const std::vector<BigInt>& lhs,
+    const std::vector<BigInt>& rhs,
+    std::uint32_t prime) {
+    const std::size_t m = lhs.size() - 1;
+    const std::size_t n = rhs.size() - 1;
+    const std::size_t size = m + n;
+    std::vector<std::uint32_t> matrix(size * size);
+    for (std::size_t row = 0; row < n; ++row)
+        for (std::size_t j = 0; j <= m; ++j)
+            matrix[row * size + row + j] = lhs[j].modulo(prime);
+    for (std::size_t row = 0; row < m; ++row)
+        for (std::size_t j = 0; j <= n; ++j)
+            matrix[(n + row) * size + row + j] = rhs[j].modulo(prime);
+
+    std::uint32_t result = 1;
+    for (std::size_t column = 0; column < size; ++column) {
+        std::size_t pivot = column;
+        while (pivot < size && matrix[pivot * size + column] == 0)
+            ++pivot;
+        if (pivot == size)
+            return 0;
+        if (pivot != column) {
+            for (std::size_t j = column; j < size; ++j)
+                std::swap(matrix[pivot * size + j], matrix[column * size + j]);
+            result = prime - result;
+        }
+        const std::uint32_t diagonal = matrix[column * size + column];
+        result = modMultiply(result, diagonal, prime);
+        const std::uint32_t inverse = modPower(diagonal, prime - 2, prime);
+        for (std::size_t row = column + 1; row < size; ++row) {
+            const std::uint32_t entry = matrix[row * size + column];
+            if (entry == 0)
+                continue;
+            const std::uint32_t factor = modMultiply(entry, inverse, prime);
+            matrix[row * size + column] = 0;
+            for (std::size_t j = column + 1; j < size; ++j) {
+                const std::uint32_t product = modMultiply(
+                    factor, matrix[column * size + j], prime);
+                std::uint32_t& target = matrix[row * size + j];
+                target = target >= product ? target - product
+                    : static_cast<std::uint32_t>(static_cast<std::uint64_t>(target)
+                        + prime - product);
+            }
+        }
+    }
+    return result;
+}
+
+[[nodiscard]] std::optional<Polynomial> modularResultantPolynomial(
+    const Polynomial& lhs,
+    const Polynomial& rhs,
+    AlgebraicBinaryOperation operation) {
+    // Integer scaling only changes a resultant by a nonzero Rational factor.
+    // Keep every sample integral so CRT can reconstruct the determinant exactly.
+    const std::vector<BigInt> left = primitiveIntegerPolynomial(lhs).coefficients;
+    const auto rightIntegers = primitiveIntegerPolynomial(rhs).coefficients;
+    Polynomial right;
+    right.reserve(rightIntegers.size());
+    for (const BigInt& coefficient : rightIntegers)
+        right.emplace_back(coefficient);
+    const std::size_t m = left.size() - 1;
+    const std::size_t n = right.size() - 1;
+    const std::size_t size = m + n;
+    const std::size_t degree = m * n;
+
+    std::vector<std::vector<BigInt>> samples;
+    samples.reserve(degree + 1);
+    std::size_t height = 1;
+    for (const BigInt& coefficient : left)
+        height = std::max(height, coefficient.bitLength());
+    for (std::size_t index = 0; index <= degree; ++index) {
+        evaluation::checkEvaluationCancellation();
+        const Rational x{BigInt::fromUnsigned(index)};
+        Polynomial transformed = operation == AlgebraicBinaryOperation::Add
+            ? shiftedNegatedArgument(right, x)
+            : multiplicationTransform(right, x);
+        transformed.resize(n + 1);
+        std::vector<BigInt> integral;
+        integral.reserve(transformed.size());
+        for (const Rational& coefficient : transformed) {
+            if (!coefficient.isInteger())
+                return std::nullopt;
+            integral.push_back(coefficient.numerator());
+            height = std::max(height, integral.back().bitLength());
+        }
+        samples.push_back(std::move(integral));
+    }
+
+    // Each Sylvester row has at most size entries smaller than 2^height.
+    // Hadamard gives |det| < 2^(size*(height+ceil(log2(size)))).
+    std::size_t logSize = 0;
+    for (std::size_t count = size - 1; count != 0; count >>= 1)
+        ++logSize;
+    const std::size_t bound = size * (height + logSize);
+    const std::size_t primeCount = bound / 30 + 1;
+    const std::uint64_t work = static_cast<std::uint64_t>(degree + 1)
+        * size * size * size * primeCount;
+    if (primeCount > maximumModularResultantPrimes
+        || work > maximumModularResultantWork)
+        return std::nullopt;
+
+    std::vector<BigInt> residues(degree + 1);
+    BigInt modulus{1};
+    std::uint64_t candidate = 2'147'483'649ULL;
+    for (std::size_t trial = 0; trial < maximumModularResultantPrimes
+         && modulus.bitLength() <= bound + 1; ++trial) {
+        evaluation::checkEvaluationCancellation();
+        do {
+            candidate -= 2;
+        } while (candidate > 2 && !numeric::isPrimeUint64(candidate));
+        if (candidate <= 2)
+            return std::nullopt;
+        const auto prime = static_cast<std::uint32_t>(candidate);
+        const auto inverse = modPower(modulus.modulo(prime), prime - 2, prime);
+        const BigInt previousModulus = modulus;
+        for (std::size_t index = 0; index < samples.size(); ++index) {
+            const std::uint32_t value = modularResultant(left, samples[index], prime);
+            const std::uint32_t residue = residues[index].modulo(prime);
+            const std::uint32_t delta = value >= residue ? value - residue
+                : static_cast<std::uint32_t>(static_cast<std::uint64_t>(value)
+                    + prime - residue);
+            const std::uint32_t correction = modMultiply(delta, inverse, prime);
+            residues[index] += previousModulus * BigInt::fromUnsigned(correction);
+        }
+        modulus *= BigInt::fromUnsigned(prime);
+    }
+    if (modulus.bitLength() <= bound + 1)
+        return std::nullopt;
+    std::vector<Rational> exactValues;
+    exactValues.reserve(residues.size());
+    for (BigInt& residue : residues) {
+        if (residue + residue > modulus)
+            residue -= modulus;
+        exactValues.emplace_back(std::move(residue));
+    }
+    return canonicalPolynomial(interpolateIntegerGrid(exactValues));
+}
+
 [[nodiscard]] Polynomial resultantPolynomial(
     const Polynomial& lhs,
     const Polynomial& rhs,
@@ -2214,8 +2396,14 @@ constexpr std::size_t maximumAlgebraicArithmeticDegree = 16;
     const std::size_t lhsDegree = lhs.size() - 1;
     const std::size_t rhsDegree = right.size() - 1;
     const std::size_t degreeBound = lhsDegree * rhsDegree;
-    if (degreeBound == 0 || degreeBound > maximumAlgebraicArithmeticDegree)
+    if (degreeBound == 0 || degreeBound > maximumSupportedAlgebraicDegree)
         return {};
+
+    if (degreeBound > maximumPrimitiveElementDegree) {
+        if (const auto modular = modularResultantPolynomial(lhs, right, operation))
+            return *modular;
+        return {};
+    }
 
     std::vector<Rational> values;
     values.reserve(degreeBound + 1);
@@ -2431,6 +2619,25 @@ constexpr std::size_t maximumCachedPrimitiveElementReductions = 64;
 
 class PrimitiveElementReductionCache final {
 public:
+    [[nodiscard]] std::optional<AlgebraicElement> findEmbedded(
+        const std::shared_ptr<const NumberFieldContext>& field,
+        const AlgebraicNumber& operand) {
+        std::lock_guard lock(mutex_);
+        pruneExpired();
+        for (const Entry& entry : entries_) {
+            if (entry.field.lock().get() != field.get())
+                continue;
+            const RationalVector* coordinates = nullptr;
+            if (entry.lhs.hasSameRootIdentity(operand))
+                coordinates = &entry.alphaCoordinates;
+            else if (entry.rhs.hasSameRootIdentity(operand))
+                coordinates = &entry.betaCoordinates;
+            if (coordinates)
+                return AlgebraicElement::create(field, *coordinates);
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] std::optional<PrimitiveElementReduction> find(
         const AlgebraicNumber& lhs,
         const AlgebraicNumber& rhs) {
@@ -2721,6 +2928,23 @@ private:
         return std::nullopt;
 
     if (domain == AlgebraicRootDomain::Real) {
+        // An irreducible resultant is already the minimal polynomial. Locate
+        // just the arithmetic result with a certified image interval and a
+        // Sturm root count instead of enumerating every high-degree root.
+        if (provenIrreducibleOverQ(polynomial)) {
+            for (const std::size_t bits : std::array<std::size_t, 7>{
+                     32,64,128,256,512,1024,2048}) {
+                const auto target = imageDisk(lhs, rhs, operation, bits);
+                if (!target)
+                    continue;
+                auto root = RealAlgebraicNumber::createFromMinimalPolynomialInterval(
+                    polynomial, RationalRootInterval{
+                        target->real - target->radius,
+                        target->real + target->radius});
+                if (root)
+                    return AlgebraicNumber::fromRealRoot(std::move(*root));
+            }
+        }
         const auto roots = RealAlgebraicNumber::isolateAll(polynomial);
         if (!roots)
             return std::nullopt;
@@ -2877,7 +3101,7 @@ private:
     const std::size_t m = left.size() - 1;
     const std::size_t n = right.size() - 1;
     const std::size_t dimension = m * n;
-    if (dimension == 0 || dimension > maximumAlgebraicArithmeticDegree)
+    if (dimension == 0 || dimension > maximumPrimitiveElementDegree)
         return std::nullopt;
     const RationalVector alpha = tensorBasisElement(m, n, 1, 0);
     const RationalVector beta = tensorBasisElement(m, n, 0, 1);
@@ -2897,7 +3121,7 @@ private:
     const Polynomial p(lhs.polynomial().begin(), lhs.polynomial().end());
     const Polynomial q(rhs.polynomial().begin(), rhs.polynomial().end());
     if (p.size() != q.size() || p.size() < 4
-        || p.size() - 1 > maximumAlgebraicArithmeticDegree)
+        || p.size() - 1 > maximumSupportedAlgebraicDegree)
         return std::nullopt;
     const std::size_t degree = p.size() - 1;
     const Rational d{BigInt::fromUnsigned(degree)};
@@ -2977,7 +3201,7 @@ private:
     const std::size_t m = left.size() - 1;
     const std::size_t n = right.size() - 1;
     const std::size_t dimension = m * n;
-    if (dimension == 0 || dimension > maximumAlgebraicArithmeticDegree)
+    if (dimension == 0 || dimension > maximumPrimitiveElementDegree)
         return std::nullopt;
 
     const RationalVector alpha = tensorBasisElement(m, n, 1, 0);
@@ -3255,6 +3479,22 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
             leftElement = rightElement;
     }
 
+    // A prior primitive-element proof recorded both operand embeddings.
+    // Reuse one when a later expression combines a field result with an
+    // original operand; its defining Root is then already known in that field.
+    if (leftElement && (!rightElement
+            || leftElement->field().get() != rightElement->field().get())) {
+        if (auto embedded = primitiveElementReductionCache().findEmbedded(
+                leftElement->field(), rhs))
+            rightElement = std::make_shared<const AlgebraicElement>(std::move(*embedded));
+    }
+    if (rightElement && (!leftElement
+            || leftElement->field().get() != rightElement->field().get())) {
+        if (auto embedded = primitiveElementReductionCache().findEmbedded(
+                rightElement->field(), lhs))
+            leftElement = std::make_shared<const AlgebraicElement>(std::move(*embedded));
+    }
+
     // Qは任意のQ(theta)へ定数座標として埋め込める。Rational側が別の内部表現を
     // 持っていても，既存fieldを優先して同一Context演算へ落とす。
     if (leftElement) {
@@ -3310,7 +3550,7 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
     Polynomial right(rhs.polynomial().begin(), rhs.polynomial().end());
     if (left.size() <= 1 || right.size() <= 1)
         return std::nullopt;
-    if ((left.size() - 1) * (right.size() - 1) > maximumAlgebraicArithmeticDegree)
+    if ((left.size() - 1) * (right.size() - 1) > maximumSupportedAlgebraicDegree)
         return std::nullopt;
 
     Polynomial result = resultantPolynomial(left, right, operation);
@@ -3566,7 +3806,7 @@ AlgebraicNumber AlgebraicNumber::withGeneratorField() const {
     // arithmetic backendの対象外次数ではgenerator fieldを構築しても後続演算に使えない。
     // 高次Rootごとに同じ既約性証明を繰り返すだけなので，Root cacheはisolating dataだけ保持する。
     if (polynomial().size() <= 1
-        || polynomial().size() - 1 > maximumAlgebraicArithmeticDegree)
+        || polynomial().size() - 1 > maximumSupportedAlgebraicDegree)
         return *this;
 
     Polynomial definingPolynomial(polynomial().begin(), polynomial().end());

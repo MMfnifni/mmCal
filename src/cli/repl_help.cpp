@@ -1110,7 +1110,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "N[gamma[x], digits]",
         "x: A real or complex value that is not a non-positive integer pole.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
-        "The certified numerical backend currently emphasizes real arguments.",
+        "Certified numerical evaluation supports real and complex arguments away from poles; symbolic closed forms are available only at selected points.",
         "gamma[5]  ->  24\n"
         "gamma[1/2]  ->  sqrt[Pi]\n"
         "N[gamma[1/3], 20]  ->  2.6789385347077476337"),
@@ -1126,7 +1126,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "lambertw[branch, z]",
         "z: An exact or certified numeric value.\n"
         "branch: An integer branch index; omission selects branch 0.",
-        "Certified numerical evaluation currently covers the real branches 0 and -1 on their real domains.",
+        "Certified numerical evaluation accepts any integer branch at supported complex points. A branch cut or a region where the enclosure cannot be proved leaves the call unevaluated.",
         "lambertw[0]  ->  0\n"
         "lambertw[E]  ->  1\n"
         "N[lambertw[-1, -1/10], 20]  ->  -3.5771520639572972184"),
@@ -1149,7 +1149,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the Fresnel cosine integral from 0 to x.",
         "fresnelc[x]\n"
         "N[fresnelc[x], digits]",
-        "x: A real value for the current certified backend.\n"
+        "x: A real or complex value for certified evaluation.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "The definition is integral_0^x cos[Pi*t^2/2] dt and never depends on angleMode[].",
         "fresnelc[0]  ->  0\n"
@@ -1158,7 +1158,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the Fresnel sine integral from 0 to x.",
         "fresnels[x]\n"
         "N[fresnels[x], digits]",
-        "x: A real value for the current certified backend.\n"
+        "x: A real or complex value for certified evaluation.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "The definition is integral_0^x sin[Pi*t^2/2] dt and never depends on angleMode[].",
         "fresnels[0]  ->  0\n"
@@ -1167,9 +1167,9 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes Kummer's confluent hypergeometric function 1F1.",
         "hypergeometric1F1[a, b, z]\n"
         "N[hypergeometric1F1[a, b, z], digits]",
-        "a, b: Exact parameters; b=0,-1,-2,... is generally a pole.\n"
-        "z: The argument. The certified real backend currently accepts exact Rational a,b,z.",
-        "Exact terminating series and safe degenerations are simplified.",
+        "a, b: Real or complex parameters, including finite-precision values when their input information suffices; b=0,-1,-2,... is generally a pole.\n"
+        "z: A real or complex argument.",
+        "Certified series evaluation is bounded by a proven tail and work budget. Exact terminating series and safe degenerations are simplified; a direct pole is not replaced by a parameter limit.",
         "hypergeometric1F1[0, 3, 2]  ->  1\n"
         "hypergeometric1F1[2, 2, 1]  ->  E\n"
         "N[hypergeometric1F1[1/6, 7/6, 1], 20]"),
@@ -1177,9 +1177,9 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the principal Gauss hypergeometric function 2F1.",
         "hypergeometric2F1[a, b, c, z]\n"
         "N[hypergeometric2F1[a, b, c, z], digits]",
-        "a, b, c: Exact parameters; c=0,-1,-2,... is generally a pole.\n"
-        "z: The argument. Certified real evaluation currently requires exact Rational parameters and |z|<1.",
-        "Exact terminating series and safe degenerations are simplified.",
+        "a, b, c: Real or complex parameters, including finite-precision values when their input information suffices; c=0,-1,-2,... is generally a pole.\n"
+        "z: The real or complex argument on the principal branch.",
+        "Certified evaluation covers |z|<1, the proven convergent z=1 case, and safe principal continuation for some |z|>1 inputs. General unit-circle and degenerate-parameter continuation remains unsupported; exact terminating series simplify when safe.",
         "hypergeometric2F1[-2, 1, 3, 1/2]  ->  17/24\n"
         "hypergeometric2F1[0, 2, 3, x]  ->  1\n"
         "N[hypergeometric2F1[1/2, 1/2, 3/2, 1/4], 20]"),
@@ -1188,8 +1188,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "ellipticF[phi, m]\n"
         "N[ellipticF[phi, m], digits]",
         "phi: The amplitude, always interpreted in radians.\n"
-        "m: The elliptic parameter (not the modulus). Certified real evaluation currently requires exact Rational phi and |m|<1.",
-        "angleMode[] does not affect phi.",
+        "m: The elliptic parameter (not the modulus). The certified backend accepts real inputs along a provably safe real integration path.",
+        "angleMode[] does not affect phi. General complex continuation and paths crossing a branch point are unsupported; there is no fixed |m|<1 restriction.",
         "ellipticF[x, 0]  ->  x\n"
         "N[ellipticF[1/2, 1/3], 20]  ->  0.5068477562654311092"),
     HELP_NOTE(EllipticE,
@@ -1197,8 +1197,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "ellipticE[phi, m]\n"
         "N[ellipticE[phi, m], digits]",
         "phi: The amplitude, always interpreted in radians.\n"
-        "m: The elliptic parameter. Certified real evaluation currently requires exact Rational phi and |m|<1.",
-        "angleMode[] does not affect phi.",
+        "m: The elliptic parameter. The certified backend accepts real inputs along a provably safe real integration path.",
+        "angleMode[] does not affect phi. General complex continuation is unsupported; there is no fixed |m|<1 restriction.",
         "ellipticE[x, 0]  ->  x\n"
         "N[ellipticE[1/2, 1/3], 20]  ->  0.49331536201475850521"),
     HELP_NOTE(EllipticPi,
@@ -1207,15 +1207,15 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "N[ellipticPi[n, phi, m], digits]",
         "n: The characteristic.\n"
         "phi: The amplitude, always interpreted in radians.\n"
-        "m: The elliptic parameter. Certified real evaluation currently requires exact Rational inputs with |n|<1 and |m|<1.",
-        "Principal branches are used; angleMode[] does not affect phi.",
+        "m: The elliptic parameter. The certified backend accepts real inputs along a provably safe real integration path.",
+        "Principal branches are used; angleMode[] does not affect phi. General complex continuation and paths crossing a pole are unsupported; there are no fixed |n|<1 or |m|<1 restrictions.",
         "ellipticPi[0, x, 0]  ->  x\n"
         "N[ellipticPi[1/5, 1/2, 1/3], 20]"),
     HELP_NOTE(ExponentialIntegralEi,
         "Computes the principal exponential integral Ei.",
         "Ei[x]\n"
         "N[Ei[x], digits]",
-        "x: An exact value; the certified backend covers supported real regions.\n"
+        "x: A real or complex value; the principal side of a cut and any singularity must be decidable.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "Ei has branch structure; unsupported certified regions remain symbolic. Real-axis limits at 0 and +/-Infinity are known exactly.",
         "N[Ei[1], 20]  ->  1.8951178163559367555\n"
@@ -1226,7 +1226,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the entire sine integral Si.",
         "Si[x]\n"
         "N[Si[x], digits]",
-        "x: An exact value; the certified backend covers supported real regions.\n"
+        "x: A real or complex value; Si is entire.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "Si is odd.",
         "Si[0]  ->  0\n"
@@ -1236,7 +1236,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the principal cosine integral Ci.",
         "Ci[x]\n"
         "N[Ci[x], digits]",
-        "x: An exact value; the certified backend covers supported real regions.\n"
+        "x: A real or complex value; the principal side of a cut and any singularity must be decidable.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "Ci has logarithmic branch structure. On the principal branch, Ci[x] -> I Pi along the negative real axis at -Infinity.",
         "N[Ci[1], 20]  ->  0.33740392290096813466\n"
@@ -1247,7 +1247,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the principal logarithmic integral li.",
         "li[x]\n"
         "N[li[x], digits]",
-        "x: An exact value away from the logarithmic singularity; certified evaluation covers supported real regions.\n"
+        "x: A real or complex value; the logarithmic singularity and ambiguous principal cut are excluded.\n"
         "digits: Optional significant digits supplied by an enclosing N.",
         "This is the offset-independent principal logarithmic integral with derivative 1/log[x]. li[0] is exactly 0 and li[1] is singular.",
         "li[0]  ->  0\n"
@@ -1257,18 +1257,18 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the principal polylogarithm Li_s[z].",
         "polylog[s, z]\n"
         "N[polylog[s, z], digits]",
-        "s: The order; the certified backend currently requires supported exact parameters.\n"
+        "s: A supported exact order, notably positive integers for certified series.\n"
         "z: The argument on the principal branch.",
-        "Several low-order and special-point identities simplify exactly.",
+        "Several low-order and special-point identities simplify exactly. Li_2 has safe continuation beyond |z|=1, while higher orders do not have general complex continuation there.",
         "polylog[0, z]  ->  z/(1-z)\n"
         "polylog[1, z]  ->  -log[1-z]\n"
         "polylog[2, 1]  ->  Pi^2/6\n"
         "N[polylog[2, 1/2], 20]"),
     HELP_NOTE(Beta,
-        "Computes Euler's beta function for positive real arguments.",
+        "Computes Euler's beta function where its defining Gamma ratio can be established.",
         "beta[a, b]",
-        "a, b: Positive real values.",
-        "The implementation avoids unsafe unconditional Gamma-ratio expansion near cancellations.",
+        "a, b: Real parameters in supported nonsingular regions, including some negative noninteger values.",
+        "General complex parameters are not certified. The implementation avoids unsafe unconditional Gamma-ratio expansion near cancellations.",
         "beta[2, 3]  ->  1/12\n"
         "beta[1/2, 1/2]  ->  Pi"),
     HELP_NOTE(BetaLog,
@@ -1281,8 +1281,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the Riemann zeta function with exact special values where known.",
         "zeta[s]\n"
         "N[zeta[s], digits]",
-        "s: A real or complex value; the current certified real backend covers s>1.",
-        "General complex analytic continuation is not yet certified.",
+        "s: A finite real or complex value except the pole at 1.",
+        "Certified numerical evaluation attempts the critical strip and left half-plane as well as Re[s]>1; proof or work limits may still leave a call unevaluated.",
         "zeta[0]  ->  -1/2\n"
         "zeta[-2]  ->  0\n"
         "zeta[2]  ->  Pi^2/6\n"
@@ -1308,8 +1308,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the regularized incomplete beta function I_x(a,b).",
         "ibeta[a, b, x]\n"
         "N[ibeta[a, b, x], digits]",
-        "a, b: Positive exact real parameters.\n"
-        "x: A real value in [0,1]. The certified backend currently uses exact Rational a,b and certified real x.",
+        "a, b: Positive real parameters; finite-precision input information is retained.\n"
+        "x: A real value in [0,1]. Complex parameters and arguments are unsupported.",
         "Positive-integer a,b with exact Rational x can reduce to a finite binomial sum.",
         "ibeta[1, 1, 1/4]  ->  1/4\n"
         "ibeta[2, 3, 1/2]  ->  11/16\n"
@@ -1608,7 +1608,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "coefficients: Exact Rational coefficients of a0+a1*x+...+an*x^n, in ascending power order.\n"
         "k: A 1-based distinct-root index. Real roots are increasing; Complex roots use a deterministic certified order.\n"
         "Complex: Optional domain selector; omission selects real roots.",
-        "The defining polynomial is normalized to monic square-free form. N[root[...,k],digits] refines its certified isolating interval or disk.",
+        "The defining polynomial is normalized to monic square-free form. N[root[...,k],digits] refines its certified isolating interval or disk. Exact arithmetic can combine Roots beyond degree 16: small composita use a proven primitive element; larger candidates use bounded modular resultants and certified root selection. Some high-degree or unproved cases remain unevaluated.",
         "root[{-2, 0, 1}, 2]  ->  root[{-2, 0, 1}, 2]\n"
         "N[root[{-2, 0, 1}, 2], 30]  ->  1.41421356237309504880168872421\n"
         "N[root[{1, 0, 1}, 2, Complex], 30]  ->  I"),
@@ -1617,7 +1617,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "minimalPolynomial[value, variable]",
         "value: An exact algebraic expression supported by the AlgebraicNumber backend.\n"
         "variable: An unprotected user symbol used as the polynomial indeterminate.",
-        "The function does not guess algebraicity from numerical approximations; unsupported inputs remain unevaluated.",
+        "The function does not guess algebraicity from numerical approximations. Proven irreducible higher-degree Root combinations can be handled beyond degree 16; incomplete factor proofs and resource-limited cases remain unevaluated.",
         "minimalPolynomial[sqrt[2]+sqrt[3], x]  ->  x^4-10x^2+1"),
     HELP_NOTE(Simplify,
         "Applies conservative exact simplification, optionally under assumptions.",
@@ -1683,10 +1683,11 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "equation: An equality, ordered inequality, or brace of equations.\n"
         "variable: A user symbol, or a brace of symbols for a system.\n"
         "domain: Integer, Rational, Real, or Complex; default equation domain is Complex. A constraint may be used instead.",
-        "The domain-only shorthand infers a variable only when exactly one unknown user symbol exists. Affine Exp/Sin/Cos/Tan equations in the default Complex domain return integer-parameter periodic families. Principal sqrt/log/log1p and inverse trig/hyperbolic inversion retains exact half-open principal-image restrictions; symbolic targets keep those restrictions as branch conditions. Unsupported families remain unresolved rather than being reported as empty.",
+        "The domain-only shorthand infers a variable only when exactly one unknown user symbol exists. Square symbolic-coefficient linear systems use compact triangular/block solutions, pivot-free determinant coefficients, or held exact det expressions for large independent-parameter matrices. The nonsingular case is conditional on det != 0; singular parameter cases may remain unresolved. Affine Exp/Sin/Cos/Tan equations in the default Complex domain return integer-parameter periodic families. Principal inverse restrictions remain attached as branch conditions.",
         "solve[x^2==1, x]  ->  {x==1, x==-1}\n"
         "solve[x^2+1==0, x, Real]  ->  {}\n"
         "solve[{2x+3y==5, x-2y==9}, {x, y}]  ->  {{x==37/7, y==-13/7}}\n"
+        "solve[{a*x+y==1, x==2, z==3, w==4, v==5}, {x,y,z,w,v}]  ->  {{x==2, y==-(2a-1), z==3, w==4, v==5}}\n"
         "solve[sin[x]==0, x]  ->  {x==Pi k where k in Integer}\n"
         "solve[exp[x]==1, x]  ->  {x==2I Pi k where k in Integer}"),
 

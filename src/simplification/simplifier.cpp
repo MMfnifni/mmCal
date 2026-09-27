@@ -2031,6 +2031,8 @@ struct PositiveIntegerPower final {
     case BuiltinId::Hypergeometric1F1:
         if (arguments.size() == 3
             && isExactReal(arguments[0], 0)
+            && !(exactInteger(arguments[1])
+                && *exactInteger(arguments[1]) <= BigInt{0})
             && provablyDefined(arguments[0], context)
             && provablyDefined(arguments[1], context)
             && provablyDefined(arguments[2], context))
@@ -2040,6 +2042,8 @@ struct PositiveIntegerPower final {
     case BuiltinId::Hypergeometric2F1:
         if (arguments.size() == 4
             && (isExactReal(arguments[0], 0) || isExactReal(arguments[1], 0))
+            && !(exactInteger(arguments[2])
+                && *exactInteger(arguments[2]) <= BigInt{0})
             && provablyDefined(arguments[0], context)
             && provablyDefined(arguments[1], context)
             && provablyDefined(arguments[2], context)

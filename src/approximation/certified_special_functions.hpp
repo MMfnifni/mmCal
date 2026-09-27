@@ -5,6 +5,7 @@
 #include "numeric/rational.hpp"
 
 #include <cstddef>
+#include <utility>
 
 namespace mmcal::approximation {
 
@@ -77,6 +78,11 @@ namespace mmcal::approximation {
     std::size_t precisionBits);
 
 [[nodiscard]] RealInterval encloseFresnelSReal(
+    const RealInterval& input,
+    std::size_t precisionBits);
+
+// Both components at the same point share Pi, the phase, and series setup.
+[[nodiscard]] std::pair<RealInterval, RealInterval> encloseFresnelPairReal(
     const RealInterval& input,
     std::size_t precisionBits);
 

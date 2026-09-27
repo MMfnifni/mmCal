@@ -2,6 +2,8 @@
 
 ## Unreleased(v1.6.1)
 
+- Removed the fixed degree-16 stop for algebraic-field arithmetic. Proven primitive-element construction now reaches candidate degree 24; larger candidates use finite-field resultants with Hadamard-bounded exact CRT reconstruction, and real results can be selected by an enclosing interval and Sturm root count. Eisenstein irreducibility certificates also avoid unnecessary factor searches for binomials such as degree-13 roots when modular tests are inconclusive. Certified embeddings of the original operands are reused in later field operations. Complete minimal-polynomial reduction of reducible higher-degree inputs and operations exceeding work budgets still remain unevaluated. Updated `:help root` and `:help minimalPolynomial`.
+- Removed the four-variable cap for dense symbolic-coefficient linear systems. Independent blocks are split before solving; pivot-free coefficient recurrence or held exact determinants represent the unique solution when the determinant is nonzero. Singular parameter cases remain unresolved. Updated `:help` for the current complex and finite-precision special-function coverage.
 - Reduced interval-width growth in complex `hypergeometric2F1` and `polylog` series by changing how complex powers are enclosed. Extended real `erf` / `erfc` interval summation and certified asymptotic and convergent integral paths for complex arguments, retaining precision for small complementary tails.
 - Emitted PDF real-number tokens without exponent notation to improve compatibility for tiny coordinates.
 - Removed the order-256/257 performance cliff in direct `sin` / `cos` power integration by materializing the exact recurrence as a flat sum, including bounded-depth canonical formatting.

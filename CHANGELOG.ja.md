@@ -2,6 +2,8 @@
 
 ## Unreleased(v1.6.1)
 
+- 代数体演算の候補次数16での固定停止を撤廃した。24次までの証明済みprimitive-element構築に加え，高次は有限体resultantをHadamard上界付きCRTでexactに復元し，実根は包含区間とSturm根数で同定する。Eisensteinによる既約性証明で，低次数のmodular検査が不決定な13次二項式等の不要な因子探索も避ける。合成時に証明した元operandのfield座標は後続演算で再利用する。高次の可約多項式の完全なminimal-polynomial reductionと費用上限を超える演算は引き続き未評価を保持する。`:help root` / `:help minimalPolynomial`を更新した。
+- 記号係数の密な線形方程式系について，従来の4変数上限を撤廃した。独立blockを分離し，記号pivot除算を使わない係数漸化式または展開を保留した行列式で一意解を構成する。行列式が零の条件では未解決を保持する。`:help`の特殊函数説明を現行の複素・有限精度対応に合わせた。
 - 複素`hypergeometric2F1` / `polylog`の級数で，複素区間の逐次冪乗に伴う幅の増大を抑えた。`erf` / `erfc`は実数級数の区間計算と複素右半平面の保証付き漸近・収束積分経路を拡張し，小さいtailの精度も保持する。
 - PDFの数値tokenを指数表記なしで出力し，極小座標を含むPDFの互換性を修正した。
 - `sin` / `cos`高次冪のexact recurrenceを平坦な和として構築し，direct積分とcanonical formatterにあった256→257の性能崖を解消した。

@@ -618,7 +618,8 @@ struct StirlingPlan final {
 [[nodiscard]] RealInterval encloseLogGammaPositive(
     const RealInterval& input,
     std::size_t precisionBits,
-    const Rational* exactInput = nullptr) {
+    const Rational* exactInput = nullptr,
+    const RealInterval* sharedHalfLogTwoPi = nullptr) {
     const BigFloat zero;
     if (input.lower() <= zero)
         throw std::domain_error("LogGamma positive backend requires x > 0");
@@ -651,11 +652,13 @@ struct StirlingPlan final {
         multiply(xMinusHalf, logX, workBits), x, workBits);
 
     // 1/2 log(2 Pi)
-    const RealInterval twoPi = multiply(
-        enclosePi(workBits).interval, exactInterval(2, workBits), workBits);
-    const RealInterval halfLogTwoPi = multiply(
-        encloseLogPositive(twoPi, workBits).interval,
-        exactInterval(rational(1, 2), workBits), workBits);
+    const RealInterval halfLogTwoPi = sharedHalfLogTwoPi
+        ? sharedHalfLogTwoPi->roundedOutward(workBits)
+        : multiply(
+            encloseLogPositive(multiply(
+                enclosePi(workBits).interval, exactInterval(2, workBits), workBits),
+                workBits).interval,
+            exactInterval(rational(1, 2), workBits), workBits);
     result = add(result, halfLogTwoPi, workBits);
 
     const RealInterval inverseX = divide(exactInterval(1, workBits), x, workBits);
@@ -791,9 +794,14 @@ struct StirlingPlan final {
     return absoluteInterval(interval, precisionBits).upper().toRational();
 }
 
-[[nodiscard]] RealInterval pointFresnelSeriesPositive(
+struct FresnelSeriesContext final {
+    std::size_t workBits = 0;
+    RealInterval pi;
+    RealInterval common;
+};
+
+[[nodiscard]] FresnelSeriesContext prepareFresnelSeries(
     const Rational& x,
-    bool cosineIntegral,
     std::size_t precisionBits) {
     // FresnelのMaclaurin級数は大きいxでは中間項が増大してから減衰する。
     // 最大項のbit成長は概ね O(x^2) なので、固定guardへ4*x^2を丸ごと足す
@@ -818,6 +826,22 @@ struct StirlingPlan final {
     const RealInterval common = divide(
         multiply(multiply(pi, pi, workBits), exactInterval(x4, workBits), workBits),
         exactInterval(4, workBits), workBits);
+
+    return FresnelSeriesContext{workBits, pi, common};
+}
+
+[[nodiscard]] RealInterval pointFresnelSeriesPositive(
+    const Rational& x,
+    bool cosineIntegral,
+    std::size_t precisionBits,
+    const FresnelSeriesContext* shared = nullptr) {
+    const auto owned = shared ? std::optional<FresnelSeriesContext>{}
+        : std::optional<FresnelSeriesContext>{prepareFresnelSeries(x, precisionBits)};
+    const auto& context = shared ? *shared : *owned;
+    const std::size_t workBits = context.workBits;
+    const auto& pi = context.pi;
+    const auto& common = context.common;
+    const Rational x2 = x * x;
 
     RealInterval term = cosineIntegral
         ? exactInterval(x, workBits)
@@ -871,6 +895,10 @@ struct FresnelPair final {
     RealInterval c;
     RealInterval s;
 };
+
+[[nodiscard]] FresnelPair pointFresnelPairPositive(
+    const Rational& x,
+    std::size_t precisionBits);
 
 [[nodiscard]] FresnelPair pointFresnelAsymptoticPositive(
     const Rational& x,
@@ -964,6 +992,23 @@ struct FresnelPair final {
     catch (const PrecisionInsufficient&) {
         return pointFresnelSeriesPositive(x, cosineIntegral, precisionBits);
     }
+}
+
+[[nodiscard]] FresnelPair pointFresnelPairPositive(
+    const Rational& x,
+    std::size_t precisionBits) {
+    if (x >= rational(8)) {
+        try {
+            return pointFresnelAsymptoticPositive(x, precisionBits);
+        }
+        catch (const PrecisionInsufficient&) {
+            // Fixed-x asymptotics can fail a high-precision request.
+        }
+    }
+    const auto shared = prepareFresnelSeries(x, precisionBits);
+    return FresnelPair{
+        pointFresnelSeriesPositive(x, true, precisionBits, &shared),
+        pointFresnelSeriesPositive(x, false, precisionBits, &shared)};
 }
 
 [[nodiscard]] RealInterval encloseFresnelRealImpl(
@@ -1226,12 +1271,45 @@ enum class LambertProductOrder {
         precisionBits, 8, "Lambert W target precision is too large"));
     const std::size_t maximumIterations = checkedAdd(
         precisionBits, 4096, "Lambert W iteration budget is too large");
+    const std::size_t newtonBits = checkedAdd(
+        precisionBits, 64, "Lambert W Newton precision is too large");
 
     for (std::size_t iteration = 0; upper - lower > targetWidth; ++iteration) {
         consumeCertifiedWork();
         if (iteration >= maximumIterations)
             throw PrecisionInsufficient{"Lambert W bisection did not converge"};
         const Rational midpoint = (lower + upper) / rational(2);
+
+        // Interval Newton: f'(w)=(1+w)exp(w) has a fixed sign on each branch.
+        // Intersecting the current bracket with m-f(m)/f'([l,u]) preserves the
+        // enclosed root. Close to the branch point the derivative can include
+        // zero; in that case a certified bisection supplies the next bracket.
+        if (upper - lower < rational(1)
+            && lower > rational(-1000) && upper < rational(1000)) {
+            const RealInterval bracket = RealInterval::fromRationalBounds(
+                lower, upper, newtonBits);
+            const RealInterval derivative = multiply(
+                add(exactInterval(1, newtonBits), bracket, newtonBits),
+                encloseExp(bracket, newtonBits).interval, newtonBits);
+            if (!derivative.containsZero()) {
+                const RealInterval m = exactInterval(midpoint, newtonBits);
+                const RealInterval residual = subtract(
+                    multiply(m, encloseExp(m, newtonBits).interval, newtonBits),
+                    exactInterval(target, newtonBits), newtonBits);
+                const RealInterval correction = subtract(
+                    m, divide(residual, derivative, newtonBits), newtonBits);
+                const Rational nextLower = std::max(
+                    lower, correction.lower().toRational());
+                const Rational nextUpper = std::min(
+                    upper, correction.upper().toRational());
+                if (nextLower <= nextUpper
+                    && nextUpper - nextLower < (upper - lower) / rational(2)) {
+                    lower = nextLower;
+                    upper = nextUpper;
+                    continue;
+                }
+            }
+        }
         const LambertProductOrder order = compareLambertProduct(
             midpoint, target, precisionBits);
 
@@ -1276,13 +1354,34 @@ enum class LambertProductOrder {
     return value.isInteger() && !value.numerator().isPositive();
 }
 
+[[nodiscard]] std::optional<std::uint64_t> terminatingOrder(const Rational& parameter) {
+    if (!nonPositiveInteger(parameter))
+        return std::nullopt;
+    const auto order = numeric::tryToUint64(-parameter.numerator());
+    if (!order || *order > 4096)
+        return std::nullopt;
+    return *order;
+}
+
 [[nodiscard]] RealInterval pointHypergeometric1F1(
     const Rational& a,
     const Rational& b,
     const Rational& z,
     std::size_t precisionBits) {
     if (nonPositiveInteger(b))
-        throw std::domain_error("hypergeometric1F1 has a pole at a non-positive integer b");
+        throw std::domain_error("hypergeometric1F1 is undefined at a non-positive denominator parameter; a limit must be requested separately");
+    if (const auto degree = terminatingOrder(a)) {
+        Rational term = rational(1);
+        Rational sum = term;
+        for (std::uint64_t k = 0; k < *degree; ++k) {
+            consumeCertifiedWork();
+            const Rational index{BigInt::fromUnsigned(k)};
+            term *= (a + index) * z
+                / ((b + index) * Rational{BigInt::fromUnsigned(k + 1)});
+            sum += term;
+        }
+        return exactInterval(sum, precisionBits);
+    }
     if (z.isZero())
         return exactInterval(1, precisionBits);
 
@@ -1423,7 +1522,23 @@ enum class LambertProductOrder {
     const Rational& z,
     std::size_t precisionBits) {
     if (nonPositiveInteger(c))
-        throw std::domain_error("hypergeometric2F1 has a pole at a non-positive integer c");
+        throw std::domain_error("hypergeometric2F1 at a non-positive denominator parameter requires an ordered limit");
+    const auto degreeA = terminatingOrder(a);
+    const auto degreeB = terminatingOrder(b);
+    if (degreeA || degreeB) {
+        const std::uint64_t degree = degreeA && degreeB
+            ? std::min(*degreeA, *degreeB) : (degreeA ? *degreeA : *degreeB);
+        Rational term = rational(1);
+        Rational sum = term;
+        for (std::uint64_t k = 0; k < degree; ++k) {
+            consumeCertifiedWork();
+            const Rational index{BigInt::fromUnsigned(k)};
+            term *= (a + index) * (b + index) * z
+                / ((c + index) * Rational{BigInt::fromUnsigned(k + 1)});
+            sum += term;
+        }
+        return exactInterval(sum, precisionBits);
+    }
     if (z.isZero())
         return exactInterval(1, precisionBits);
 
@@ -2859,6 +2974,15 @@ pointSineCosineIntegralAsymptoticPositive(
     const Rational absZ = absRational(z);
     if (z.isZero())
         return exactInterval(0, precisionBits);
+    if (z == rational(1)) {
+        if (order == 1)
+            throw std::domain_error("polylog[1,1] has a logarithmic singularity");
+        return pointZetaGreaterThanOne(
+            Rational{BigInt::fromUnsigned(order)}, precisionBits);
+    }
+    if (z > rational(1))
+        throw CertifiedBackendUnsupported{
+            "polylog real argument is on the [1,infinity) cut; a side limit is required"};
 
     const std::size_t workBits = checkedAdd(
         precisionBits, 40, "polylog working precision is too large");
@@ -6274,15 +6398,22 @@ ComplexInterval encloseGammaComplex(
     const std::size_t workBits = checkedAdd(
         precisionBits, 32, "Beta working precision is too large");
     const Rational sum = a + b;
+    const std::size_t gammaBits = checkedAdd(
+        workBits, 32, "Beta shared Gamma constant precision is too large");
+    const RealInterval halfLogTwoPi = multiply(
+        encloseLogPositive(multiply(
+            enclosePi(gammaBits).interval, exactInterval(2, gammaBits), gammaBits),
+            gammaBits).interval,
+        exactInterval(rational(1, 2), gammaBits), gammaBits);
     const RealInterval aInterval = exactInterval(a, workBits);
     const RealInterval bInterval = exactInterval(b, workBits);
     const RealInterval sumInterval = exactInterval(sum, workBits);
     return subtract(
         add(
-            encloseLogGammaPositive(aInterval, workBits, &a),
-            encloseLogGammaPositive(bInterval, workBits, &b),
+            encloseLogGammaPositive(aInterval, workBits, &a, &halfLogTwoPi),
+            encloseLogGammaPositive(bInterval, workBits, &b, &halfLogTwoPi),
             workBits),
-        encloseLogGammaPositive(sumInterval, workBits, &sum),
+        encloseLogGammaPositive(sumInterval, workBits, &sum, &halfLogTwoPi),
         workBits)
         .roundedOutward(precisionBits);
 }
@@ -6291,6 +6422,21 @@ ComplexInterval encloseGammaComplex(
     const Rational& a,
     const Rational& b,
     std::size_t precisionBits) {
+    if (nonPositiveInteger(a) || nonPositiveInteger(b))
+        throw std::domain_error("beta numerator Gamma has a parameter pole");
+    if (nonPositiveInteger(a + b))
+        return exactInterval(0, precisionBits);
+    if (a < rational(0) || b < rational(0)) {
+        const std::size_t workBits = checkedAdd(
+            precisionBits, 56, "Beta Gamma-ratio precision is too large");
+        const RealInterval numerator = multiply(
+            encloseGammaRational(a, workBits),
+            encloseGammaRational(b, workBits), workBits);
+        const RealInterval denominator = encloseGammaRational(a + b, workBits);
+        if (denominator.containsZero())
+            throw PrecisionInsufficient{"Beta Gamma-ratio denominator contains zero"};
+        return divide(numerator, denominator, workBits).roundedOutward(precisionBits);
+    }
     return encloseExp(
         encloseBetaLogPositiveRational(a, b, precisionBits),
         precisionBits).interval;
@@ -6327,6 +6473,31 @@ RealInterval encloseFresnelSReal(
     if (precisionBits == 0)
         throw std::invalid_argument("Fresnel precision must be at least one bit");
     return encloseFresnelRealImpl(input, false, precisionBits);
+}
+
+std::pair<RealInterval, RealInterval> encloseFresnelPairReal(
+    const RealInterval& input,
+    std::size_t precisionBits) {
+    if (precisionBits == 0)
+        throw std::invalid_argument("Fresnel precision must be at least one bit");
+    if (input.isPoint() && input.lower().isZero()) {
+        const auto zero = exactInterval(0, precisionBits);
+        return {zero, zero};
+    }
+    const std::size_t workBits = input.isPoint() ? precisionBits
+        : checkedAdd(precisionBits, 32, "Fresnel pair interval precision is too large");
+    const Rational lower = input.lower().toRational();
+    const Rational x = lower.numerator().isNegative() ? -lower : lower;
+    const FresnelPair positive = pointFresnelPairPositive(x, workBits);
+    RealInterval c = lower.numerator().isNegative() ? negate(positive.c) : positive.c;
+    RealInterval s = lower.numerator().isNegative() ? negate(positive.s) : positive.s;
+    if (!input.isPoint()) {
+        const RealInterval error = symmetricError(
+            input.upper().toRational() - lower, workBits);
+        c = add(c, error, workBits);
+        s = add(s, error, workBits);
+    }
+    return {c.roundedOutward(precisionBits), s.roundedOutward(precisionBits)};
 }
 
 
@@ -6479,6 +6650,9 @@ RealInterval encloseEllipticFRealPiMultiple(
         precisionBits, 72, "elliptic Carlson working precision is too large");
     const Rational halfTurnMultiplier = rational(2) * piCoefficient;
     if (halfTurnMultiplier.isInteger()) {
+        if (m.isPoint() && m.lower().toRational() == rational(1))
+            throw std::domain_error(
+                "ellipticF at a nonzero half-integer Pi amplitude and m=1 crosses a logarithmic singularity");
         const std::size_t carlsonPrecision = checkedAdd(
             precisionBits, 24, "elliptic Carlson precision is too large");
         const RealInterval complete = completeEllipticCarlson(

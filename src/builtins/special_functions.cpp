@@ -324,21 +324,17 @@ using numeric::RealNumber;
         || !exactRealRational(arguments[1], b))
         return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
 
-    // b=0,-1,-2,... は通常parameter pole。ただし a=-m で級数がpole到達前に
-    // terminateする場合だけ有限多項式として安全に評価できる。
+    // DLMF 13.2: 1F1 itself is undefined at nonpositive integer b.
+    // A terminating polynomial may be a finite *parameter limit*, but the
+    // direct call does not specify that limit and must not silently take it.
+    if (isNonPositiveInteger(b))
+        return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
+
     std::optional<std::uint64_t> terminatingOrder;
     if (a.isInteger() && !a.numerator().isPositive()) {
         const auto order = numeric::tryToUint64(-a.numerator());
         if (order && *order <= 4096)
             terminatingOrder = *order;
-    }
-
-    if (isNonPositiveInteger(b)) {
-        if (!terminatingOrder)
-            return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
-        const auto poleIndex = numeric::tryToUint64(-b.numerator());
-        if (!poleIndex || *terminatingOrder > *poleIndex)
-            return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
     }
 
     if (arguments[2].isNumber() && arguments[2].asNumber().isZero())
@@ -413,15 +409,10 @@ using numeric::RealNumber;
     else if (orderB)
         terminatingOrder = orderB;
 
-    // c=0,-1,-2,... は通常parameter pole。有限級数がpole到達前に停止する場合だけ
-    // exact polynomialとして安全に受理する。1F1と同じdefinedness方針。
-    if (isNonPositiveInteger(c)) {
-        if (!terminatingOrder)
-            return hold(BuiltinId::Hypergeometric2F1, arguments, registry);
-        const auto poleIndex = numeric::tryToUint64(-c.numerator());
-        if (!poleIndex || *terminatingOrder > *poleIndex)
-            return hold(BuiltinId::Hypergeometric2F1, arguments, registry);
-    }
+    // DLMF 15.2.5 defines a finite polynomial at a denominator pole only
+    // after specifying an ordered parameter limit. This direct call does not.
+    if (isNonPositiveInteger(c))
+        return hold(BuiltinId::Hypergeometric2F1, arguments, registry);
 
     if (arguments[3].isNumber() && arguments[3].asNumber().isZero())
         return integer(1);
@@ -661,15 +652,38 @@ using numeric::RealNumber;
     const Rational* exactB = exactRealRational(arguments[1], b);
     if (!exactA || !exactB)
         return hold(BuiltinId::Beta, arguments, registry);
-    if (a <= Rational{BigInt{0}} || b <= Rational{BigInt{0}})
+    // The Euler integral requires positive parameters, while its Gamma ratio
+    // continues to negative nonintegers. A numerator Gamma pole must never be
+    // cancelled just because the denominator also has a pole: the two-variable
+    // parameter limit is generally path dependent there.
+    if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
         error::throwCalcError(error::CalcErrorType::Domain,
-            "beta currently requires positive real arguments");
+            "beta has an unresolved parameter pole at a non-positive integer");
+    if (isNonPositiveInteger(a + b))
+        return integer(0); // finite zero of 1/Gamma(a+b), both numerator factors finite
 
-    // B(x,1)=1/x, B(1,y)=1/y。正実数域ではpoleを持ち込まず安全にexact化できる。
+    // B(x,1)=1/x, B(1,y)=1/y, away from numerator Gamma poles.
     if (a == Rational{BigInt{1}})
         return rationalExpr(Rational{BigInt{1}} / b);
     if (b == Rational{BigInt{1}})
         return rationalExpr(Rational{BigInt{1}} / a);
+
+    // Gamma(a+n)/Gamma(a)=(a)_n. A positive integer parameter yields an
+    // exact rational continuation even when the other parameter is negative.
+    const auto integerFactor = nonnegativeIntegerCount(arguments[0]);
+    const auto otherFactor = nonnegativeIntegerCount(arguments[1]);
+    if ((a < Rational{BigInt{0}} && otherFactor && *otherFactor <= 4096)
+        || (b < Rational{BigInt{0}} && integerFactor && *integerFactor <= 4096)) {
+        const Rational& negative = a < Rational{BigInt{0}} ? a : b;
+        const std::uint64_t count = a < Rational{BigInt{0}} ? *otherFactor : *integerFactor;
+        Rational product{BigInt{1}};
+        for (std::uint64_t k = 0; k < count; ++k)
+            product *= negative + Rational{BigInt::fromUnsigned(k)};
+        return rationalExpr(Rational{numeric::factorial(count - 1)} / product);
+    }
+
+    if (a < Rational{BigInt{0}} || b < Rational{BigInt{0}})
+        return hold(BuiltinId::Beta, arguments, registry);
 
     // 正整数はfactorial比を直接使う。
     const auto m = nonnegativeIntegerCount(arguments[0]);

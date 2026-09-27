@@ -170,7 +170,7 @@ N[ibeta[N[1/3,8],N[2/3,8],1/4],8]=>0.53302858
 # ============================================================================
 # @session
 # Terminating hypergeometric series are exact polynomials independent of real/complex z dispatch.
-hypergeometric1F1[0,0,2+I]==>1
+hypergeometric1F1[0,0,2+I]==>hypergeometric1F1[0, 0, 2+I]
 hypergeometric1F1[-1,3,2+I]==>1/3-I/3
 hypergeometric2F1[-1,2,3,2+I]==>-1/3-2I/3
 

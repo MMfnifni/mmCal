@@ -963,7 +963,7 @@ void BigFloatPlotExecutor::initializeInvariants() {
 BigFloat BigFloatPlotExecutor::evaluateFresnelCached(
     bool cosineIntegral,
     const BigFloat& input,
-    std::size_t workBits) {
+    std::size_t sourceRegister) {
     if (input.isZero())
         return BigFloat::fromBigInt(
             BigInt{0}, precisionBits_, RoundingMode::NearestEven);
@@ -975,9 +975,27 @@ BigFloat BigFloatPlotExecutor::evaluateFresnelCached(
         return negative ? -found->second : found->second;
 
     const auto point = approximation::RealInterval::point(magnitude);
+    // The certified Fresnel backend already chooses its own cancellation
+    // guard. The generic elementary +16 bits would needlessly raise the
+    // requested output precision at every sampled vertex.
+    const std::size_t valueBits = precisionBits_;
+    const bool sharedArgument = std::any_of(
+        program_.instructions.begin(), program_.instructions.end(),
+        [cosineIntegral, sourceRegister](const PlotInstruction& other) {
+            return other.opcode == (cosineIntegral ? PlotOpcode::FresnelS : PlotOpcode::FresnelC)
+                && other.lhs == sourceRegister;
+        });
+    if (sharedArgument) {
+        const auto [c, s] = approximation::encloseFresnelPairReal(point, valueBits);
+        fresnelCCache_.emplace(magnitude, midpoint(c, precisionBits_));
+        fresnelSCache_.emplace(magnitude, midpoint(s, precisionBits_));
+        const auto& value = cosineIntegral
+            ? fresnelCCache_.at(magnitude) : fresnelSCache_.at(magnitude);
+        return negative ? -value : value;
+    }
     const auto enclosure = cosineIntegral
-        ? approximation::encloseFresnelCReal(point, workBits)
-        : approximation::encloseFresnelSReal(point, workBits);
+        ? approximation::encloseFresnelCReal(point, valueBits)
+        : approximation::encloseFresnelSReal(point, valueBits);
     BigFloat value = midpoint(enclosure, precisionBits_);
     cache.emplace(magnitude, value);
     return negative ? -value : value;
@@ -1321,10 +1339,10 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
         }
         case PlotOpcode::FresnelC:
             return finite(evaluateFresnelCached(
-                true, registers_[instruction.lhs], workBits));
+                true, registers_[instruction.lhs], instruction.lhs));
         case PlotOpcode::FresnelS:
             return finite(evaluateFresnelCached(
-                false, registers_[instruction.lhs], workBits));
+                false, registers_[instruction.lhs], instruction.lhs));
         }
     }
     catch (const approximation::PrecisionInsufficient&) {

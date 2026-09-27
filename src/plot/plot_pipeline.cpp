@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <unordered_set>
@@ -601,6 +603,15 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             return geometryFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, curveIndex);
         if (!refined)
             return geometryFailure(PlotPipelineStatus::AdaptiveSamplingFailed, curveIndex);
+        if (std::getenv("MMCAL_PLOT_PROFILE")) {
+            std::size_t vertices = 0;
+            for (const auto& part : refined.curve->segments)
+                vertices += part.samples.size();
+            std::fprintf(stderr, "plot profile: coarse=%zu adaptive_evaluations=%zu extrema=%zu vertices=%zu\n",
+                coarseCurves[curveIndex].segments.empty() ? 0
+                    : coarseCurves[curveIndex].segments.front().samples.size(),
+                refined.statistics.evaluations, refined.statistics.localExtrema, vertices);
+        }
         refinedCurves.push_back(*refined.curve);
         unresolvedByCurve.push_back(refined.unresolvedSpans);
     }
@@ -1064,6 +1075,13 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
             return parametricFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, i);
         if (!refined)
             return parametricFailure(PlotPipelineStatus::AdaptiveSamplingFailed, i);
+        if (std::getenv("MMCAL_PLOT_PROFILE")) {
+            std::size_t vertices = 0;
+            for (const auto& part : refined.curve->segments)
+                vertices += part.samples.size();
+            std::fprintf(stderr, "parametric profile: adaptive_coordinate_evaluations=%zu extrema=%zu vertices=%zu\n",
+                refined.statistics.evaluations, refined.statistics.localExtrema, vertices);
+        }
         refinedCurves.push_back(*refined.curve);
     }
 

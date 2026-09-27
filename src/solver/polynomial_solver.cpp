@@ -1550,6 +1550,232 @@ struct SymbolicLinearEquation final {
     return simplify(std::move(determinant), builtins, mathematics, angles);
 }
 
+struct SymbolicDenseLinearSolution final {
+    Expr determinant;
+    std::vector<Expr> numerators;
+};
+
+[[nodiscard]] SymbolicDenseLinearSolution solveSmallSymbolicLinearSystem(
+    const std::vector<std::vector<Expr>>& matrix,
+    const std::vector<Expr>& rhs,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    Expr determinant = symbolicDeterminant(matrix, builtins, mathematics, angles);
+    std::vector<Expr> numerators;
+    numerators.reserve(matrix.size());
+    for (std::size_t column = 0; column < matrix.size(); ++column) {
+        auto replaced = matrix;
+        for (std::size_t row = 0; row < replaced.size(); ++row)
+            replaced[row][column] = rhs[row];
+        numerators.push_back(symbolicDeterminant(replaced, builtins, mathematics, angles));
+    }
+    return {std::move(determinant), std::move(numerators)};
+}
+
+// With many independent parameters, expanding the (n+1) determinants is
+// factorial in expression size. Keep the exact Cramer determinants as public
+// symbolic det calls; substitution of concrete coefficients evaluates them.
+[[nodiscard]] SymbolicDenseLinearSolution solveLazySymbolicLinearSystem(
+    const std::vector<std::vector<Expr>>& matrix,
+    const std::vector<Expr>& rhs,
+    const evaluation::BuiltinRegistry& builtins) {
+    const std::size_t size = matrix.size();
+    evaluation::consumeEvaluationBudget(
+        evaluation::EvaluationResource::TemporaryMatrixElement,
+        (size + 1) * size * size);
+    const auto determinantOf = [&](const std::vector<std::vector<Expr>>& values) {
+        std::vector<Expr> elements;
+        elements.reserve(size * size);
+        for (const auto& row : values)
+            elements.insert(elements.end(), row.begin(), row.end());
+        return Expr::call(
+            builtins.symbol(BuiltinId::Determinant),
+            {Expr::array({size, size}, std::move(elements))});
+    };
+    Expr determinant = determinantOf(matrix);
+    std::vector<Expr> numerators;
+    numerators.reserve(size);
+    for (std::size_t column = 0; column < size; ++column) {
+        auto replaced = matrix;
+        for (std::size_t row = 0; row < size; ++row)
+            replaced[row][column] = rhs[row];
+        numerators.push_back(determinantOf(replaced));
+    }
+    return {std::move(determinant), std::move(numerators)};
+}
+
+[[nodiscard]] bool preferLazySymbolicLinearSolution(
+    const std::vector<std::vector<Expr>>& matrix) {
+    std::vector<Expr> distinct;
+    const std::size_t threshold = 3 * matrix.size();
+    std::size_t nonzeroEntries = 0;
+    for (const auto& row : matrix) {
+        for (const Expr& coefficient : row) {
+            if (coefficient.isNumber() && coefficient.asNumber().isZero())
+                continue;
+            ++nonzeroEntries;
+            if (coefficient.isNumber()
+                || std::find(distinct.begin(), distinct.end(), coefficient) != distinct.end())
+                continue;
+            distinct.push_back(coefficient);
+            if (distinct.size() > threshold)
+                return true;
+        }
+    }
+    // Large dense matrices remain compact even when all entries reuse one
+    // parameter: their expanded characteristic coefficients still grow fast.
+    return matrix.size() >= 14 && nonzeroEntries > 4 * matrix.size();
+}
+
+struct SymbolicLinearBlock final {
+    std::vector<std::size_t> rows;
+    std::vector<std::size_t> columns;
+};
+
+// Split the row-column bipartite graph at provable zero entries. This prevents
+// independent blocks from contaminating each numerator with their determinants.
+[[nodiscard]] std::vector<SymbolicLinearBlock> symbolicLinearBlocks(
+    const std::vector<std::vector<Expr>>& matrix,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics) {
+    const std::size_t size = matrix.size();
+    std::vector<std::size_t> parent(2 * size);
+    for (std::size_t index = 0; index < parent.size(); ++index)
+        parent[index] = index;
+    const auto root = [&](std::size_t index) {
+        while (parent[index] != index)
+            index = parent[index];
+        return index;
+    };
+    for (std::size_t row = 0; row < size; ++row) {
+        for (std::size_t column = 0; column < size; ++column) {
+            const Expr& coefficient = matrix[row][column];
+            if (coefficient.isNumber()) {
+                if (coefficient.asNumber().isZero())
+                    continue;
+            }
+            else if (proveZero(coefficient, builtins, mathematics)
+                     == mathematics::TruthValue::True)
+                continue;
+            parent[root(size + column)] = root(row);
+        }
+    }
+
+    std::vector<SymbolicLinearBlock> blocks;
+    std::vector<std::size_t> blockForRoot(2 * size, 2 * size);
+    const auto blockIndex = [&](std::size_t vertex) {
+        const std::size_t representative = root(vertex);
+        if (blockForRoot[representative] == 2 * size) {
+            blockForRoot[representative] = blocks.size();
+            blocks.emplace_back();
+        }
+        return blockForRoot[representative];
+    };
+    for (std::size_t row = 0; row < size; ++row)
+        blocks[blockIndex(row)].rows.push_back(row);
+    for (std::size_t column = 0; column < size; ++column)
+        blocks[blockIndex(size + column)].columns.push_back(column);
+    return blocks;
+}
+
+// Faddeev-LeVerrier: B_0=I, c_k=-tr(A B_{k-1})/k,
+// B_k=A B_{k-1}+c_k I. Cayley-Hamilton gives
+// A B_{n-1}=-c_n I, so x=-B_{n-1}b/c_n when c_n!=0.
+// Only exact integer division occurs before the final determinant denominator;
+// no leading-minor or symbolic pivot is silently assumed nonzero.
+[[nodiscard]] SymbolicDenseLinearSolution solveDenseSymbolicLinearSystem(
+    const std::vector<std::vector<Expr>>& matrix,
+    const std::vector<Expr>& rhs,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const std::size_t size = matrix.size();
+    evaluation::consumeEvaluationBudget(
+        evaluation::EvaluationResource::TemporaryMatrixElement,
+        (size + 1) * size * size);
+
+    const auto isZero = [](const Expr& value) {
+        return value.isNumber() && value.asNumber().isZero();
+    };
+    const auto add = [&](std::vector<Expr> terms) {
+        if (terms.empty())
+            return zeroExpr();
+        if (terms.size() == 1)
+            return std::move(terms.front());
+        Expr sum = simplify(
+            Expr::call(builtins.symbol(BuiltinId::Add), std::move(terms)),
+            builtins, mathematics, angles);
+        return symbolic::expandExpression(
+            sum, builtins, mathematics, angles, {.maximumExpandedTerms = 512});
+    };
+    const auto product = [&](const Expr& lhs, const Expr& rhsValue) {
+        return Expr::call(builtins.symbol(BuiltinId::Multiply), {lhs, rhsValue});
+    };
+
+    std::vector<std::vector<Expr>> current(
+        size, std::vector<Expr>(size, zeroExpr()));
+    for (std::size_t row = 0; row < size; ++row)
+        current[row][row] = Expr{Number{BigInt{1}}};
+
+    Expr constant = zeroExpr();
+    for (std::size_t order = 1; order <= size; ++order) {
+        std::vector<std::vector<Expr>> next(
+            size, std::vector<Expr>(size, zeroExpr()));
+        for (std::size_t row = 0; row < size; ++row) {
+            for (std::size_t column = 0; column < size; ++column) {
+                std::vector<Expr> terms;
+                terms.reserve(size);
+                for (std::size_t index = 0; index < size; ++index) {
+                    if (!isZero(matrix[row][index]) && !isZero(current[index][column]))
+                        terms.push_back(product(matrix[row][index], current[index][column]));
+                }
+                next[row][column] = add(std::move(terms));
+            }
+        }
+
+        std::vector<Expr> diagonal;
+        diagonal.reserve(size);
+        for (std::size_t index = 0; index < size; ++index)
+            diagonal.push_back(next[index][index]);
+        constant = symbolic::expandExpression(simplify(
+            Expr::call(builtins.symbol(BuiltinId::Divide), {
+                Expr::call(builtins.symbol(BuiltinId::Negate), {add(std::move(diagonal))}),
+                Expr{Number{BigInt{static_cast<std::int64_t>(order)}}}}),
+            builtins, mathematics, angles),
+            builtins, mathematics, angles, {.maximumExpandedTerms = 512});
+        if (order == size)
+            break;
+
+        for (std::size_t index = 0; index < size; ++index)
+            next[index][index] = add({std::move(next[index][index]), constant});
+        current = std::move(next);
+    }
+
+    const bool odd = (size & 1U) != 0;
+    Expr determinant = odd
+        ? simplify(Expr::call(builtins.symbol(BuiltinId::Negate), {constant}),
+                   builtins, mathematics, angles)
+        : constant;
+    std::vector<Expr> numerators;
+    numerators.reserve(size);
+    for (std::size_t row = 0; row < size; ++row) {
+        std::vector<Expr> terms;
+        terms.reserve(size);
+        for (std::size_t column = 0; column < size; ++column) {
+            if (!isZero(current[row][column]) && !isZero(rhs[column]))
+                terms.push_back(product(current[row][column], rhs[column]));
+        }
+        Expr numerator = add(std::move(terms));
+        if (!odd)
+            numerator = simplify(
+                Expr::call(builtins.symbol(BuiltinId::Negate), {std::move(numerator)}),
+                builtins, mathematics, angles);
+        numerators.push_back(std::move(numerator));
+    }
+    return {std::move(determinant), std::move(numerators)};
+}
+
 enum class SymbolicTriangularKind : std::uint8_t {
     Upper,
     Lower
@@ -1687,14 +1913,72 @@ enum class SymbolicTriangularKind : std::uint8_t {
         rhs.push_back(std::move(linear->rhs));
     }
 
-    // 三角系は逐次代入なら式爆発を起こしにくいため，元数で一律に打ち切らない。
-    // 一般dense symbolic系だけはCramer展開の上限を維持する。
+    // 三角系は逐次代入でcompactに保持し，従来の表示を維持する。
     if (const auto triangular = symbolicTriangularKind(matrix, builtins, mathematics))
         return solveSymbolicTriangularSystem(
             matrix, rhs, variableSymbols, *triangular, domainConditions,
             builtins, mathematics, angles);
-    if (variableSymbols.size() > 4)
-        return SolutionSet::unresolved(variables).withAdditionalConditions(domainConditions);
+
+    if (variableSymbols.size() > 4) {
+        const auto blocks = symbolicLinearBlocks(matrix, builtins, mathematics);
+        std::vector<Expr> determinants;
+        determinants.reserve(blocks.size());
+        std::vector<std::optional<Expr>> values(variableSymbols.size());
+        for (const auto& block : blocks) {
+            if (block.rows.size() != block.columns.size())
+                return SolutionSet::unresolved(variables)
+                    .withAdditionalConditions(domainConditions);
+            std::vector<std::vector<Expr>> submatrix;
+            std::vector<Expr> subrhs;
+            submatrix.reserve(block.rows.size());
+            subrhs.reserve(block.rows.size());
+            for (std::size_t row : block.rows) {
+                std::vector<Expr> coefficients;
+                coefficients.reserve(block.columns.size());
+                for (std::size_t column : block.columns)
+                    coefficients.push_back(matrix[row][column]);
+                submatrix.push_back(std::move(coefficients));
+                subrhs.push_back(rhs[row]);
+            }
+            SymbolicDenseLinearSolution solution = block.rows.size() <= 4
+                ? solveSmallSymbolicLinearSystem(
+                    submatrix, subrhs, builtins, mathematics, angles)
+                : preferLazySymbolicLinearSolution(submatrix)
+                    ? solveLazySymbolicLinearSystem(submatrix, subrhs, builtins)
+                    : solveDenseSymbolicLinearSystem(
+                        submatrix, subrhs, builtins, mathematics, angles);
+            if (proveZero(solution.determinant, builtins, mathematics)
+                == mathematics::TruthValue::True)
+                return SolutionSet::unresolved(variables)
+                    .withAdditionalConditions(domainConditions);
+            for (std::size_t index = 0; index < block.columns.size(); ++index) {
+                Expr value = simplify(
+                    Expr::call(builtins.symbol(BuiltinId::Divide),
+                               {std::move(solution.numerators[index]), solution.determinant}),
+                    builtins, mathematics, angles);
+                values[block.columns[index]] = std::move(value);
+            }
+            determinants.push_back(std::move(solution.determinant));
+        }
+        SolutionBranch unique;
+        unique.bindings.reserve(variableSymbols.size());
+        for (std::size_t index = 0; index < variableSymbols.size(); ++index)
+            unique.bindings.push_back(
+                SolutionBinding{variableSymbols[index], std::move(*values[index])});
+        const Expr determinant = multiplyFactors(
+            std::move(determinants), builtins, mathematics, angles);
+        if (proveNonZero(determinant, builtins, mathematics)
+            == mathematics::TruthValue::True)
+            return SolutionSet::finite(variables, {std::move(unique)})
+                .withAdditionalConditions(domainConditions);
+        return SolutionSet::conditional(
+            variables,
+            {
+                finiteCase(conditions({notEqualZero(determinant)}), {std::move(unique)}),
+                SolutionCase{conditions({equalZero(determinant)}),
+                             SolutionSetKind::Unresolved, {}}
+            }).withAdditionalConditions(domainConditions);
+    }
 
     const Expr determinant = symbolicDeterminant(matrix, builtins, mathematics, angles);
     const auto determinantZero = proveZero(determinant, builtins, mathematics);

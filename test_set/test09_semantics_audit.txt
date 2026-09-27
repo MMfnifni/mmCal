@@ -381,7 +381,14 @@ grad[limit[x*y,x,y],{y}]==>{2y}
 limit[integrate[x*y,x],y,0]==>0
 limit[1+integrate[x*y,x],y,0]==>1
 limit[limit[x*y,x,y],y,0]==>0
+# Algebraic composita cross the former degree-16 boundary while preserving exact embeddings.
+(root[{-2,0,1},2]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1]==>root[{-2, 0, 1}, 2]
+(root[{1,0,1},2,Complex]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1]==>I
+root[{-2,0,0,1},1]+root[{-3,0,0,0,0,0,0,0,0,1},1]==>root[{-1331, 0, 0, -33552, 0, 0, -232920, 0, 0, -220605, 0, 0, -59976, 0, 0, -792, 0, 0, -681, 0, 0, 144, 0, 0, -18, 0, 0, 1}, 1]
 # symbolic triangular linear systems are not limited to four variables
+solve[{a*x+y==1,x==2,z==3,w==4,v==5},{x,y,z,w,v}]==>{{x == 2, y == -(2a-1), z == 3, w == 4, v == 5}}
+solve[{a*x+y==1,x+y==2,z==3,w==4,v==5},{x,y,z,w,v}]==>cases[{{x == -1/(a-1), y == (2a-1)/(a-1), z == 3, w == 4, v == 5}} if a != 1; Unresolved if a == 1]
+solve[{a*x+y+v==2,x+y+z==3,y+z+w==4,z+w+v==5,x+w+v==6},{x,y,z,w,v}]==>cases[{{x == -7/(a-4), y == -(-4a+2)/(a-4), z == -(a+3)/(a-4), w == -(11-a)/(a-4), v == -(-5a+6)/(a-4)}} if -(a-4) != 0; Unresolved if -(a-4) == 0]
 solve[{a*x==1,b*y==2,c*z==3,d*w==4,e*v==5},{x,y,z,w,v}]==>cases[{{x == 1/a, y == 2/b, z == 3/c, w == 4/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
 solve[{a*x+y==1,b*y+z==2,c*z+w==3,d*w+v==4,e*v==5},{x,y,z,w,v}]==>cases[{{x == (1-(2-(3-(4-5/e)/d)/c)/b)/a, y == (2-(3-(4-5/e)/d)/c)/b, z == (3-(4-5/e)/d)/c, w == (4-5/e)/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
 # binomial solve uses the request branch budget instead of a degree-256 hard cap
