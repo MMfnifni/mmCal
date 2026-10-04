@@ -29,16 +29,16 @@ engine::Frame exportTwoCrossingFunctions(
     writer.writeF64(100.0);
     writer.writeF64(100.0);
     writer.writeU16(100);
-    writer.writeU8(0); // radians
-    writer.writeU8(0); // no grid
-    writer.writeU8(0); // no axes
+    writer.writeU8(0); // ラジアン。
+    writer.writeU8(0); // 格子なし。
+    writer.writeU8(0); // 軸なし。
     writer.writeF64(96.0);
-    writer.writeU8(2); // antialiasing
-    writer.writeU8(0); // white background
-    writer.writeU8(0); // preserve curve colors
+    writer.writeU8(2); // アンチエイリアス。
+    writer.writeU8(0); // 白い背景。
+    writer.writeU8(0); // 曲線の色を保つ。
     writer.writeU32(2);
     for (const auto index : {0, 1}) {
-        writer.writeU8(0); // Cartesian Function
+        writer.writeU8(0); // 直交座標のFunction。
         writer.writeU64(index + 1);
         writer.writeU32(index == 0 ? 0xffff0000u : 0xff0000ffu);
         writer.writeString(index == 0 ? "x" : "-x");
@@ -46,7 +46,7 @@ engine::Frame exportTwoCrossingFunctions(
     }
     if (format == 2) {
         writer.writeString("mmPlot " MMCAL_VERSION_STRING);
-        writer.writeU32(0); // no independent hole markers
+        writer.writeU32(0); // 独立した穴の印なし。
     }
     evaluation::EvaluationCancellationToken cancellation;
     return service.exportGraphics(format + 1, writer.bytes(), cancellation);
@@ -58,7 +58,7 @@ engine::Frame exportHoleMarker(
     engine::PayloadWriter writer;
     const auto utf8Destination = destination.u8string();
     writer.writeString(std::string(utf8Destination.begin(), utf8Destination.end()));
-    writer.writeU8(0); // SVG
+    writer.writeU8(0); // SVG形式。
     writer.writeF64(-2.0); writer.writeF64(2.0);
     writer.writeF64(-2.0); writer.writeF64(2.0);
     writer.writeF64(100.0); writer.writeF64(100.0);
@@ -67,7 +67,7 @@ engine::Frame exportHoleMarker(
     writer.writeF64(96.0);
     writer.writeU8(2); writer.writeU8(0); writer.writeU8(0);
     writer.writeU32(1);
-    writer.writeU8(2); // geometry
+    writer.writeU8(2); // 幾何図形。
     writer.writeU64(3);
     writer.writeU32(0xffcc5500u);
     writer.writeString("");
@@ -110,7 +110,7 @@ void runExportServiceTests(TestRunner& tests) {
         "mmPlot PDF export brands Info and XMP Creator while retaining mmCal PDF Producer");
 
     engine::PayloadWriter mutation;
-    mutation.writeU8(1); // independent free point
+    mutation.writeU8(1); // 独立した自由点。
     mutation.writeU64(3);
     mutation.writeString("0");
     mutation.writeString("0");

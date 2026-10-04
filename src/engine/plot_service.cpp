@@ -309,7 +309,7 @@ struct WireEndpoint final {
         return result;
     }
 
-    // Graphics lowering renders an isolated marked sample as a filled point.
+    // 描画への変換では，印のある孤立した標本点を塗りつぶした点として描く。
     if (segment.vertices.size() == 1) {
         result.marker = WireEndpointMarker::Closed;
         result.x = bigFloatToDouble(segment.vertices.front().x);
@@ -325,7 +325,7 @@ struct WireEndpoint final {
     const double lastY = bigFloatToDouble(last.y);
 
     if (segment.geometryKind == plot::PlotSegmentGeometryKind::PiecewiseConstant) {
-        // Sampling pulls both boundaries inward by 1/1024, leaving 1022/1024 between them.
+        // 標本化では両端を1/1024ずつ内側へ移すため，間の長さは1022/1024となる。
         constexpr double denominator = 1022.0;
         const double dx = lastX - firstX;
         result.x = lower ? firstX - dx / denominator : lastX + dx / denominator;
@@ -460,8 +460,8 @@ void writeSegment(PayloadWriter& writer, const plot::PlotSceneSegment& segment) 
         writer.writeF64(bigFloatToDouble(interval.xMaximum));
     }
 
-    // diagnostics reserved: v1 wire field is present even though direct Plot pipelines currently
-    // do not emit EvaluationDiagnostic objects.
+    // 診断情報用の欄。現在の直接のPlot処理はEvaluationDiagnosticを出力しないが，
+    // 通信形式v1には欄を設けてある。
     writer.writeU32(0);
     return Frame{MessageType::PlotResult, 0, requestId, std::move(writer).takeBytes()};
 }

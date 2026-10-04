@@ -5,9 +5,9 @@
 
 $ErrorActionPreference = "Stop"
 
-# ------------------------------------------------------------
-# Resolve wsl.exe without relying on PATH.
-# ------------------------------------------------------------
+# PATHに依存せずwsl.exeを探す。
+#
+#
 $wslCandidates = @(
     (Join-Path $env:WINDIR "System32\wsl.exe"),
     (Join-Path $env:WINDIR "Sysnative\wsl.exe")
@@ -27,13 +27,13 @@ if (-not $wslExe) {
 
 Write-Host "[mmCal.Linux] WSL executable : $wslExe"
 
-# ------------------------------------------------------------
-# Do NOT use 'wsl --status' here.
-# Some WSL/console combinations return a non-zero code or emit text
-# that becomes garbled when Visual Studio/MSBuild captures it.
+# ここではwsl --statusを使わない。WSLとコンソールの組合せによって非零の終了コードを返したり，Visual Studio/MSBuildで取得した文字が化けたりする場合がある。代わりに，既定のLinuxディストリビューションで小さいコマンドを実行する。
 #
-# Instead, execute a tiny command in the default Linux distribution.
-# ------------------------------------------------------------
+#
+#
+#
+#
+#
 $probe = & $wslExe -e sh -lc "printf MMCAL_WSL_READY" 2>$null
 $probeExit = $LASTEXITCODE
 
@@ -64,12 +64,12 @@ Finally verify from PowerShell:
 
 Write-Host "[mmCal.Linux] WSL distribution: OK"
 
-# ------------------------------------------------------------
-# Project root
-# ------------------------------------------------------------
+# プロジェクトのルート。
+#
+#
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-# Convert Windows path -> Linux path.
+# WindowsのパスをLinuxのパスへ変換する。
 $wslRootRaw = & $wslExe -e wslpath -a -- $root 2>$null
 if ($LASTEXITCODE -ne 0) {
     throw "wslpath failed while converting project root: $root"
@@ -81,8 +81,8 @@ if ([string]::IsNullOrWhiteSpace($wslRoot)) {
 }
 $wslRoot = $wslRoot.Trim()
 
-# wslpath can convert a drive-letter path even if that drive is not actually
-# mounted in the active WSL distribution. Check visibility before CMake.
+# wslpathは，使用中のWSLでドライブがマウントされていなくてもドライブ文字付きパスを変換できる。CMakeの前に，実際に見えることを確認する。
+#
 & $wslExe -e test -d $wslRoot
 if ($LASTEXITCODE -ne 0) {
     throw @"
@@ -96,9 +96,9 @@ For this project, L: would normally be visible below /mnt/l.
 "@
 }
 
-# ------------------------------------------------------------
-# Check build tools without printing their native output.
-# ------------------------------------------------------------
+# ネイティブの出力を表示せずに，ビルドツールを確認する。
+#
+#
 & $wslExe -e sh -lc "command -v cmake >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1"
 if ($LASTEXITCODE -ne 0) {
     throw @"
@@ -113,9 +113,9 @@ Then rebuild mmCal.Linux.
 "@
 }
 
-# ------------------------------------------------------------
-# Options
-# ------------------------------------------------------------
+# 設定項目。
+#
+#
 $native = "OFF"
 if ($env:MMCAL_NATIVE -match '^(1|ON|TRUE|YES)$') {
     $native = "ON"
@@ -130,9 +130,9 @@ Write-Host "[mmCal.Linux] Build dir       : $buildDir"
 Write-Host "[mmCal.Linux] Native CPU      : $native"
 Write-Host "[mmCal.Linux] LTO             : $lto"
 
-# ------------------------------------------------------------
-# Configure
-# ------------------------------------------------------------
+# 構成処理。
+#
+#
 & $wslExe -e cmake `
     -S $wslRoot `
     -B $buildDir `
@@ -146,9 +146,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE."
 }
 
-# ------------------------------------------------------------
-# Build
-# ------------------------------------------------------------
+# ビルド処理。
+#
+#
 & $wslExe -e cmake --build $buildDir --target mmCal --parallel
 if ($LASTEXITCODE -ne 0) {
     throw "Linux build failed with exit code $LASTEXITCODE."

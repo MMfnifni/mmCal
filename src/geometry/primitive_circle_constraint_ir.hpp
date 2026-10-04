@@ -95,7 +95,7 @@ struct PrimitiveCirclePointIR final {
 
 template <class Scalar>
 struct PrimitiveCircleLineIR final {
-    // a*H+b*K+c = sign*R*norm
+    // 接触条件の式：a*H+b*K+c=sign*R*norm。
     Scalar a;
     Scalar b;
     Scalar c;
@@ -164,7 +164,7 @@ template <class Scalar>
 
 template <class Scalar>
 struct PrimitiveCircleLinearRow4 final {
-    // coefficient . {H,K,R,Q} = rhs, Q=H^2+K^2-R^2.
+    // 係数と{H,K,R,Q}の内積をrhsとし，Q=H^2+K^2-R^2とする。
     std::array<Scalar, 4> coefficient;
     Scalar rhs;
 };

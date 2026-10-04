@@ -74,7 +74,7 @@ std::size_t BigInt::populationCount() const noexcept {
 bool BigInt::testBit(std::size_t index) const {
     if (!negative_)
         return magnitude_.testBit(index);
-    // -m == ~(m-1) in infinite two's-complement representation.
+    // 無限長の二の補数表現では，-m==~(m-1)である。
     const detail::BigUInt mask = magnitude_ - detail::BigUInt{1};
     return !mask.testBit(index);
 }

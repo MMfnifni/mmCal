@@ -255,7 +255,7 @@ template <class RationalAt>
     if (echelon.pivotColumns.size() != n)
         throw std::domain_error("Matrix is singular");
 
-    // Bareissの最終pivot（determinant up to row swaps）を全列の共通分母に使い，
+    // Bareissの最終ピボット（行交換による符号を除いた行列式）を全列の共通分母に使い，
     // 後退代入もBigIntだけで行う。generic Rational RREFをn本分作るより大幅に軽い。
     const auto inverse = bareissBackSubstituteUnique(echelon, n, n);
     std::vector<Expr> elements;

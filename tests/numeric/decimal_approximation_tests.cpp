@@ -71,6 +71,19 @@ void runDecimalApproximationTests(TestRunner& tests) {
     tests.expectEqual(std::string{fixedZeroDigits.text()}, std::string{"2"},
         "DecimalApproximation: zero fixed digits uses nearest-even integer rounding");
 
+    bool fixedTies = true;
+    for (const auto& pair : {std::pair{25, "2"}, {35, "4"}, {-25, "-2"}, {-35, "-4"}}) {
+        const auto rounded = DecimalApproximation::fromRealFixed(
+            RealNumber{Rational{BigInt{pair.first}, BigInt{10}}}, 0);
+        fixedTies = fixedTies && rounded.text() == pair.second;
+    }
+    tests.expect(fixedTies, "DecimalApproximation: scaled division keeps signed nearest-even ties");
+    const auto highFixed = DecimalApproximation::fromRealFixed(
+        RealNumber{Rational{BigInt{1}, BigInt{3}}}, 10000);
+    tests.expect(highFixed.text() == "0." + std::string(10000, '3')
+            && highFixed.certifiedLower() == Rational{BigInt{1}, BigInt{3}},
+        "DecimalApproximation: 10000-digit fixed rounding preserves the complete decimal and exact source enclosure");
+
     const auto certifiedStable = DecimalApproximation::fromCertifiedInterval(
         Rational{BigInt{33330}, BigInt{100000}},
         Rational{BigInt{33331}, BigInt{100000}},

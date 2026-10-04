@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# Keep WSL discovery and invocation consistent with build_linux.ps1.
+# WSLの探索と呼出しをbuild_linux.ps1にそろえる。
 $wslCandidates = @(
     (Join-Path $env:WINDIR "System32\wsl.exe"),
     (Join-Path $env:WINDIR "Sysnative\wsl.exe")
@@ -41,8 +41,8 @@ if ([string]::IsNullOrWhiteSpace($wslRoot)) {
 }
 $wslRoot = $wslRoot.Trim()
 
-# A Windows drive letter can be convertible by wslpath even when the drive is
-# not actually mounted/visible in the active WSL distribution.
+# Windowsのドライブ文字は，使用中のWSLでドライブが実際にマウントされていなくても，wslpathで変換できる場合がある。
+#
 & $wslExe -e test -d $wslRoot
 if ($LASTEXITCODE -ne 0) {
     throw @"

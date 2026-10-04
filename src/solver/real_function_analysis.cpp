@@ -396,7 +396,7 @@ void appendPredicate(DomainRequirements& requirements, mathematics::Predicate pr
         if (result.state != DomainRequirements::State::Supported
             || result.hasNonRealContinuation)
             return DomainRequirements{DomainRequirements::State::Unknown, {}, false};
-        // Principal Ei is real on both real half-axes and singular only at zero.
+        // Eiの主値は正負の両実半軸で実数となり，特異点は零だけである。
         appendPredicate(result, mathematics::relation(
             RelationKind::NotEqual, arguments[0], integerExpr(0)));
         return result;
@@ -409,8 +409,8 @@ void appendPredicate(DomainRequirements& requirements, mathematics::Predicate pr
             arguments[0], variable, builtins, mathematics, assumptions);
         if (result.state != DomainRequirements::State::Supported)
             return result;
-        // Principal Ci(x) is real only for x>0. On x<0 it acquires the
-        // principal-log branch offset +i Pi, so a real Plot must not draw it.
+        // Ci(x)の主値はx>0の場合だけ実数となる。x<0では主値対数の分岐補正+i Piを持つため，
+        // 実数のPlotでは描かない。
         appendPredicate(result, mathematics::relation(
             RelationKind::Greater, arguments[0], integerExpr(0)));
         result.hasNonRealContinuation = true;

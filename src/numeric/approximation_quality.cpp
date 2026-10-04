@@ -42,24 +42,25 @@ namespace {
     return integerPart.toString().size();
 }
 
-[[nodiscard]] std::size_t guaranteedDigits(const Rational& error, std::size_t cap) {
-    if (error.isZero())
+// 品質の比較には，既約な相対誤差は必要ない。無関係な二つの全精度の整数の間で，
+// 高価な最大公約数計算を避ける。
+[[nodiscard]] std::size_t guaranteedRatioDigits(
+    const Rational& error,
+    const Rational& magnitude,
+    std::size_t cap) {
+    const BigInt numerator = error.numerator().abs() * magnitude.denominator();
+    const BigInt denominator = error.denominator() * magnitude.numerator().abs();
+    if (numerator.isZero())
         return cap;
-    if (cap == 0 || error >= Rational{BigInt{1}})
+    if (cap == 0 || numerator >= denominator)
         return 0;
-
-    const std::size_t numeratorDigits = error.numerator().abs().toString().size();
-    const std::size_t denominatorDigits = error.denominator().toString().size();
+    const auto numeratorDigits = numerator.toString().size();
+    const auto denominatorDigits = denominator.toString().size();
     if (denominatorDigits <= numeratorDigits)
         return 0;
-
-    std::size_t candidate = std::min(cap, denominatorDigits - numeratorDigits);
-    const auto exponent = static_cast<std::uint64_t>(candidate);
-    const BigInt scaledNumerator = error.numerator().abs()
-        * pow(BigInt{10}, exponent);
-    if (scaledNumerator < error.denominator())
-        return candidate;
-    return candidate == 0 ? 0 : candidate - 1;
+    const auto candidate = std::min(cap, denominatorDigits - numeratorDigits);
+    return numerator * pow(BigInt{10}, static_cast<std::uint64_t>(candidate)) < denominator
+        ? candidate : candidate == 0 ? 0 : candidate - 1;
 }
 
 [[nodiscard]] std::size_t guaranteedDigits(const Rational& error) {
@@ -141,7 +142,7 @@ std::size_t precisionDigitsForBounds(
     const Rational error = absoluteErrorForBounds(displayed, lower, upper);
     if (error.isZero())
         return cap;
-    return guaranteedDigits(error / minimumMagnitude, cap);
+    return guaranteedRatioDigits(error, minimumMagnitude, cap);
 }
 
 std::size_t precisionDigits(const DecimalApproximation& value) {
@@ -190,11 +191,10 @@ std::size_t complexPrecisionDigitsForBounds(
     if (errorSquared.isZero())
         return cap;
 
-    const Rational relativeErrorSquared = errorSquared / magnitudeSquared;
     const std::size_t doubledCap = cap > std::numeric_limits<std::size_t>::max() / 2
         ? std::numeric_limits<std::size_t>::max()
         : cap * 2;
-    return std::min(cap, guaranteedDigits(relativeErrorSquared, doubledCap) / 2);
+    return std::min(cap, guaranteedRatioDigits(errorSquared, magnitudeSquared, doubledCap) / 2);
 }
 
 std::size_t precisionDigits(const ComplexDecimalApproximation& value) {

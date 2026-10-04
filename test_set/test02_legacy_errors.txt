@@ -1,12 +1,12 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test6_error.txt
-# ============================================================================
+# 旧ファイル：test6_error.txt。
+#
+#
 # @session --fix 15 --angle deg
-# mmCal V1.5 black-box regression tests
-# 旧近似テストを維持するため、表示15桁・Degreeで起動する。
+# mmCal V1.5の外部回帰検査。旧近似テストを維持するため，表示15桁・Degreeで起動する。
+#
 
 1/0=>ComplexInfinity
 1..1=>SyntaxError
@@ -162,13 +162,13 @@ nextpow2[0]=>DomainError
 csch[0]=>DomainError
 coth[0]=>DomainError
 
-# V1.5 branch convention on the real-axis cuts.
+# 実軸の分岐切断上でのV1.5の分岐規約。
 asin[2]=>90-75.456129290216892I
 acos[2]=>75.456129290216892I
 atanh[2]=>0.549306144334055-1.570796326794897I
 log1p[-2]=>3.141592653589793I
 
-# These are valid identities/constructors in V1.5.
+# これらはV1.5で有効な恒等式または構成用の函数である。
 1<2<3=>True
 sum[]=>0
 prod[]=>1
@@ -177,5 +177,5 @@ zeros[0,2]=>reshape[{},{0,2}]
 zeros[2,0]=>{{},{}}
 unit[0]=>0
 
-# Undefined free symbols are kept rather than rejected.
+# 未定義の自由記号は，拒否せず保持する。
 foo=>foo

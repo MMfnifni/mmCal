@@ -8,6 +8,7 @@
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
+#include "mathematics/assumption_parser.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
 #include "evaluation/evaluation_budget.hpp"
@@ -15,6 +16,7 @@
 #include "expression/array_utils.hpp"
 #include "expression/exact_value.hpp"
 #include "symbolic/algebra_transforms.hpp"
+#include "symbolic/integration.hpp"
 #include "symbolic/polynomial.hpp"
 #include "symbolic/substitution.hpp"
 #include "symbolic/series.hpp"
@@ -278,8 +280,6 @@ using numeric::Rational;
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
-    if (!containsVariable(expression, variable))
-        return integer(0);
     if (expression.isSymbol())
         return expression.asSymbol().sameIdentity(variable) ? integer(1) : integer(0);
     if (expression.isNumber() || expression.isBoolean() || expression.isString())
@@ -306,6 +306,10 @@ using numeric::Rational;
                 element, variable, builtins, mathematics, angles));
         return expression::braceValue(std::move(elements));
     }
+
+    // 全スカラー成分が定数でも，配列やリストの微分では軸を保つ。
+    if (!containsVariable(expression, variable))
+        return integer(0);
 
     const auto* definition = builtins.find(expression.asCall().head);
     if (!definition)
@@ -381,9 +385,9 @@ using numeric::Rational;
                     std::move(dv)});
             }
 
-            // u^u is defined only where the principal Power itself is defined.  On that
-            // domain d(u^u)=u^u u' (Log[u]+1), so constructing u/u is unnecessary and
-            // would leave a removable-looking but semantically delicate quotient in output.
+            // u^uはPowerの主値自体が定義される場所でだけ定義される。
+            // その領域ではd(u^u)=u^u u'(Log[u]+1)となり，u/uを作る必要はない。不要な商は，
+            // 可除に見えても意味上慎重な扱いを要する出力を残す。
             if (a[0] == a[1]) {
                 Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
                 return multiply(builtins, {
@@ -531,7 +535,7 @@ using numeric::Rational;
 
     case BuiltinId::Atan2:
         if (a.size() == 2) {
-            // atan2[y,x]' = unitScale * (x y' - y x') / (x^2+y^2)
+            // 微分公式：atan2[y,x]'=unitScale*(x y'-y x')/(x^2+y^2)。
             Expr dy = derivativeCore(a[0], variable, builtins, mathematics, angles);
             Expr dx = derivativeCore(a[1], variable, builtins, mathematics, angles);
             Expr numerator = subtract(builtins,
@@ -779,7 +783,7 @@ using numeric::Rational;
             && !containsVariable(a[0], variable)
             && !containsVariable(a[1], variable)
             && !containsVariable(a[2], variable)) {
-            // d/dz 2F1(a,b;c;z)=(ab/c)2F1(a+1,b+1;c+1;z)。
+            // 微分公式：d/dz 2F1(a,b;c;z)=(ab/c)2F1(a+1,b+1;c+1;z)。
             Expr shifted = call(builtins, BuiltinId::Hypergeometric2F1, {
                 add(builtins, {a[0], integer(1)}),
                 add(builtins, {a[1], integer(1)}),
@@ -794,7 +798,8 @@ using numeric::Rational;
     case BuiltinId::EllipticF:
     case BuiltinId::EllipticE:
         if (a.size() == 2 && !containsVariable(a[1], variable)) {
-            // Legendre incomplete elliptic integrals use a Radian amplitude independent of session angle mode.
+            // Legendreの不完全楕円積分の振幅は，セッションの角度モードと独立したラジアン量として扱
+            // う。
             Expr radianAmplitude = call(builtins, BuiltinId::UnitApplied, {
                 a[0], Expr{std::string{"Rad"}}});
             Expr sine = call(builtins, BuiltinId::Sin, {std::move(radianAmplitude)});
@@ -873,6 +878,32 @@ using numeric::Rational;
                 Expr lowerOrder = subtract(builtins, a[0], integer(1));
                 numerator = call(builtins, BuiltinId::Polylog, {std::move(lowerOrder), a[1]});
             }
+            // 厳密なC!=0なら，C*Exp(u)は定義域内で零にならない。複素数のuでも対数導函数はDuである。
+            // 可除な零点の分岐をここに残すと，後続のNを妨げる。
+            const auto exponentialArgument = [&](auto&& self, const Expr& value, std::size_t depth) -> std::optional<Expr> {
+                if (depth > 24 || !value.isCall()) return std::nullopt;
+                const auto& arguments = value.asCall().arguments;
+                if (isHead(value, builtins, BuiltinId::Exp) && arguments.size() == 1) return arguments[0];
+                if (isHead(value, builtins, BuiltinId::Negate) && arguments.size() == 1)
+                    return self(self, arguments[0], depth + 1);
+                if (isHead(value, builtins, BuiltinId::Multiply)) {
+                    std::optional<Expr> result;
+                    for (const auto& factor : arguments) {
+                        if (const auto constant = expression::exact::realRational(factor); constant && !constant->isZero()) continue;
+                        if (isHead(factor, builtins, BuiltinId::Negate) && factor.asCall().arguments.size() == 1) {
+                            const auto constant = expression::exact::realRational(factor.asCall().arguments[0]);
+                            if (constant && !constant->isZero()) continue;
+                        }
+                        const auto exponent = self(self, factor, depth + 1);
+                        if (!exponent || result) return std::nullopt;
+                        result = *exponent;
+                    }
+                    return result;
+                }
+                return std::nullopt;
+            };
+            if (const auto exponent = exponentialArgument(exponentialArgument, a[1], 0))
+                return multiply(builtins, {std::move(numerator), derivativeCore(*exponent, variable, builtins, mathematics, angles)});
             Expr kernel = divide(builtins, std::move(numerator), a[1]);
             const Expr innerDerivative = derivativeCore(
                 a[1], variable, builtins, mathematics, angles);
@@ -890,9 +921,8 @@ using numeric::Rational;
             && (a.size() == 1 || !containsVariable(a[0], variable))) {
             const Expr& z = a.back();
             const Expr w = expression;
-            // DLMF 4.13.4 gives two equivalent forms.  Exp[-W]/(1+W) is preferable
-            // symbolically because it remains regular at W_0(0)=0 and therefore lets
-            // higher derivatives proceed without an artificial x!=0 / x==0 Cases split.
+            // DLMF 4.13.4には同値な二形式がある。Exp[-W]/(1+W)はW_0(0)=0でも正則であり，
+            // 人工的なx!=0とx==0のCases分岐を作らず高階微分を進められるため，記号処理で優先する。
             Expr kernel = divide(builtins,
                 call(builtins, BuiltinId::Exp, {negate(builtins, w)}),
                 add(builtins, {integer(1), w}));
@@ -994,9 +1024,7 @@ using numeric::Rational;
             if (a[1].isSymbol() && a[1].asSymbol().sameIdentity(variable))
                 return a[0];
 
-            // Leibniz rule:
-            // d/dx ∫_{lo(x)}^{hi(x)} f(t,x)dt
-            // = f(hi,x)hi' - f(lo,x)lo' + ∫ ∂f/∂x dt
+            // Leibnizの規則：d/dx ∫_{lo(x)}^{hi(x)} f(t,x)dt=f(hi,x)hi'-f(lo,x)lo'+∫ ∂f/∂x dt。
             if (const auto iterator = evaluation::parseRangeIteratorSpec(a[1])) {
                 Expr upperDerivative = derivativeCore(
                     iterator->upper, variable, builtins, mathematics, angles);
@@ -1245,8 +1273,17 @@ using numeric::Rational;
                             || conditionDefinition->id == BuiltinId::Less) {
                             strictVariableConditionSeen = true;
                         }
+                        else if (conditionDefinition->id == BuiltinId::NotEqual
+                            && toExpressionPolynomial(subtract(builtins,
+                                    branch[1].asCall().arguments[0],
+                                    branch[1].asCall().arguments[1]),
+                                variable, builtins, mathematics, angles)) {
+                            // 多項式が非零である領域は開集合なので，逆行列の定義域内で
+                            // 成分を微分できる。既定枝の零点には従来どおりDを残す。
+                            strictVariableConditionSeen = true;
+                        }
                         else {
-                            // Equal/NotEqualはpolylogやcardinal函数の可除特異点を
+                            // Equalや一般のNotEqualはpolylogやcardinal函数の可除特異点を
                             // 表すことがあり，孤立枝の値を微分しても周囲の函数の導函数には
                             // ならない。複合条件も境界解析を要するため未評価のまま保持する。
                             safe = false;
@@ -1266,6 +1303,18 @@ using numeric::Rational;
                 Expr branchDerivative = branch.size() == 1 && strictVariableConditionSeen
                     ? unresolvedDerivative(expression, variable, builtins)
                     : derivativeCore(branch[0], variable, builtins, mathematics, angles);
+                if (branch.size() == 2 && isHead(branch[1], builtins, BuiltinId::NotEqual)
+                    && (branchDerivative.isArray() || branchDerivative.isList())) {
+                    const simplification::SimplificationContext guardedContext{
+                        builtins, mathematics, angles,
+                        mathematics::parseAssumptions(branch[1], builtins, mathematics)};
+                    branchDerivative = expression::transformBraceLeaves(branchDerivative, [&](const Expr& leaf) {
+                        const auto normalized = normalizeRationalExpression(
+                            leaf, variable, builtins, mathematics, angles);
+                        return simplification::Simplifier{}.simplify(
+                            normalized ? *normalized : leaf, guardedContext);
+                    });
+                }
                 // x依存の狭義不等式の後にあるdefault枝にはその境界点が含まれ得る。
                 // そこでdefault値を直接微分すると，abs[x]型の非微分可能点へ偽の値を
                 // 与えるため，補集合を内部と境界へ分割できない場合はD[...]を保持する。
@@ -1307,6 +1356,9 @@ using numeric::Rational;
     case BuiltinId::AngleMode:
     case BuiltinId::Series:
     case BuiltinId::SeriesCoefficient:
+    case BuiltinId::SeriesCoefficients:
+    case BuiltinId::SeriesTerms:
+    case BuiltinId::SolutionValues:
     case BuiltinId::Residue:
     case BuiltinId::MinimalPolynomial:
         break;
@@ -1472,9 +1524,8 @@ void checkRationalCoefficientBits(const Rational& value) {
         return std::nullopt;
 
     chargeRepeatedDerivativeWork(order);
-    // exp[q(x)] with third derivative zero: P_0=1, P_(n+1)=P'_n+q'P_n.
-    // The recurrence keeps the common exponential factor outside instead of
-    // repeatedly expanding it through the generic product rule.
+    // 第三導函数が零であるqを持つexp[q(x)]には，P_0=1，P_(n+1)=P'_n+q'P_nを使う。
+    // 共通の指数因子を外に保ち，一般の積の規則で繰り返し展開しない。
     Expr polynomial = integer(1);
     for (std::uint64_t n = 0; n < order; ++n) {
         Expr derivative = simplify(
@@ -1807,8 +1858,8 @@ void appendDerivativeLinearTerms(
         return std::nullopt;
 
     chargeRepeatedDerivativeWork(order);
-    // D^n = z^-n * theta(theta-1)...(theta-n+1), theta=z D.
-    // theta^k Li_s = Li_{s-k}; coefficients are signed Stirling numbers s(n,k).
+    // D^n=z^-n*theta(theta-1)...(theta-n+1)，theta=z Dを使う。theta^k Li_s=Li_{s-k}であり，
+    // 係数は符号付き第一種Stirling数s(n,k)となる。
     std::vector<BigInt> stirling(static_cast<std::size_t>(order + 1), BigInt{0});
     stirling[0] = BigInt{1};
     for (std::uint64_t n = 1; n <= order; ++n) {

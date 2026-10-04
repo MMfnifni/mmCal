@@ -56,6 +56,22 @@ namespace mmcal::approximation {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles);
 
+// scalar四則演算で，保存済みapproximationとcertified対応exact式を接続する。
+// Verified入力は保存済み区間だけを使い，返値のVerified provenanceを維持する。
+[[nodiscard]] std::optional<expression::Expr> evaluateApproximateArithmetic(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
+
+// 完成した返値のscalar／Array／List成分を四則の共通経路で最終化する。
+// 未評価のscalar式は数値部分だけを処理し，held引数の意味論を保持する。
+[[nodiscard]] expression::Expr materializeApproximateArithmetic(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
+
 // DecimalApproximation / ComplexDecimalApproximationを含むscalar四則演算。
 // exact Numberはpoint intervalとして混在できる。入力approximationが一つもない場合や，
 // scalar数値以外を含む場合はnulloptを返し，通常のexact/symbolic経路へ委ねる。

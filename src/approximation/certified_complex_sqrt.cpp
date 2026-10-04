@@ -57,10 +57,10 @@ ComplexInterval enclosePrincipalComplexSqrt(
             "Certified complex sqrt precision must be at least one bit");
 
     // z = x + yI, r = |z| = sqrt(x^2+y^2) とするとprincipal sqrtは
-    //
+
     //   u = sqrt((r+x)/2) >= 0
     //   |v| = sqrt((r-x)/2)
-    //
+
     // で表せる。y != 0ならvの符号はyと同じ。
     // 各演算はRealIntervalの外向き丸めなので、途中の丸め誤差もすべて包含される。
     const RealInterval xSquared = squareInterval(value.real(), precisionBits);

@@ -166,6 +166,22 @@ void runCombinatoricsSignalTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "convolve[{a,b},{c,d}]"),
         std::string{"{a c, a d+b c, b d}"},
         "convolution supports symbolic coefficients");
+    const auto mixedConvolution = session.evaluate(
+        "convolve[{N[1/3,20],sqrt[2]},{Pi,N[2/3,8]}]");
+    tests.expect(mixedConvolution.isArray() && mixedConvolution.asArray().size() == 3,
+        "mixed convolution keeps its full output length");
+    if (mixedConvolution.isArray())
+        for (std::size_t index = 0; index < mixedConvolution.asArray().size(); ++index)
+            tests.expect(mixedConvolution.asArray().element(index).isDecimalApproximation(),
+                "mixed convolution returns numerical leaves without outer N");
+    tests.expectEqual(eval(session,
+        "convolve[{N[1/3,20],x},{1,2}]"),
+        std::string{"{0.33333333333333333333, x+0.66666666666666666667, 2x}"},
+        "mixed convolution retains symbolic leaves alongside evaluated numerical terms");
+    tests.expectEqual(eval(session,
+        "-convolve[N[{1,2},20],N[{3,4},20]]"),
+        std::string{"{-3.0, -10.0, -8.0}"},
+        "negation after convolution keeps numerical Array components");
     tests.expectEqual(eval(session, "N[dft[{1,2,3}],12]"),
         std::string{"{6.0, -1.50+0.866025403784I, -1.50-0.866025403784I}"},
         "N recursively approximates exact transform arrays");

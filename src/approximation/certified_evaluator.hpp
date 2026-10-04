@@ -13,7 +13,7 @@
 namespace mmcal::approximation {
 
 // Expr全体をcertifiedな実/複素区間へ写す数値評価器。
-//
+
 // 通常Evaluatorが exact simplification を担当し、このクラスは N[...] が明示されたときだけ呼ばれる。
 // したがって Pi や sqrt[2] のexact identityを壊さず、必要な瞬間に初めてBigFloat/RealIntervalへ変換する。
 struct CertifiedBinding final {

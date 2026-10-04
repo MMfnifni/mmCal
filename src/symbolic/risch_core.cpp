@@ -1,6 +1,7 @@
 #include "risch_core.hpp"
 
 #include "numeric/big_int.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "numeric/rational.hpp"
 
 #include <algorithm>
@@ -166,9 +167,117 @@ struct PolynomialDivision final {
     return RationalPolynomial{std::move(result)};
 }
 
+using PrimitiveIntegerPolynomial = std::vector<BigInt>;
+
+void primitiveIntegerPart(PrimitiveIntegerPolynomial& polynomial) {
+    while (polynomial.size() > 1 && polynomial.back().isZero())
+        polynomial.pop_back();
+    BigInt content;
+    for (const BigInt& coefficient : polynomial) {
+        content = numeric::gcd(content, coefficient.abs());
+        if (content == BigInt{1})
+            break;
+    }
+    if (!content.isZero() && content != BigInt{1})
+        for (BigInt& coefficient : polynomial)
+            coefficient /= content;
+    if (polynomial.back().isNegative())
+        for (BigInt& coefficient : polynomial)
+            coefficient = -coefficient;
+}
+
+[[nodiscard]] PrimitiveIntegerPolynomial primitiveIntegerPolynomial(
+    const RationalPolynomial& value) {
+    BigInt denominator{1};
+    for (const Rational& coefficient : value.coefficients())
+        denominator = numeric::lcm(denominator, coefficient.denominator());
+    PrimitiveIntegerPolynomial result;
+    for (const Rational& coefficient : value.coefficients())
+        result.push_back(coefficient.numerator() * (denominator / coefficient.denominator()));
+    primitiveIntegerPart(result);
+    return result;
+}
+
+[[nodiscard]] bool coprimeModuloPrime(
+    const PrimitiveIntegerPolynomial& lhs,
+    const PrimitiveIntegerPolynomial& rhs) {
+    // 2^31-1は素数である。この素数での剰余で先頭次数が保たれ最大公約数が1なら，
+    // Q上でも最大公約数が1と証明できる。不適切な素数では高速経路の証明を得られないだけである。
+    constexpr std::uint32_t prime = 2147483647;
+    std::vector<std::uint32_t> first, second;
+    for (const BigInt& coefficient : lhs)
+        first.push_back(coefficient.modulo(prime));
+    for (const BigInt& coefficient : rhs)
+        second.push_back(coefficient.modulo(prime));
+    if (first.back() == 0 || second.back() == 0)
+        return false;
+    const auto inverse = [](std::uint32_t value) {
+        std::uint64_t result = 1, base = value;
+        for (std::uint32_t exponent = prime - 2; exponent != 0; exponent >>= 1U) {
+            if ((exponent & 1U) != 0)
+                result = result * base % prime;
+            base = base * base % prime;
+        }
+        return result;
+    };
+    while (!(second.size() == 1 && second[0] == 0)) {
+        if (second.size() == 1)
+            return true;
+        const std::uint64_t leadingInverse = inverse(second.back());
+        while (first.size() >= second.size()
+            && !(first.size() == 1 && first[0] == 0)) {
+            const std::size_t shift = first.size() - second.size();
+            const std::uint64_t scale = first.back() * leadingInverse % prime;
+            for (std::size_t i = 0; i < second.size(); ++i)
+                first[i + shift] = static_cast<std::uint32_t>(
+                    (first[i + shift] + prime - scale * second[i] % prime) % prime);
+            while (first.size() > 1 && first.back() == 0)
+                first.pop_back();
+        }
+        std::swap(first, second);
+    }
+    return false;
+}
+
+[[nodiscard]] RationalPolynomial primitivePolynomialGcd(
+    const RationalPolynomial& lhs,
+    const RationalPolynomial& rhs) {
+    PrimitiveIntegerPolynomial first = primitiveIntegerPolynomial(lhs);
+    PrimitiveIntegerPolynomial second = primitiveIntegerPolynomial(rhs);
+    if (coprimeModuloPrime(first, second))
+        return onePolynomial();
+    while (!(second.size() == 1 && second[0].isZero())) {
+        while (first.size() >= second.size()
+            && !(first.size() == 1 && first[0].isZero())) {
+            const std::size_t shift = first.size() - second.size();
+            const BigInt common = numeric::gcd(first.back().abs(), second.back().abs());
+            const BigInt leftScale = second.back() / common;
+            const BigInt rightScale = first.back() / common;
+            for (BigInt& coefficient : first)
+                coefficient *= leftScale;
+            for (std::size_t i = 0; i < second.size(); ++i)
+                first[i + shift] -= rightScale * second[i];
+            primitiveIntegerPart(first);
+        }
+        std::swap(first, second);
+    }
+    std::vector<Rational> coefficients;
+    for (const BigInt& coefficient : first)
+        coefficients.emplace_back(coefficient, first.back());
+    return RationalPolynomial{std::move(coefficients)};
+}
+
 [[nodiscard]] RationalPolynomial polynomialGcdMonic(
     RationalPolynomial lhs,
     RationalPolynomial rhs) {
+    if (lhs.isZero())
+        return rhs.isZero() ? onePolynomial() : monicPolynomial(rhs);
+    if (rhs.isZero())
+        return monicPolynomial(lhs);
+    if (lhs.degree() == 0 || rhs.degree() == 0)
+        return onePolynomial();
+    if (std::max(lhs.degree(), rhs.degree()) >= 4)
+        return primitivePolynomialGcd(lhs, rhs);
     while (!rhs.isZero()) {
         PolynomialDivision division = dividePolynomials(lhs, rhs);
         lhs = std::move(rhs);

@@ -1,14 +1,14 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test11_exact_integer_rational.txt
-# ============================================================================
+# 旧ファイル：test11_exact_integer_rational.txt。
+#
+#
 # @session
-# mmCal V1.5 exact integer / Rational regression
-# BigInt, Rational normalization, exact decimal, rounding boundaries.
+# mmCal V1.5の厳密な整数とRationalの回帰検査。BigInt，Rationalの正規化，厳密な小数，丸めの境界を扱う。
+#
 
-# BigInt: fixed-width overflow must not exist.
+# BigIntでは固定幅による桁あふれがあってはならない。
 123456789012345678901234567890==>123456789012345678901234567890
 123456789012345678901234567890+1==>123456789012345678901234567891
 999999999999999999999999999999*999999999999999999999999999999==>999999999999999999999999999998000000000000000000000000000001
@@ -22,7 +22,7 @@
 (-1)^-1==>-1
 (-1)^-2==>1
 
-# Rational canonicalization / cancellation.
+# Rationalの標準化と相殺。
 1/3==>1/3
 2/4==>1/2
 (-2)/4==>-1/2
@@ -38,7 +38,7 @@
 (2/3)/(4/5)==>5/6
 (100000000000000000000/3)*(3/100000000000000000000)==>1
 
-# Decimal literals are exact Rational, not IEEE-754 binary floating point.
+# 小数リテラルは，IEEE-754の二進浮動小数点ではなく厳密なRationalである。
 0.1==>1/10
 0.10==>1/10
 1.2300==>123/100
@@ -51,7 +51,7 @@
 1.0000000000000000000000000000000000000001-1==>1/10000000000000000000000000000000000000000
 0.0000000000000000000000000000000000000001==>1/10000000000000000000000000000000000000000
 
-# Scientific notation remains exact too.
+# 科学表記も厳密値のまま扱う。
 1e0==>1
 1e+0==>1
 1e-0==>1
@@ -63,7 +63,7 @@
 1e20==>100000000000000000000
 1e-20==>1/100000000000000000000
 
-# Integer-valued utilities and negative-boundary semantics.
+# 整数値を返す補助函数と負の境界の意味。
 floor[3/2]==>1
 floor[-3/2]==>-2
 ceil[3/2]==>2
@@ -93,7 +93,7 @@ mod[-5,3]==>1
 mod[5,-3]==>-1
 mod[-5,-3]==>-2
 
-# Discrete exact functions at natural boundaries.
+# 自然な境界での離散的な厳密函数。
 gcd[0,0]==>0
 gcd[-84,126]==>42
 lcm[0,5]==>0
@@ -110,7 +110,7 @@ fib[1]==>1
 fib[2]==>1
 fib[100]==>354224848179261915075
 
-# BigInt bitwise utilities use infinite two's-complement semantics.
+# BigIntのビット演算は，無限長の二の補数の意味を使う。
 bitand[-1,5]==>5
 bitor[-8,3]==>-5
 bitxor[-1,5]==>-6
@@ -128,13 +128,13 @@ fma[2,3,4]==>10
 clamp[N[Pi,20],3,4]==>3.1415926535897932385
 proj[3+4I]==>3+4I
 
-# ============================================================================
-# Former file: test12_exact_symbolic_complex.txt
-# ============================================================================
+# 旧ファイル：test12_exact_symbolic_complex.txt。
+#
+#
 # @session
-# mmCal V1.5 exact complex / algebraic / symbolic regression
+# mmCal V1.5の厳密な複素数，代数，記号式の回帰検査。
 
-# Exact complex arithmetic.
+# 厳密な複素演算。
 I^2==>-1
 I^3==>-I
 I^4==>1
@@ -150,7 +150,7 @@ abs[-7]==>7
 sign[-7]==>-1
 sign[0]==>0
 
-# Principal roots: simplify only where mathematically safe.
+# 主値の根は，数学的に安全な場合だけ簡約する。
 sqrt[0]==>0
 sqrt[1]==>1
 sqrt[4]==>2
@@ -165,7 +165,7 @@ sqrt[-18]==>3I sqrt[2]
 cbrt[-8]==>-2
 hypot[5,12]==>13
 
-# Exact special-angle trigonometry.
+# 特殊角の三角函数を厳密に扱う。
 sin[0]==>0
 cos[0]==>1
 sin[Pi]==>0
@@ -191,7 +191,7 @@ cis[0]==>1
 cis[Pi]==>-1
 cis[Pi/2]==>I
 
-# Symbolic exactness and branch-aware simplification.
+# 記号式の厳密性と分岐を考慮した簡約。
 E^x==>exp[x]
 exp[0]==>1
 log[1]==>0
@@ -222,7 +222,7 @@ sqrt[x^2]==>sqrt[x^2]
 exp[log[2]]==>2
 log[exp[2]]==>2
 sqrt[z]^2==>z
-# Bounded branch-safe radical/power simplification and exact algebraic ordering.
+# 計算量を制限し，分岐に安全な根号・冪の簡約と，厳密な代数数の順序判定。
 simplify[(-x)^2]==>x^2
 simplify[(-x)^3]==>-x^3
 simplify[(-x)^-2]==>1/x^2
@@ -252,11 +252,11 @@ eigenvalues[{{1,2,3},{0,4,5},{1,0,6}}]=>{root[{-22,31,-11,1},1],root[{-22,31,-11
 eigenvalues[{{1,1,0},{0,1,0},{1,0,1}}]=>{1,1,1}
 eigenvalues[{{7/29,-4/29},{2/29,3/29}}]=>{5/29+2I/29,5/29-2I/29}
 
-# ============================================================================
-# Former file: test20_number_theory.txt
-# ============================================================================
+# 旧ファイル：test20_number_theory.txt。
+#
+#
 # @session
-# mmCal exact lightweight number theory
+# mmCalの軽量な厳密数論。
 
 isprime[0]==>False
 isprime[1]==>False
@@ -265,7 +265,7 @@ isprime[97]==>True
 isprime[561]==>False
 isprime[18446744073709551557]==>True
 isprime[18446744073709551615]==>False
-# unsupported integer sizes stay held; CLI tests assert the warning channel
+# 未対応の整数の大きさでは保持し，CLIの検査で警告経路を確認する。
 isprime[18446744073709551616]==>isprime[18446744073709551616]
 nextprime[-10]==>2
 nextprime[14]==>17
@@ -284,11 +284,11 @@ totient[9]==>6
 totient[1000036000099]==>1000034000064
 totient[0]=>DomainError
 
-# ============================================================================
-# Former file: test21_algebraic_comparison.txt
-# ============================================================================
+# 旧ファイル：test21_algebraic_comparison.txt。
+#
+#
 # @session
-# AlgebraicNumber Stage 3: exact equality and Real ordering
+# AlgebraicNumberの第3段階：厳密な等値判定と実数の順序。
 root[{-2,0,1},2]>1 ==> True
 root[{-2,0,1},1]<-1 ==> True
 root[{-2,0,1},2]==1 ==> False
@@ -297,18 +297,18 @@ root[{-2,0,1},1]<root[{-2,0,1},2] ==> True
 root[{1,0,1},1,Complex]!=root[{1,0,1},2,Complex] ==> True
 root[{1,0,1},1,Complex]<root[{1,0,1},2,Complex] ==> root[{1, 0, 1}, 1, Complex] < root[{1, 0, 1}, 2, Complex]
 
-# ============================================================================
-# Former file: test22_number_field_interning.txt
-# ============================================================================
+# 旧ファイル：test22_number_field_interning.txt。
+#
+#
 # @session
-# AlgebraicNumber Stage 4: weak-interned embedded number fields
+# AlgebraicNumberの第4段階：弱参照で共有する埋込み済み数体。
 (root[{-2,0,1},2]+root[{-3,0,0,1},1])*(root[{-2,0,1},2]-root[{-3,0,0,1},1]) ==> root[{1, 12, -6, 1}, 1]
 
-# ============================================================================
-# Former file: test25_algebraic_expression_bridge.txt
-# ============================================================================
+# 旧ファイル：test25_algebraic_expression_bridge.txt。
+#
+#
 # @session
-# Stage 7-6: Root/radical/algebraic-expression bridge
+# 第7-6段階：Root，根号，代数式の接続。
 root[{-2,0,1},2]==sqrt[2] ==> True
 root[{-2,0,1},1]==-sqrt[2] ==> True
 root[{-2,0,1},2]!=sqrt[3] ==> True
@@ -326,16 +326,16 @@ solve[x==sqrt[2],x,Real] ==> {x == sqrt[2]}
 solve[x==Phi,x,Rational] ==> {}
 solve[x==Phi,x,Real] ==> {x == Phi}
 
-# ============================================================================
-# Former file: test26_cyclotomic_fft.txt
-# ============================================================================
+# 旧ファイル：test26_cyclotomic_fft.txt。
+#
+#
 # @session
-# Stage 7-7: exact cyclotomic FFT backend
+# 第7-7段階：厳密な円分FFT計算基盤。
 ifft[fft[{1,2,3,4,5}]] ==> {1, 2, 3, 4, 5}
 ifft[fft[{1,2,3,4,5,6,7}]] ==> {1, 2, 3, 4, 5, 6, 7}
 ifft[fft[{1,2,3,4,5,6,7,8,9,10}]] ==> {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 ifft[fft[{1,2,3,4,5,6,7,8,9,10,11,12}]] ==> {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
 ifft[fft[{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32}]] ==> {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
 ifft[fft[{1+I,2-I,3+2I,4-3I,5+I}]] ==> {1+I, 2-I, 3+2I, 4-3I, 5+I}
-# Power-of-two exact radix-2 path remains unchanged.
+# 2の冪の長さの厳密な基数2の経路を維持する。
 fft[{1,2,3,4}] ==> {10, -2+2I, -2, -2-2I}

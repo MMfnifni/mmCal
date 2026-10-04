@@ -852,13 +852,13 @@ struct RationalBound final {
         return ValueFacts{NumericDomain::Integer, RealSign::Unknown, true, false};
 
     case BuiltinId::IsPrime:
-        return {}; // Boolean result.
+        return {}; // 真偽値の結果。
     case BuiltinId::NextPrime:
     case BuiltinId::PreviousPrime:
     case BuiltinId::Totient:
         return ValueFacts{NumericDomain::Integer, RealSign::Positive, true, false};
     case BuiltinId::FactorInteger:
-        return {}; // List result.
+        return {}; // リストの結果。
 
     case BuiltinId::Zeta:
     case BuiltinId::Digamma:
@@ -1424,6 +1424,9 @@ struct RationalBound final {
     case BuiltinId::Undefine:
     case BuiltinId::Series:
     case BuiltinId::SeriesCoefficient:
+    case BuiltinId::SeriesCoefficients:
+    case BuiltinId::SeriesTerms:
+    case BuiltinId::SolutionValues:
     case BuiltinId::Residue:
     case BuiltinId::MinimalPolynomial:
     case BuiltinId::SeriesData:

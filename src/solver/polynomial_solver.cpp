@@ -1573,9 +1573,8 @@ struct SymbolicDenseLinearSolution final {
     return {std::move(determinant), std::move(numerators)};
 }
 
-// With many independent parameters, expanding the (n+1) determinants is
-// factorial in expression size. Keep the exact Cramer determinants as public
-// symbolic det calls; substitution of concrete coefficients evaluates them.
+// 独立なパラメータが多い場合，n+1個の行列式の展開は式の大きさが階乗的に増える。
+// 厳密なCramer行列式を公開の記号det呼出しとして保ち，具体的な係数を代入した時に評価する。
 [[nodiscard]] SymbolicDenseLinearSolution solveLazySymbolicLinearSystem(
     const std::vector<std::vector<Expr>>& matrix,
     const std::vector<Expr>& rhs,
@@ -1623,8 +1622,8 @@ struct SymbolicDenseLinearSolution final {
                 return true;
         }
     }
-    // Large dense matrices remain compact even when all entries reuse one
-    // parameter: their expanded characteristic coefficients still grow fast.
+    // 全成分が一つのパラメータを再利用する場合も，大きい密行列は簡潔に保つ。
+    // 展開した特性係数は依然として急速に増大する。
     return matrix.size() >= 14 && nonzeroEntries > 4 * matrix.size();
 }
 
@@ -1633,8 +1632,8 @@ struct SymbolicLinearBlock final {
     std::vector<std::size_t> columns;
 };
 
-// Split the row-column bipartite graph at provable zero entries. This prevents
-// independent blocks from contaminating each numerator with their determinants.
+// 零と証明した成分で行と列の二部グラフを分割し，独立なブロックの行列式が他の分子へ混入することを避
+// ける。
 [[nodiscard]] std::vector<SymbolicLinearBlock> symbolicLinearBlocks(
     const std::vector<std::vector<Expr>>& matrix,
     const evaluation::BuiltinRegistry& builtins,
@@ -1679,11 +1678,10 @@ struct SymbolicLinearBlock final {
     return blocks;
 }
 
-// Faddeev-LeVerrier: B_0=I, c_k=-tr(A B_{k-1})/k,
-// B_k=A B_{k-1}+c_k I. Cayley-Hamilton gives
-// A B_{n-1}=-c_n I, so x=-B_{n-1}b/c_n when c_n!=0.
-// Only exact integer division occurs before the final determinant denominator;
-// no leading-minor or symbolic pivot is silently assumed nonzero.
+// Faddeev-LeVerrier法：B_0=I，c_k=-tr(A B_{k-1})/k，B_k=A B_{k-1}+c_k I。
+// Cayley-Hamiltonの定理よりA B_{n-1}=-c_n Iなので，c_n!=0ならx=-B_{n-1}b/c_nである。
+// 最後の行列式の分母まで厳密な整数除算だけを使い，
+// 先頭主小行列式や記号ピボットが非零だと暗黙に仮定しない。
 [[nodiscard]] SymbolicDenseLinearSolution solveDenseSymbolicLinearSystem(
     const std::vector<std::vector<Expr>>& matrix,
     const std::vector<Expr>& rhs,
@@ -3544,7 +3542,7 @@ SolutionSet solveLinearPolynomialSystem(
         matrix[row][columns] = -constant;
     }
 
-    // exact Rational Gauss-Jordan elimination。
+    // 厳密なRationalによるGauss-Jordan消去。
     std::size_t pivotRow = 0;
     std::vector<std::optional<std::size_t>> pivotForColumn(columns);
     for (std::size_t column = 0; column < columns && pivotRow < rows; ++column) {

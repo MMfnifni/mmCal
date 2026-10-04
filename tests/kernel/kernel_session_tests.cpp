@@ -1966,7 +1966,7 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"0.54930614433405484570-1.5707963267948966192I"},
         "KernelSession: complex atanh uses the principal Log boundary convention");
 
-    // parity metadata is consumed by the Simplifier instead of being duplicated per function.
+    // 偶奇性の情報は函数ごとに重複させず，Simplifierで使用する。
     tests.expectEqual(evaluateAndFormat(numericalSession, "cot[-x]"), std::string{"-cot[x]"},
         "KernelSession: cot oddness is simplified symbolically");
     tests.expectEqual(evaluateAndFormat(numericalSession, "sec[-x]"), std::string{"sec[x]"},
@@ -2400,6 +2400,12 @@ void runKernelSessionTests(TestRunner& tests) {
     }
     {
         evaluation::EvaluationLimits limits;
+        limits.maxCertifiedRefinements = 0;
+        expectResourceLimit(limits, "Pi<4", "Certified refinement budget", "shared comparison proof");
+        expectResourceLimit(limits, "min[{Pi,4}]", "Certified refinement budget", "extremum proof propagation");
+    }
+    {
+        evaluation::EvaluationLimits limits;
         limits.maxCertifiedRefinements = 1;
         expectResourceLimit(limits, "N[E,20]",
             "Certified refinement budget", "certified exponential series work");
@@ -2815,6 +2821,151 @@ void runKernelSessionTests(TestRunner& tests) {
         "KernelSession: reset clears history");
     tests.expectEqual(session.inputCount(), std::size_t{0},
         "KernelSession: reset clears input numbering");
+    {
+        kernel::KernelSession showBraceSession;
+        const auto generated = showBraceSession.evaluate("Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]");
+        const auto direct = showBraceSession.evaluate("Show[Plot[x,{x,0,1}],Plot[2x,{x,0,1}],Plot[3x,{x,0,1}]]");
+        tests.expect(generated == direct,
+            "Show expands generated graphics in table order and equals the explicit requests");
+        const auto nested = showBraceSession.evaluate(
+            "Show[{Plot[x,{x,0,1}],{Plot[x^2,{x,0,1}],{},ListPlot[{{0,0},{1,1}}]},Show[ParametricPlot[{t,t^2},{t,0,1}]]}]");
+        const auto explicitNested = showBraceSession.evaluate(
+            "Show[Plot[x,{x,0,1}],Plot[x^2,{x,0,1}],ListPlot[{{0,0},{1,1}}],ParametricPlot[{t,t^2},{t,0,1}]]");
+        tests.expect(nested == explicitNested,
+            "Show expands ragged braces and nested Show while preserving Plot/ListPlot payloads");
+        const auto dense = showBraceSession.evaluate(
+            "Show[table[Plot[(i+j)*x,{x,0,1}],{{i,1,2},{j,1,2}}]]");
+        tests.expect(dense.asCall().arguments.size() == 4,
+            "Show expands a dense matrix of graphics in row-major order");
+        tests.expectEqual(evaluateAndFormat(showBraceSession,
+            "Show[{},{Plot[x,{x,0,1}]},reshape[{}, {2,0,3}]]"),
+            std::string{"Show[Plot[x, {x, 0, 1}]]"},
+            "Show ignores empty brace branches without losing the first graphics request");
+        const auto normalizedGenerated = showBraceSession.evaluate(
+            "toNormal[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]]");
+        const auto normalizedDirect = showBraceSession.evaluate(
+            "toNormal[Show[Plot[x,{x,0,1}],Plot[2x,{x,0,1}]]]");
+        tests.expect(normalizedGenerated == normalizedDirect,
+            "table to Show toNormal matches direct graphics coordinate materialization");
+        const auto equalCoordinates = showBraceSession.evaluate(
+            "toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]]");
+        tests.expect(equalCoordinates.isArray()
+            && equalCoordinates.asArray().shape == std::vector<std::size_t>{2,2,2},
+            "uniform toNormal curves are dense immediately and retain the curve axis");
+        static_cast<void>(showBraceSession.evaluate(
+            "storedCoordinates:=toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]]"));
+        tests.expect(showBraceSession.evaluate("storedCoordinates") == equalCoordinates,
+            "uniform coordinate kind and shape remain stable after storage and reevaluation");
+        const auto differentCoordinates = showBraceSession.evaluate(
+            "toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]]");
+        tests.expect(differentCoordinates.isList()
+            && expression::commonBraceDimensions(differentCoordinates) == std::vector<std::size_t>{2},
+            "different sample counts keep distinct curve arrays in a general brace");
+        static_cast<void>(showBraceSession.evaluate(
+            "raggedCoordinates:=toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]]"));
+        tests.expect(showBraceSession.evaluate("raggedCoordinates") == differentCoordinates,
+            "ragged coordinate values remain stable after storage and reevaluation");
+        const auto mixedCoordinates = showBraceSession.evaluate(
+            "toNormal[Show[{ListPlot[{{0,1},{1,2}}],ParametricPlot[{t,2t},{t,0,1}],Plot[3x,{x,0,1}],ListPlot[{{2,3},{3,4}}]}]]");
+        const auto individuallyOrdered = expression::braceValue({
+            showBraceSession.evaluate("toNormal[ListPlot[{{0,1},{1,2}}]]"),
+            showBraceSession.evaluate("toNormal[ParametricPlot[{t,2t},{t,0,1}]]"),
+            showBraceSession.evaluate("toNormal[Plot[3x,{x,0,1}]]"),
+            showBraceSession.evaluate("toNormal[ListPlot[{{2,3},{3,4}}]]")});
+        tests.expect(mixedCoordinates == individuallyOrdered,
+            "mixed Show toNormal preserves interleaved ListPlot/ParametricPlot/Plot curve order");
+        tests.expectEqual(evaluateAndFormat(showBraceSession,
+            "length[toNormal[Show[table[ParametricPlot[{t,i*t},{t,0,1}],{i,1,3}]]]]"),
+            std::string{"3"},
+            "table-generated ParametricPlot requests connect to Show and materialize all curves");
+        tests.expectEqual(evaluateAndFormat(showBraceSession,
+            "length[toNormal[Show[{ListPlot[{0,1}],ParametricPlot[{{t,t},{t,2t}},{t,0,1}],Plot[{x,3x},{x,0,1}]}]]]"),
+            std::string{"5"},
+            "mixed Show expands multi-curve requests without dropping coordinates");
+        static_cast<void>(showBraceSession.evaluate("x:=7"));
+        static_cast<void>(showBraceSession.evaluate("i:=99"));
+        tests.expectEqual(evaluateAndFormat(showBraceSession,
+            "Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]"),
+            std::string{"Show[Plot[x, {x, 0, 1}], Plot[2x, {x, 0, 1}]]"},
+            "Show generated Plot binders and caller iterator definitions remain separate");
+        static_cast<void>(showBraceSession.evaluate("counter:=0"));
+        static_cast<void>(showBraceSession.evaluate(
+            "Show[table[Plot[(counter:=counter+1)*x,{x,0,1}],{i,1,3}]]"));
+        tests.expectEqual(evaluateAndFormat(showBraceSession,"counter"),std::string{"3"},
+            "Show brace expansion does not reevaluate generated graphics payloads");
+        for (const std::string_view source : {
+                "Show[{}]", "Show[{{},{}}]", "Show[reshape[{}, {2,0,3}]]",
+                "Show[{Plot[x,{x,0,1}],1}]", "Show[{Plot[x,{x,0,1}],{True}}]"})
+            tests.expect(evaluateError(showBraceSession,source).type() == error::CalcErrorType::Type,
+                "Show rejects a wholly empty collection or any non-graphics leaf");
+        tests.expectEqual(evaluateAndFormat(showBraceSession,"i"),std::string{"99"},
+            "Show errors leave the caller iterator definition intact");
+        tests.expectEqual(evaluateAndFormat(showBraceSession,"x"),std::string{"7"},
+            "Show errors restore protected Plot binder state");
+        tests.expect(evaluateError(showBraceSession,
+            "toNormal[Show[{Plot[x,{x,0,1},Ticks->True]},{Plot[x^2,{x,0,1},Ticks->False]}]]").type()
+                == error::CalcErrorType::Domain,
+            "Show brace expansion retains conflicting per-request option validation");
+
+        for (const std::string_view source : {
+                "toNormal[Show[{ListPlot[{0,1},Ticks->False],ParametricPlot[{t,t},{t,0,1},Ticks->True]}]]",
+                "toNormal[Show[{Plot[x,{x,0,1},AspectRatio->1],ListPlot[{0,1},AspectRatio->2]}]]",
+                "toNormal[Show[{ListPlot[{0,1},AspectRatio->0],ParametricPlot[{t,t},{t,0,1}]}]]",
+                "Export[Show[{ListPlot[{0,1},Ticks->False],ParametricPlot[{t,t},{t,0,1},Ticks->True]}],\"mmcal_show_conflicting.svg\"]",
+                "Export[Show[{ParametricPlot[{t,t},{t,0,1},AspectRatio->1],ListPlot[{0,1},AspectRatio->2]}],\"mmcal_show_conflicting.svg\"]"})
+            tests.expect(evaluateError(showBraceSession, source).type() == error::CalcErrorType::Domain,
+                "mixed Show consumers agree on conflicting or invalid global view options");
+
+        const std::filesystem::path svgPath{"mmcal_show_braces_export_test.svg"};
+        const std::filesystem::path pdfPath{"mmcal_show_braces_export_test.pdf"};
+        std::error_code ignored;
+        std::filesystem::remove(svgPath,ignored);
+        std::filesystem::remove(pdfPath,ignored);
+        static_cast<void>(showBraceSession.evaluate(
+            "Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],\"mmcal_show_braces_export_test.svg\"]"));
+        std::ifstream svgInput(svgPath,std::ios::binary);
+        const std::string svg{std::istreambuf_iterator<char>{svgInput},std::istreambuf_iterator<char>{}};
+        tests.expect(svg.find("data-mmcal-id=\"1\"") != std::string::npos
+            && svg.find("data-mmcal-id=\"2\"") != std::string::npos
+            && svg.find("data-mmcal-id=\"3\"") != std::string::npos,
+            "table to Show to SVG Export retains all three independent curves");
+        static_cast<void>(showBraceSession.evaluate(
+            "Export[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]],\"mmcal_show_braces_export_test.pdf\"]"));
+        std::ifstream pdfInput(pdfPath,std::ios::binary);
+        const std::string pdf{std::istreambuf_iterator<char>{pdfInput},std::istreambuf_iterator<char>{}};
+        tests.expect(pdf.find("%PDF-1.4") == 0,
+            "generated Show graphics reach the shared PDF Export backend");
+        const auto invalidExport = evaluateError(showBraceSession,
+            "Export[Show[{Plot[x,{x,0,1}],1}],\"mmcal_show_braces_export_test.svg\"]");
+        std::ifstream unchangedInput(svgPath,std::ios::binary);
+        const std::string unchanged{std::istreambuf_iterator<char>{unchangedInput},std::istreambuf_iterator<char>{}};
+        tests.expect(invalidExport.type() == error::CalcErrorType::Type && unchanged == svg,
+            "invalid Show leaves cannot overwrite an existing export");
+        static_cast<void>(showBraceSession.evaluate(
+            "Export[Show[{ListPlot[{{0,1},{1,2}},AspectRatio->1,Ticks->False],ParametricPlot[{t,2t},{t,0,1}],Plot[3x,{x,0,1}],ListPlot[{{2,3},{3,4}}]}],\"mmcal_show_braces_export_test.svg\"]"));
+        std::ifstream mixedInput(svgPath, std::ios::binary);
+        const std::string mixedSvg{std::istreambuf_iterator<char>{mixedInput},std::istreambuf_iterator<char>{}};
+        const auto firstCurve = mixedSvg.find("data-mmcal-kind=\"point\" data-mmcal-id=\"1\"");
+        const auto secondCurve = mixedSvg.find("data-mmcal-kind=\"curve\" data-mmcal-id=\"2\"");
+        const auto thirdCurve = mixedSvg.find("data-mmcal-kind=\"curve\" data-mmcal-id=\"3\"");
+        const auto fourthCurve = mixedSvg.find("data-mmcal-kind=\"point\" data-mmcal-id=\"4\"");
+        tests.expect(firstCurve != std::string::npos && secondCurve != std::string::npos
+            && thirdCurve != std::string::npos && fourthCurve != std::string::npos
+            && secondCurve < thirdCurve && firstCurve < fourthCurve,
+            "mixed Show SVG curve and point IDs reflect the original family order");
+        tests.expect(mixedSvg.find("width=\"150mm\" height=\"150mm\"") != std::string::npos
+            && mixedSvg.find("data-mmcal-kind=\"tick\"") == std::string::npos,
+            "mixed Show export inherits the first ListPlot viewport and disabled ticks");
+        static_cast<void>(showBraceSession.evaluate(
+            "Export[Show[table[ParametricPlot[{t,i*t^2},{t,0,1}],{i,1,2}]],\"mmcal_show_braces_export_test.pdf\"]"));
+        std::ifstream parametricInput(pdfPath,std::ios::binary);
+        const std::string parametricPdf{std::istreambuf_iterator<char>{parametricInput},std::istreambuf_iterator<char>{}};
+        tests.expect(parametricPdf.find("%PDF-1.4") == 0,
+            "table-generated ParametricPlot Show reaches the PDF backend with exact curve geometry");
+        std::filesystem::remove(svgPath,ignored);
+        std::filesystem::remove(pdfPath,ignored);
+    }
+
 }
 
 } // namespace mmcal::tests

@@ -1,5 +1,5 @@
 
-# area / volume
+# 面積と体積。
 area_circle(2)=>3.141592653589793
 area_triangle(3,4)=>6
 area_triangle(3,4,5)=>6
@@ -12,7 +12,7 @@ vol_prism(0,0,1,0,1,1,0,1,2)=>2
 vol_prism(0,0,1,0,1,1,2)=>1
 vol_prism(0,0,1,0,1,1,0)=>0
 
-# mold
+# 金型。
 mold_clamp(10,20)=>200
 mold_clamp_safe(1.5,10,20)=>300
 mold_Pinj(10,2,3,4)=>19

@@ -243,7 +243,9 @@ private:
                 return true;
             if (!arguments[0].asNumber().asReal().isInteger())
                 return true;
-            return arguments[0].asNumber().asReal().asInteger().isPositive();
+            if (!arguments[0].asNumber().asReal().asInteger().isPositive())
+                requireNonZero(integer(0)); // 未対応の規則ではなく，定義域が空と判明した場合。
+            return true;
 
         case FunctionDefinednessRule::ZetaPole: {
             // Riemann zetaの有限平面上の唯一のpoleはs=1。branch cutを持たないため，

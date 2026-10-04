@@ -742,7 +742,7 @@ void writeFixedTokens(BitWriter& writer, const std::vector<DeflateToken>& tokens
 [[nodiscard]] std::vector<std::uint8_t> deflateFixed(
     const std::vector<DeflateToken>& tokens) {
     BitWriter writer;
-    // BFINAL=1, BTYPE=01 (fixed Huffman). Bits are emitted least-significant first.
+    // BFINAL=1，BTYPE=01の固定Huffman符号。ビットは最下位から出力する。
     writer.writeBits(1u, 1);
     writer.writeBits(1u, 2);
     writeFixedTokens(writer, tokens);
@@ -841,7 +841,7 @@ struct CodeLengthToken final {
         ++literalLengthFreq[lengthCode.symbol];
         ++distanceFreq[distanceCode.symbol];
     }
-    ++literalLengthFreq[256u]; // end-of-block
+    ++literalLengthFreq[256u]; // ブロック終端。
 
     const std::vector<std::uint8_t> literalLengthLengths =
         makeHuffmanLengths(literalLengthFreq, 15u);
@@ -888,7 +888,7 @@ struct CodeLengthToken final {
     }
 
     BitWriter writer;
-    // BFINAL=1, BTYPE=10 (dynamic Huffman).
+    // BFINAL=1，BTYPE=10の動的Huffman符号。
     writer.writeBits(1u, 1);
     writer.writeBits(2u, 2);
     writer.writeBits(static_cast<unsigned>(literalLengthCount - 257u), 5);
@@ -958,7 +958,7 @@ struct CodeLengthToken final {
 
     std::string output;
     output.reserve(deflate.size() + 6u);
-    // CM=8, CINFO=7 (32 KiB window), FLEVEL=2. 0x789c is divisible by 31.
+    // CM=8，CINFO=7は32 KiBの窓，FLEVEL=2。0x789cは31で割り切れる。
     output.push_back(static_cast<char>(0x78));
     output.push_back(static_cast<char>(0x9c));
     output.append(
@@ -980,11 +980,11 @@ struct CodeLengthToken final {
     ihdr.reserve(13);
     appendBigEndian32(ihdr, image.widthPx);
     appendBigEndian32(ihdr, image.heightPx);
-    ihdr.push_back(static_cast<char>(8));  // bit depth
-    ihdr.push_back(static_cast<char>(6));  // RGBA
-    ihdr.push_back(static_cast<char>(0));  // compression
-    ihdr.push_back(static_cast<char>(0));  // filter
-    ihdr.push_back(static_cast<char>(0));  // interlace
+    ihdr.push_back(static_cast<char>(8));  // ビット深度。
+    ihdr.push_back(static_cast<char>(6));  // 色形式はRGBA。
+    ihdr.push_back(static_cast<char>(0));  // 圧縮方式。
+    ihdr.push_back(static_cast<char>(0));  // フィルタ方式。
+    ihdr.push_back(static_cast<char>(0));  // インターレース方式。
     appendChunk(png, "IHDR", ihdr);
 
     const double pixelsPerMeterX = image.dpiX / 0.0254;

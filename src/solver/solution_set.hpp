@@ -67,7 +67,7 @@ struct SolutionCase final {
 };
 
 // 「函数の値」と「方程式の全解」を混ぜないためのSolver専用結果型。
-//
+
 // Power[-8, 1/3] は将来principal Powerとして一価に定義する一方、
 // solve[z^3 == -8, z] は3本のSolutionBranchを持つFinite集合になる。
 class SolutionSet final {

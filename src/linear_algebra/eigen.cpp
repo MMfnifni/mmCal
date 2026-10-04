@@ -1,4 +1,4 @@
-// eigenvalue/eigenvector。exact小規模caseと，BigFloat complex Schur numerical backend。
+// 固有値と固有ベクトル。小規模な厳密計算と，BigFloatによる複素Schur分解の数値計算基盤。
 #include "eigen.hpp"
 
 #include "approximation/certification_error.hpp"

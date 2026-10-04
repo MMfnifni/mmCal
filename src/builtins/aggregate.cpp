@@ -2,10 +2,12 @@
 #include "aggregate.hpp"
 
 #include "builtins/exact_operations.hpp"
+#include "builtins/array_helpers.hpp"
+#include "builtins/comparison.hpp"
+#include "mathematics/value_facts.hpp"
 #include "error/error_message.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/number.hpp"
-#include "numeric/decimal_approximation.hpp"
 #include "numeric/rational.hpp"
 
 #include <optional>
@@ -28,83 +30,52 @@ using numeric::Number;
     return Expr{Number{BigInt{value}}};
 }
 
-struct RealBounds final {
-    numeric::Rational lower;
-    numeric::Rational upper;
-};
-
-[[nodiscard]] std::optional<RealBounds> informationBounds(const Expr& value) {
-    if (value.isNumber() && value.asNumber().isReal()) {
-        const numeric::Rational exact = value.asNumber().asReal().toRational();
-        return RealBounds{exact, exact};
-    }
-    if (value.isDecimalApproximation()) {
-        const auto& approximate = value.asDecimalApproximation();
-        return RealBounds{approximate.informationLower(), approximate.informationUpper()};
-    }
-    return std::nullopt;
-}
-
-[[nodiscard]] std::vector<Expr> aggregateItems(
-    std::span<const Expr> arguments,
-    std::string_view name,
-    bool allowEmpty) {
-    if (arguments.size() == 1 && arguments.front().isArray())
-        return arguments.front().asArray().materialize();
-
-    if (!allowEmpty && arguments.empty())
-        error::throwCalcError(error::CalcErrorType::Type,
-            std::string{name} + " requires at least one value");
-
-    for (const Expr& argument : arguments)
-        if (argument.isArray())
-            error::throwCalcError(error::CalcErrorType::Type,
-                std::string{name} + " accepts either one array or scalar arguments");
-
-    return {arguments.begin(), arguments.end()};
-}
-
 [[nodiscard]] Expr extrema(
     std::span<const Expr> arguments,
     const evaluation::BuiltinRegistry& registry,
-    BuiltinId id,
-    bool minimum) {
-    std::vector<Expr> items = aggregateItems(arguments,
-        minimum ? "min" : "max", false);
-    if (items.empty())
-        error::throwCalcError(error::CalcErrorType::Domain,
-            minimum ? "min of an empty array is undefined" : "max of an empty array is undefined");
-
-    std::vector<RealBounds> bounds;
-    bounds.reserve(items.size());
-    for (const Expr& item : items) {
-        const auto valueBounds = informationBounds(item);
-        if (!valueBounds)
-            return Expr::call(registry.symbol(id), std::move(items));
-        bounds.push_back(*valueBounds);
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    BuiltinId id, bool minimum) {
+    const std::string_view name = minimum ? "min" : "max";
+    const auto items = detail::reductionItems(arguments, name);
+    const auto held = [&] {
+        return Expr::call(registry.symbol(id), std::vector<Expr>{arguments.begin(), arguments.end()});
+    };
+    bool unknownDomain = false;
+    for (const auto& item : items) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        const auto facts = mathematics::inferValueFacts(item, registry, mathematics);
+        if (!facts.isProvablyReal()) {
+            if (facts.provablyNonReal || item.isBoolean() || item.isString() || item.isSolutionSet())
+                error::throwCalcError(error::CalcErrorType::Type,
+                    std::string{name} + " requires real observations");
+            unknownDomain = true;
+        }
     }
+    if (unknownDomain) return held();
 
+    const auto strict = minimum ? BuiltinId::Less : BuiltinId::Greater;
+    const auto weak = minimum ? BuiltinId::LessEqual : BuiltinId::GreaterEqual;
     std::size_t best = 0;
+    bool incomplete = false;
     for (std::size_t i = 1; i < items.size(); ++i) {
-        if (items[i] == items[best])
-            continue;
-        if (minimum) {
-            if (bounds[i].upper < bounds[best].lower) {
-                best = i;
-                continue;
-            }
-            if (bounds[best].upper <= bounds[i].lower)
-                continue;
+        if (items[i] == items[best]) continue;
+        if (const auto better = proveNumericComparison(strict, items[i], items[best], registry, mathematics, angles)) {
+            if (*better) best = i;
         }
         else {
-            if (bounds[i].lower > bounds[best].upper) {
-                best = i;
-                continue;
-            }
-            if (bounds[best].lower >= bounds[i].upper)
-                continue;
+            incomplete = true;
+            if (const auto noLarger = proveNumericComparison(weak, items[i], items[best], registry, mathematics, angles))
+                if (*noLarger) best = i;
         }
-        return Expr::call(registry.symbol(id), std::move(items));
+    }
+    // 前の二値の比較が不明でも，後で大域的に証明された極値まで妨げる必要はない。
+    if (incomplete) {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i] == items[best]) continue;
+            const auto proof = proveNumericComparison(weak, items[best], items[i], registry, mathematics, angles);
+            if (!proof || !*proof) return held();
+        }
     }
     return items[best];
 }
@@ -116,7 +87,7 @@ Expr evaluateSum(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
-    std::vector<Expr> items = aggregateItems(arguments, "sum", true);
+    std::vector<Expr> items = detail::reductionItems(arguments, "sum", 0, detail::ReductionShape::DenseLeaves);
     if (items.empty())
         return integer(0);
     return exact::add(std::move(items), registry, mathematics, angles);
@@ -127,7 +98,7 @@ Expr evaluateProduct(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
-    std::vector<Expr> items = aggregateItems(arguments, "prod", true);
+    std::vector<Expr> items = detail::reductionItems(arguments, "prod", 0, detail::ReductionShape::DenseLeaves);
     if (items.empty())
         return integer(1);
     return exact::multiply(std::move(items), registry, mathematics, angles);
@@ -135,14 +106,18 @@ Expr evaluateProduct(
 
 Expr evaluateMin(
     std::span<const Expr> arguments,
-    const evaluation::BuiltinRegistry& registry) {
-    return extrema(arguments, registry, BuiltinId::Min, true);
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    return extrema(arguments, registry, mathematics, angles, BuiltinId::Min, true);
 }
 
 Expr evaluateMax(
     std::span<const Expr> arguments,
-    const evaluation::BuiltinRegistry& registry) {
-    return extrema(arguments, registry, BuiltinId::Max, false);
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    return extrema(arguments, registry, mathematics, angles, BuiltinId::Max, false);
 }
 
 Expr evaluateMean(
@@ -150,7 +125,7 @@ Expr evaluateMean(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
-    std::vector<Expr> items = aggregateItems(arguments, "mean", false);
+    std::vector<Expr> items = detail::reductionItems(arguments, "mean");
     if (items.empty())
         error::throwCalcError(error::CalcErrorType::Domain, "mean of an empty array is undefined");
     const std::size_t count = items.size();

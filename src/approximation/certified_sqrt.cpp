@@ -122,7 +122,7 @@ CertifiedSqrtEnclosure encloseSqrt(
     //     m = floor(sqrt(Q))
     // と完全な整数演算だけで求められる。
     // floor(sqrt(floor(A))) == floor(sqrt(A)) なので、途中のfloorで下界を失わない。
-    //
+
     // precisionBitsより数bit余分にmを作り、最後にBigFloatのdirected roundingで下端/上端へ丸める。
     // 正しさはこの余分bit数そのものには依存せず、最終的なdecimal丸め一致までapproximateSqrt側が作業精度を増やす。
     const std::size_t fixedFractionBits = checkedPrecisionAdd(

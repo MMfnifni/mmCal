@@ -78,6 +78,8 @@ struct ArrayPage final {
 
 [[nodiscard]] std::vector<std::size_t> contiguousStrides(
     std::span<const std::size_t> shape) {
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end())
+        return std::vector<std::size_t>(shape.size(), 0);
     std::vector<std::size_t> strides(shape.size(), 1);
     std::size_t stride = 1;
     for (std::size_t i = shape.size(); i-- > 0;) {

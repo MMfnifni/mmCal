@@ -5,7 +5,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <!-- Startup fallback. LocalizationService replaces this before MainWindow is created. -->
+                <!-- 起動時の代替設定。MainWindowの作成前にLocalizationServiceが置き換える。 -->
                 <ResourceDictionary Source="Localization/Strings.en.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>

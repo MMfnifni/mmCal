@@ -3,8 +3,10 @@
 
 #include "integer_algorithms.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace mmcal::numeric {
 namespace {
@@ -24,6 +26,47 @@ Rational::Rational(BigInt integer)
 Rational::Rational(BigInt numerator, BigInt denominator)
     : numerator_(std::move(numerator)), denominator_(std::move(denominator)) {
     normalize();
+}
+
+Rational Rational::fromDecimalCoefficient(BigInt coefficient, std::size_t fractionalDigits) {
+    if (coefficient.isZero() || fractionalDigits == 0)
+        return Rational{std::move(coefficient)};
+    const auto twos = std::min(fractionalDigits, coefficient.trailingZeroBits());
+    coefficient >>= twos;
+    std::size_t fives = 0;
+    // 5の冪を倍増するブロックで取り除き，その後ブロックを小さい順へ戻す。
+    // 10^100000のような係数でも除算回数はO(log p)となる。
+    if (coefficient.modulo(5) == 0) {
+        std::vector<std::pair<BigInt, std::size_t>> powers;
+        BigInt power{5};
+        std::size_t exponent = 1;
+        while (exponent <= fractionalDigits - fives) {
+            auto quotient = divmod(coefficient, power);
+            if (!quotient.remainder.isZero())
+                break;
+            coefficient = std::move(quotient.quotient);
+            fives += exponent;
+            powers.emplace_back(power, exponent);
+            if (exponent > (fractionalDigits - fives) / 2)
+                break;
+            power *= power;
+            exponent *= 2;
+        }
+        for (auto it = powers.rbegin(); it != powers.rend(); ++it) {
+            if (it->second > fractionalDigits - fives)
+                continue;
+            auto quotient = divmod(coefficient, it->first);
+            if (quotient.remainder.isZero()) {
+                coefficient = std::move(quotient.quotient);
+                fives += it->second;
+            }
+        }
+    }
+    Rational result;
+    result.numerator_ = std::move(coefficient);
+    result.denominator_ = pow(BigInt{5}, static_cast<std::uint64_t>(fractionalDigits - fives))
+        << (fractionalDigits - twos);
+    return result;
 }
 
 Rational Rational::parse(std::string_view text, unsigned radix) {
@@ -70,6 +113,8 @@ Rational Rational::parse(std::string_view text, unsigned radix) {
     if (negative)
         numerator = -numerator;
 
+    if (radix == 10)
+        return fromDecimalCoefficient(std::move(numerator), fraction.size());
     const BigInt denominator = pow(
         BigInt{static_cast<std::int64_t>(radix)},
         static_cast<std::uint64_t>(fraction.size()));
@@ -101,7 +146,9 @@ std::string Rational::toString(unsigned radix) const {
 }
 
 Rational Rational::operator-() const {
-    return Rational{-numerator_, denominator_};
+    Rational result = *this;
+    result.numerator_ = -result.numerator_;
+    return result;
 }
 
 Rational& Rational::operator+=(const Rational& rhs) {

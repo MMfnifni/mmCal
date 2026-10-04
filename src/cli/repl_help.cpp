@@ -30,10 +30,9 @@ struct FunctionHelpEntry final {
 #define HELP_NOTE(id, summary, usage, inputs, notes, examples) \
     {BuiltinId::id, summary, usage, inputs, notes, examples}
 
-// Names, aliases, arity, and source-callability remain owned by
-// BuiltinRegistry. This catalog supplies the user-facing semantics that cannot
-// be inferred from an arity alone. Every source-callable BuiltinId is covered;
-// the exhaustive test in kernel_session_tests.cpp guards that invariant.
+// 名前，別名，引数の個数，ソースからの呼出し可否はBuiltinRegistryで管理する。
+// この一覧は個数だけでは決まらない利用者向けの意味を補う。呼出し可能な全BuiltinIdを網羅し，
+// kernel_session_tests.cppの網羅検査で維持する。
 constexpr FunctionHelpEntry functionHelpEntries[] = {
     HELP_NOTE(Power,
         "Raises a base to an exponent using exact arithmetic and principal complex branches.",
@@ -71,7 +70,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "expression: Held while the integration variable is locally bound.\n"
         "variable: A symbol, or {symbol, lower, upper} for a definite integral.\n"
         "assumptions: A predicate such as x >= 0 or element[x, Real].",
-        "Indefinite results omit the arbitrary additive constant. Singularities are checked over a definite interval; Cauchy principal values are not assumed.",
+        "Arrays and ragged braces are integrated scalar leaf by scalar leaf, preserving shape, assumptions, and successful components. Indefinite results omit the arbitrary additive constant. Singularities are checked over a definite interval; Cauchy principal values are not assumed.",
         "integrate[x^2, x]  ->  x^3/3\n"
         "integrate[sin[x], {x, 0, Pi}]  ->  2\n"
         "integrate[abs[x], x, x >= 0]  ->  x^2/2"),
@@ -96,7 +95,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "variable: The expansion symbol.\n"
         "center: The exact expansion point.\n"
         "order: A non-negative integer; terms through that power are retained.",
-        "The TPSA backend covers Taylor/Laurent/Puiseux/logarithmic Series, selected special functions, low-cost trigonometric/hyperbolic/stable-elementary rewrites, and real +Infinity through the reciprocal local variable. A symbolic exponent independent of the expansion variable uses the generalized-binomial recurrence at a proven analytic principal-branch center. Unsupported branches or transseries remain unevaluated rather than being guessed.",
+        "Arrays and ragged braces produce one SeriesData per scalar leaf; unsupported leaves retain the original assumptions. The TPSA backend covers Taylor/Laurent/Puiseux/logarithmic Series, selected special functions, low-cost trigonometric/hyperbolic/stable-elementary rewrites, and real +Infinity through the reciprocal local variable. A symbolic exponent independent of the expansion variable uses the generalized-binomial recurrence at a proven analytic principal-branch center. Unsupported branches or transseries remain unevaluated rather than being guessed.",
         "series[(1+x)^a, {x, 0, 5}]\n"
         "normal[series[(1+x)^3, {x, 0, 5}]]  ->  x^3+3x^2+3x+1"),
     HELP_NOTE(SeriesCoefficient,
@@ -106,8 +105,29 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "variable: The expansion symbol.\n"
         "center: The exact expansion point.\n"
         "exponent: An exact integer on the local power grid.",
-        "Logarithmic local layers are not silently projected onto an ordinary power coefficient; unsupported cases remain unevaluated.",
+        "Array and ragged-brace inputs return one coefficient per scalar leaf. Logarithmic local layers are not silently projected onto an ordinary power coefficient; unsupported cases remain unevaluated.",
         "seriesCoefficient[sin[x], {x, 0, 5}]  ->  1/120"),
+    HELP_NOTE(SeriesCoefficients,
+        "Extracts a dense Taylor coefficient vector from structured series data.",
+        "seriesCoefficients[seriesData]",
+        "seriesData: The evaluated result of series, before normal/toNormal.",
+        "Zero-based index k is the coefficient of t^k, including leading zeros and the known truncation range. t=x-center, or t=1/x at Infinity. Laurent, Puiseux and nonzero logarithmic layers remain unevaluated with a warning; use seriesTerms for those. Use map for multiple series.",
+        "seriesCoefficients[series[x^2, {x, 0, 4}]]  ->  {0, 0, 1, 0, 0}"),
+    HELP_NOTE(SeriesTerms,
+        "Extracts retained nonzero local series terms without discarding exponents or log layers.",
+        "seriesTerms[seriesData]",
+        "seriesData: The evaluated result of series, before normal/toNormal.",
+        "Rows are {exponent, logPower, coefficient}, representing coefficient*t^exponent*log[t]^logPower. t=x-center, or t=1/x at Infinity. Terms outside the known truncation range are never invented. The result is an N x 3 Array, including shape {0,3} for a zero series. Use map for multiple series.",
+        "seriesTerms[series[1/x, {x, 0, 3}]]  ->  {{-1, 0, 1}}"),
+    HELP_NOTE(SolutionValues,
+        "Extracts values of unconditional finite isolated solution branches.",
+        "solutionValues[solutions]\n"
+        "solutionValues[solutions, variable]\n"
+        "solutionValues[solutions, {variables...}]",
+        "solutions: A SolutionSet from solve.\n"
+        "variable(s): Held solver symbols selecting values/columns.",
+        "One value per branch for a single symbol; multiple/default solver variables produce rows in selector/solver order. A brace selector always produces a matrix. Branch order is retained; multiplicities are not repeated. Conditional, universal, unresolved or parameterized results remain unevaluated with a warning. Empty results preserve the selected column count. Use map for multiple solution sets.",
+        "solutionValues[solve[x^2 == 1, x], x]  ->  {1, -1}"),
     HELP_NOTE(Residue,
         "Returns the coefficient of (x-a)^-1 at a proven isolated meromorphic singularity.",
         "residue[expression, {variable, point}]",
@@ -120,7 +140,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Removes the order term from a structured series and returns its truncated expression.",
         "normal[expression]",
         "expression: A series result or another expression.",
-        "For non-series input, normal returns the value unchanged. Series coefficients remain exact.",
+        "A SeriesData object or SeriesData leaves in an array/ragged brace are converted; normal does not recurse through other calls. Other values remain unchanged. Series coefficients remain exact.",
         "normal[series[(1+x)^3, {x, 0, 5}]]  ->  x^3+3x^2+3x+1"),
     HELP_NOTE(ToNormal,
         "Recursively converts supported structured objects to ordinary expressions.",
@@ -578,6 +598,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "sum[array]\n"
         "sum[expression, {variable, n}]\n"
         "sum[expression, {variable, a, b}]\n"
+        "sum[expression, {variable, {values...}}]\n"
         "sum[expression, {{i, a, b}, {j, c, d}, ...}]",
         "x1, x2, ...: Scalar expressions, or supply one array to aggregate its elements.\n"
         "expression: Held with respect to the local iterator variable.\n"
@@ -594,6 +615,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "prod[array]\n"
         "prod[expression, {variable, n}]\n"
         "prod[expression, {variable, a, b}]\n"
+        "prod[expression, {variable, {values...}}]\n"
         "prod[expression, {{i, a, b}, {j, c, d}, ...}]",
         "x1, x2, ...: Scalar expressions, or supply one array to aggregate its elements.\n"
         "expression: Held with respect to the local iterator variable.\n"
@@ -604,12 +626,19 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "prod[i, {i, 1, 5}]  ->  120\n"
         "prod[i+j, {{i,1,2},{j,1,2}}]  ->  72"),
     HELP_NOTE(Map,
-        "Applies a function explicitly to every scalar leaf of an array or brace.",
-        "map[function, value]",
+        "Applies a function to scalar leaves or a selected brace level.",
+        "map[function, value]\n"
+        "map[function, value, level]\n"
+        "map[function, value, {extraArguments...}]\n"
+        "map[function, value, level, {extraArguments...}]",
         "function: A builtin or user-function symbol, written without brackets.\n"
-        "value: A dense array or general ragged brace value.",
-        "Dense shape and ragged brace structure are preserved. Ordinary calls such as exp[array] are not implicitly element-wise.",
-        "map[sin, {0, Pi/2, Pi}]  ->  {0, 1, 0}"),
+        "value: An evaluated dense array or general ragged brace value.\n"
+        "level: -1 for scalar leaves (default), 0 for the whole value, 1 for outer entries/rows, and deeper nonnegative integer levels.\n"
+        "extraArguments: Appended after each selected value, using the target function's own held-argument rules.",
+        "Branches shorter than a requested level are unchanged. Equal result shapes become dense arrays; differing lengths/ranks retain a general brace and outer row/block nesting. No selected entries means no function call and preserves all empty axes; existing empty rows are still visited at their selected level.",
+        "map[sin, {0, Pi/2, Pi}]  ->  {0, 1, 0}\n"
+        "map[sum, {{1,2},{3,4}}, 1]  ->  {3, 7}\n"
+        "map[solve, {x==1,x^2==4}, {x,Real}]"),
     HELP(Range,
         "Builds an inclusive exact arithmetic progression.",
         "range[n]\n"
@@ -622,41 +651,49 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "range[0, 1, 1/3]  ->  {0, 1/3, 2/3, 1}\n"
         "range[5, 1, -2]  ->  {5, 3, 1}"),
     HELP_NOTE(Table,
-        "Evaluates a held expression over an exact local iterator.",
+        "Evaluates a held expression over a local range or finite value list.",
         "table[expression, {variable, count}]\n"
         "table[expression, {variable, a, b}]\n"
-        "table[expression, {variable, a, b, step}]",
+        "table[expression, {variable, a, b, step}]\n"
+        "table[expression, {variable, {values...}}]\n"
+        "table[expression, {{i,iterator...},{j,iterator...},...}]",
         "expression: Held and reevaluated for each iterator value.\n"
         "variable: A locally scoped symbol.\n"
-        "count, a, b, step: Exact Integer or Rational iterator controls; step must be nonzero.",
-        "The iterator shadows an outer definition only inside the table and is restored even if evaluation fails.",
+        "count, a, b, step: Exact Integer or Rational range controls; step must be nonzero.\n"
+        "values: A dense or ragged brace, evaluated once in the caller scope; dense arrays supply first-axis rows/blocks without flattening.",
+        "The iterator shadows an outer definition only inside the body and is restored even if evaluation fails. Multiple iterators nest left-to-right and may depend on outer values. Equal result shapes become dense; variable shapes retain general braces. An empty iterator returns {} without evaluating its body or inner iterators; observed empty child shapes are retained.",
         "table[i^2, {i, 5}]  ->  {1, 4, 9, 16, 25}\n"
-        "table[i/2, {i, 0, 2, 1/2}]  ->  {0, 1/4, 1/2, 3/4, 1}"),
-    HELP(Min,
-        "Returns the least provably ordered real argument or array element.",
+        "table[v^2, {v, {1,Pi,sqrt[2]}}]  ->  {1, Pi^2, 2}\n"
+        "table[sum[p], {p, {{1,2},{3,4}}}]  ->  {3, 7}"),
+    HELP_NOTE(Min,
+        "Returns a provably least real observation, preserving the selected input value.",
         "min[x1, x2, ...]\n"
-        "min[array]",
-        "Provide one or more real values, or one array. Symbolic order must be provable.",
-        "min[3, 1, 2]  ->  1\n"
+        "min[vector]",
+        "Provide scalar observations or one non-empty rank-1 vector, including exact radicals/algebraic numbers and approximations.",
+        "Uses exact algebraic order or rigorous information enclosures. An unproved extremum remains held with a warning; verified candidates cannot establish order. Matrix/ragged/mixed inputs are TypeError. Use map[f,A,1] for rows or reshape[A,{prod[dimensions[A]]}] for all elements.",
+        "min[table[sqrt[i], {i, 2, 4}]]  ->  sqrt[2]\n"
         "min[x, 3]  ->  min[x, 3]"),
-    HELP(Max,
-        "Returns the greatest provably ordered real argument or array element.",
+    HELP_NOTE(Max,
+        "Returns a provably greatest real observation, preserving the selected input value.",
         "max[x1, x2, ...]\n"
-        "max[array]",
-        "Provide one or more real values, or one array. Symbolic order must be provable.",
-        "max[3, 1, 2]  ->  3"),
-    HELP(Mean,
-        "Computes the exact arithmetic mean of arguments or one array.",
+        "max[vector]",
+        "Provide scalar observations or one non-empty rank-1 vector, including exact radicals/algebraic numbers and approximations.",
+        "Shares the min/statistics proof and shape contract. Input enclosures and precision are retained; an unproved extremum remains held with a warning. A globally proved extremum is allowed even when other input intervals overlap.",
+        "max[table[-sqrt[i], {i, 2, 4}]]  ->  -sqrt[2]"),
+    HELP_NOTE(Mean,
+        "Computes the arithmetic mean of scalar observations or one vector.",
         "mean[x1, x2, ...]\n"
-        "mean[array]",
-        "Provide one or more numeric values, or one non-empty array.",
-        "mean[1, 2, 4]  ->  7/3"),
+        "mean[vector]",
+        "Provide scalar numeric/symbolic observations or one non-empty rank-1 vector. Complex arithmetic remains supported.",
+        "Matrix/ragged/mixed inputs are TypeError. Use map[mean,A,1] for rows, map[mean,transpose[A],1] for columns, or mean[reshape[A,{prod[dimensions[A]]}]] for all elements. Sum/prod retain their all-dense-element contract.",
+        "mean[1, 2, 4]  ->  7/3\n"
+        "map[mean, {{1,2},{3,4}}, 1]  ->  {3/2, 7/2}"),
 
     HELP(Median,
         "Returns the middle value, averaging the middle pair for even data.",
         "median[x1, x2, ...]\n"
         "median[array]",
-        "Provide one or more exact real observations, or one non-empty rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one non-empty rank-1 array.",
         "median[{1, 2, 3, 4}]  ->  5/2"),
     HELP(Mode,
         "Returns the most frequent value or all tied modes.",
@@ -670,100 +707,100 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "quantile[p, x1, x2, ...]\n"
         "quantile[p, array]",
         "p: An exact real probability in [0,1].\n"
-        "data: One or more exact real observations, directly or as one rank-1 array.",
-        "The probability is the first argument.",
+        "data: One or more real numeric observations (exact or approximate), directly or as one rank-1 array.",
+        "The probability is the first argument and remains exact Rational. Ordering requires proof from exact values or information enclosures; undecidable order remains held with a warning.",
         "quantile[1/4, 1, 2, 3, 4, 5, 6, 7]  ->  5/2"),
     HELP_NOTE(Percentile,
         "Computes a Type-7 percentile using a 0-to-100 scale.",
         "percentile[p, x1, x2, ...]\n"
         "percentile[p, array]",
         "p: An exact real percentage in [0,100].\n"
-        "data: One or more exact real observations, directly or as one rank-1 array.",
+        "data: One or more real numeric observations (exact or approximate), directly or as one rank-1 array.",
         "percentile[p,...] is quantile[p/100,...].",
         "percentile[50, {1, 3, 5}]  ->  3"),
     HELP(VariancePopulation,
         "Computes population variance, dividing by n.",
         "var[x1, x2, ...]\n"
         "var[array]",
-        "Provide one or more exact real observations, or one rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one rank-1 array.",
         "var[1, 2, 3]  ->  2/3"),
     HELP(VarianceSample,
         "Computes unbiased sample variance, dividing by n-1.",
         "vars[x1, x2, ...]\n"
         "vars[array]",
-        "Provide at least two exact real observations, or one rank-1 array of that length.",
+        "Provide at least two real numeric observations (exact or approximate), or one rank-1 array of that length.",
         "vars[{1, 2, 3}]  ->  1"),
     HELP(StddevPopulation,
         "Computes the square root of population variance.",
         "stddev[x1, x2, ...]\n"
         "stddev[array]",
-        "Provide one or more exact real observations, or one rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one rank-1 array.",
         "stddev[1, 2, 3]  ->  sqrt[6]/3"),
     HELP(StddevSample,
         "Computes the square root of unbiased sample variance.",
         "stddevs[x1, x2, ...]\n"
         "stddevs[array]",
-        "Provide at least two exact real observations, or one rank-1 array of that length.",
+        "Provide at least two real numeric observations (exact or approximate), or one rank-1 array of that length.",
         "stddevs[{1, 2, 3}]  ->  1"),
     HELP(GeometricMean,
         "Computes the real geometric mean while preserving exact roots.",
         "geomean[x1, x2, ...]\n"
         "geomean[array]",
-        "Provide one or more non-negative exact real observations, or one rank-1 array.",
+        "Provide one or more non-negative real numeric observations (exact or approximate), or one rank-1 array.",
         "geomean[1, 4, 1/32]  ->  1/2"),
     HELP(HarmonicMean,
         "Computes the harmonic mean n/sum[1/x].",
         "harmmean[x1, x2, ...]\n"
         "harmmean[array]",
-        "Provide one or more nonzero exact real observations, or one rank-1 array.",
+        "Provide one or more nonzero real numeric observations (exact or approximate), or one rank-1 array.",
         "harmmean[1, 2, 6]  ->  9/5"),
     HELP(Rms,
         "Computes the root mean square.",
         "rms[x1, x2, ...]\n"
         "rms[array]",
-        "Provide one or more exact real observations, or one rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one rank-1 array.",
         "rms[1, -1, 1, -1]  ->  1"),
     HELP(MedianAbsoluteDeviation,
         "Computes the median absolute deviation from the median.",
         "mad[x1, x2, ...]\n"
         "mad[array]",
-        "Provide one or more exact real observations, or one rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one rank-1 array.",
         "mad[1, 1, 2, 2, 4]  ->  1"),
     HELP(MeanAbsoluteDeviation,
         "Computes the mean absolute deviation from the arithmetic mean.",
         "madR[x1, x2, ...]\n"
         "madR[array]",
-        "Provide one or more exact real observations, or one rank-1 array.",
+        "Provide one or more real numeric observations (exact or approximate), or one rank-1 array.",
         "madR[1, 2, 3]  ->  2/3"),
     HELP(Skewness,
         "Computes population-moment skewness.",
         "skew[x1, x2, ...]\n"
         "skew[array]",
-        "Provide exact real observations with nonzero population variance.",
+        "Provide real numeric observations (exact or approximate) with nonzero population variance.",
         "skew[1, 2, 3, 4, 5]  ->  0"),
     HELP(KurtosisPopulation,
         "Computes population excess kurtosis.",
         "kurtp[x1, x2, ...]\n"
         "kurtp[array]",
-        "Provide exact real observations with nonzero population variance.",
+        "Provide real numeric observations (exact or approximate) with nonzero population variance.",
         "kurtp[-2, -1, 0, 1, 2]  ->  -13/10"),
     HELP(KurtosisSample,
         "Computes unbiased Fisher sample excess kurtosis.",
         "kurts[x1, x2, ...]\n"
         "kurts[array]",
-        "Provide a sufficiently large exact real sample with nonzero variance.",
+        "Provide a sufficiently large real numeric sample (exact or approximate) with nonzero variance.",
         "kurts[-2, -1, 0, 1, 2]  ->  -6/5"),
     HELP(CoefficientVariation,
         "Computes population standard deviation divided by the mean.",
         "cv[x1, x2, ...]\n"
         "cv[array]",
-        "Provide at least two exact real observations with a nonzero mean.",
+        "Provide at least two real numeric observations (exact or approximate) with a nonzero mean.",
         "cv[10, 10, 10]  ->  0"),
     HELP(StandardError,
         "Computes sample standard deviation divided by sqrt[n].",
         "stderr[x1, x2, ...]\n"
         "stderr[array]",
-        "Provide at least two exact real observations, or one rank-1 array.",
+        "Provide at least two real numeric observations (exact or approximate), or one rank-1 array.",
         "stderr[{1, 2, 3}]  ->  sqrt[3]/3"),
     HELP(ZScore,
         "Standardizes a value as (x-mean)/sigma.",
@@ -776,7 +813,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Computes the Type-7 interquartile range Q3-Q1.",
         "iqr[x1, x2, ...]\n"
         "iqr[array]",
-        "Provide at least two exact real observations, or one rank-1 array of that length.",
+        "Provide at least two real numeric observations (exact or approximate), or one rank-1 array of that length.",
         "iqr[1, 2, 3, 4]  ->  3/2"),
     HELP_NOTE(TrimMean,
         "Computes a mean after removing an equal fraction from each tail.",
@@ -830,7 +867,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Returns the interpolated percentile rank of a value in a dataset.",
         "percentrank[x, x1, x2, ...]\n"
         "percentrank[x, array]",
-        "x: The exact real value to rank.\n"
+        "x: The real numeric value to rank.\n"
         "data: Exact real observations, directly or as one rank-1 array.",
         "Observed ties use their average rank; values between observations are linearly interpolated.",
         "percentrank[3, 1, 2, 3, 4, 5]  ->  1/2\n"
@@ -840,7 +877,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Returns the rectangular dimensions known for an array or brace.",
         "dimensions[value]",
         "value: A dense array or general brace value.",
-        "For a ragged brace, only the common rectangular prefix is reported.",
+        "For a ragged brace, the longest rectangular prefix shared by every child is reported. Dense arrays retain all known axes, including axes after zero.",
         "dimensions[{{1, 2, 3}, {4, 5, 6}}]  ->  {2, 3}\n"
         "dimensions[{{1, 2}, {3}}]  ->  {2}"),
     HELP_NOTE(ArrayRank,
@@ -874,7 +911,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "reshape[array, {d1, d2, ...}]",
         "array: A dense array or flat/general brace with the required element count.\n"
         "dimensions: A brace of non-negative integer sizes whose product matches the element count.",
-        "reshape also preserves trailing shape after a zero-length leading dimension.",
+        "reshape preserves axes after zero-length dimensions. A zero extent makes the element count zero even if preceding extents would overflow. Large empty shapes display compactly with reshape.",
         "reshape[{1, 2, 3, 4}, {2, 2}]  ->  {{1, 2}, {3, 4}}\n"
         "reshape[{}, {0, 3}]"),
     HELP(Identity,
@@ -1608,7 +1645,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "coefficients: Exact Rational coefficients of a0+a1*x+...+an*x^n, in ascending power order.\n"
         "k: A 1-based distinct-root index. Real roots are increasing; Complex roots use a deterministic certified order.\n"
         "Complex: Optional domain selector; omission selects real roots.",
-        "The defining polynomial is normalized to monic square-free form. N[root[...,k],digits] refines its certified isolating interval or disk. Exact arithmetic can combine Roots beyond degree 16: small composita use a proven primitive element; larger candidates use bounded modular resultants and certified root selection. Some high-degree or unproved cases remain unevaluated.",
+        "The defining polynomial is normalized to monic square-free form. N[root[...,k],digits] refines its certified interval or disk. Real arithmetic selects a unique result root directly with a Sturm certificate, including when the resultant is reducible; Complex arithmetic reuses the matched certified root. Bounded literal Real Root expressions can stay in a shared number field until the final Root is formed. Sparse reducible higher-degree Roots can be reduced by bounded exact factorization. Resource-limited cases remain unevaluated.",
         "root[{-2, 0, 1}, 2]  ->  root[{-2, 0, 1}, 2]\n"
         "N[root[{-2, 0, 1}, 2], 30]  ->  1.41421356237309504880168872421\n"
         "N[root[{1, 0, 1}, 2, Complex], 30]  ->  I"),
@@ -1617,8 +1654,9 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "minimalPolynomial[value, variable]",
         "value: An exact algebraic expression supported by the AlgebraicNumber backend.\n"
         "variable: An unprotected user symbol used as the polynomial indeterminate.",
-        "The function does not guess algebraicity from numerical approximations. Proven irreducible higher-degree Root combinations can be handled beyond degree 16; incomplete factor proofs and resource-limited cases remain unevaluated.",
-        "minimalPolynomial[sqrt[2]+sqrt[3], x]  ->  x^4-10x^2+1"),
+        "The function does not guess algebraicity from numerical approximations. Explicit calls also attempt bounded exact factorization of dense reducible higher-degree Root polynomials. The selected irreducible factor is returned only after exact real-root or certified complex-disk matching; unproved factors and resource-limited cases remain unevaluated. Ordinary Root construction keeps its cheaper sparse-only high-degree reduction policy.",
+        "minimalPolynomial[sqrt[2]+sqrt[3], x]  ->  x^4-10x^2+1\n"
+        "minimalPolynomial[root[{6,0,0,0,0,0,0,0,0,-5,0,0,0,0,0,0,0,0,1},1],x]  ->  x^9-2"),
     HELP_NOTE(Simplify,
         "Applies conservative exact simplification, optionally under assumptions.",
         "simplify[expression]\n"
@@ -1820,12 +1858,13 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "ParametricPlot[{cos[31t], sin[29t]}, {t, 0, 2Pi}, PlotPoints -> 200]\n"
         "Export[ParametricPlot[{cos[t]^3, sin[t]^3}, {t, 0, 2Pi}, AspectRatio -> 1], \"astroid.svg\"]"),
     HELP_NOTE(Show,
-        "Combines Plot and ListPlot requests into one shared two-dimensional view.",
-        "Show[plot1, plot2, ...]",
-        "plot1, plot2, ...: Held Plot[...] or ListPlot[...] requests. Nested Show expressions are flattened in caller order.",
-        "All children share one viewport and one axis layout. Compatible explicit AspectRatio/Ticks values propagate across the composite; conflicting explicit values are rejected. Each Plot curve keeps its own sampling interval and is not extrapolated.",
-        "Show[Plot[x^2, {x, -2, 2}], Plot[tan[x], {x, -Pi, Pi}]]\n"
-        "Export[Show[ListPlot[{{-1,1},{0,0},{1,1}}], Plot[x,{x,-1,1}]], \"plot.svg\"]"),
+        "Combines Plot, ParametricPlot and ListPlot requests into one shared view.",
+        "Show[graphics1, graphics2, ...]\n"
+        "Show[graphicsBraces]",
+        "graphics: Held graphics requests or generated Arrays/ragged braces. Nested braces and Show calls expand in caller order.",
+        "Outer arguments are evaluated once. Graphics payloads remain intact, empty braces are ignored, and at least one graphics request is required. Non-graphics leaves are errors. Children share a viewport/axes; option conflicts are rejected and each curve keeps its sampling interval.",
+        "Show[table[Plot[i*x, {x,0,1}], {i,1,3}]]\n"
+        "Export[Show[table[Plot[i*x, {x,0,1}], {i,1,3}]], \"curves.svg\"]"),
     HELP_NOTE(ListPlot,
         "Plot explicit one- or two-dimensional point data.",
         "ListPlot[{x1, x2, ...}]\n"
@@ -2094,7 +2133,7 @@ void printReplHelpSummary(std::ostream& output) {
     if (requested.empty() || requested.size() > 128)
         return {};
 
-    // These are discoverability shorthands, not callable aliases.
+    // これらは案内用の略記であり，呼出し可能な別名ではない。
     constexpr std::pair<std::string_view, std::string_view> commonShorthands[] = {
         {"qr", "qrDecomposition"},
         {"lu", "luDecomposition"},

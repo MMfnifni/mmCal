@@ -8,6 +8,7 @@
 #include "numeric/big_float.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rational.hpp"
+#include "numeric/approximation_quality.hpp"
 #include "test_framework.hpp"
 
 #include <array>
@@ -192,6 +193,46 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[fresnels[1+I],30]"),
         std::string{"-2.06188821919484046808071653669+2.06188821919484046808071653669I"},
         "Fresnel S has a certified entire complex series backend");
+    {
+        kernel::KernelSession bounded;
+        auto limits = bounded.evaluationLimits();
+        limits.maxCertifiedRefinements = 5000;
+        bounded.setEvaluationLimits(limits);
+        for (const std::string_view function : {"fresnelc", "fresnels"}) {
+            const std::string sign = function == "fresnels" ? "-I*" : "I*";
+            for (const std::string_view argument : {"1/3", "-1/3", "32"}) {
+                for (const int digits : {8, 20, 80}) {
+                    const std::string p = std::to_string(digits);
+                    const std::string realCall = std::string{function}
+                        + "[" + std::string{argument} + "]";
+                    const std::string imaginaryCall = std::string{function}
+                        + "[I*(" + std::string{argument} + ")]";
+                    tests.expectEqual(eval(bounded, "N[" + imaginaryCall + "," + p + "]"),
+                        eval(bounded, "N[" + sign + realCall + "," + p + "]"),
+                        "pure imaginary Fresnel terminates under a work budget and obeys exact axis symmetry");
+                    const auto finite = bounded.evaluate("N[" + std::string{function}
+                        + "[N[I*(" + std::string{argument} + ")," + p + "]],80]");
+                    tests.expect(finite.isComplexDecimalApproximation()
+                            && finite.asComplexDecimalApproximation().realInformationExactlyZero()
+                            && numeric::precisionDigits(finite.asComplexDecimalApproximation())
+                                <= static_cast<std::size_t>(digits),
+                        "finite pure imaginary Fresnel retains the proven zero component and input precision cap");
+                }
+            }
+            const auto finite = bounded.evaluate("N[" + std::string{function}
+                + "[N[2/5+I/3,20]],80]");
+            tests.expect(finite.isComplexDecimalApproximation()
+                    && numeric::precisionDigits(finite.asComplexDecimalApproximation()) <= 20
+                    && finite.asComplexDecimalApproximation().real().hasRigorousEnclosure()
+                    && bounded.diagnostics().empty(),
+                "complex Fresnel returns an enclosure at finite input precision instead of rejecting input width");
+            const auto nearAxis = bounded.evaluate("N[" + std::string{function}
+                + "[1/10^40+I/3],20]");
+            tests.expect(nearAxis.isComplexDecimalApproximation()
+                    && !nearAxis.asComplexDecimalApproximation().realExactlyZero(),
+                "near-axis Fresnel retains a nonzero component even when its displayed value rounds to zero");
+        }
+    }
     tests.expectEqual(eval(session, "N[fresnelc[7+I],20]"),
         std::string{"10840706.412719365363+79376633.864722432483I"},
         "Fresnel C remains certified in the former complex series-boundary region");
@@ -201,10 +242,9 @@ void runSpecialFunctionExtensionTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "N[fresnelc[8+I],20]"),
         std::string{"-1613473902.7057768968+193865931.68895630904I"},
         "complex Fresnel no longer has the historical |z|=8 work boundary");
-    // The reference digits here were generated independently with a 650-digit
-    // Decimal implementation of both entire Fresnel series (not the mmCal
-    // interval backend).  In particular, a long suffix of zeroes must not be
-    // accepted as an 80-digit answer after cancellation.
+    // 参照桁は，Fresnelの両整級数を650桁のDecimalで独立に実装して生成した。
+    // mmCalの区間計算基盤は使っていない。相殺後に零が長く続く末尾を，
+    // 80桁の答えとして受け入れてはならない。
     for (const auto& [argument, expected20, expected80] :
          std::array<std::tuple<const char*, const char*, const char*>, 3>{{
              {"8+2I", "31187949616743239335.0",

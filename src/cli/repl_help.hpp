@@ -9,8 +9,7 @@ class BuiltinRegistry;
 
 namespace mmcal::cli {
 
-// Returns false only when the line is not a :help command. The caller handles
-// it before KernelSession::evaluate(), so help never consumes an In[n] slot.
+// 行が:helpコマンドではない場合だけfalseを返す。呼出側はKernelSession::evaluate()より前に処理するため，ヘルプはIn[n]の番号を消費しない。
 [[nodiscard]] bool handleReplHelpCommand(
     std::string_view line,
     const evaluation::BuiltinRegistry& registry,

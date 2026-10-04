@@ -71,7 +71,7 @@ std::vector<PointWireValue> decodePointCandidates(const Frame& frame, std::uint8
     std::vector<PointWireValue> result;
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (reader.readU8() != 1) // Point
+        if (reader.readU8() != 1) // 点Point。
             return {};
         PointWireValue point;
         point.x = readScalarSource(reader);
@@ -136,7 +136,7 @@ std::vector<LineWireValue> decodeLineCandidates(
     std::vector<LineWireValue> result;
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (reader.readU8() != 3) // Line
+        if (reader.readU8() != 3) // 直線Line。
             return {};
         LineWireValue line;
         line.x0 = readScalarSource(reader);
@@ -161,7 +161,7 @@ std::vector<CircleWireValue> decodeCircleCandidates(
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint8_t kind = reader.readU8();
-        if (kind != 4 && kind != 5) // Circle / CircleWithRadius
+        if (kind != 4 && kind != 5) // 円Circleと半径指定のCircleWithRadius。
             return {};
         CircleWireValue circle;
         circle.centerX = readScalarSource(reader);
@@ -182,7 +182,7 @@ Frame addFreePoint(
     std::string_view x,
     std::string_view y) {
     PayloadWriter payload;
-    payload.writeU8(1); // AddFreePoint
+    payload.writeU8(1); // 自由点の追加AddFreePoint。
     payload.writeU64(objectId);
     payload.writeString(x);
     payload.writeString(y);
@@ -196,7 +196,7 @@ Frame addCircleCenterRadius(
     std::uint64_t centerId,
     std::string_view radius) {
     PayloadWriter payload;
-    payload.writeU8(6); // AddCircleCenterRadius
+    payload.writeU8(6); // 中心と半径による円の追加AddCircleCenterRadius。
     payload.writeU64(objectId);
     payload.writeU64(centerId);
     payload.writeString(radius);
@@ -210,16 +210,15 @@ Frame axesCirclePrimitiveQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
-    // x axis: explicit exact line (0,0)-(1,0)
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。x軸は厳密な直線(0,0)-(1,0)を明示する。
     payload.writeU8(4);
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("1"); payload.writeString("0");
-    // y axis: explicit exact line (0,0)-(0,1)
+    // y軸は厳密な直線(0,0)-(0,1)を明示する。
     payload.writeU8(4);
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("0"); payload.writeString("1");
-    // exact support Circle object
+    // 厳密な支持図形のCircleオブジェクト。
     payload.writeU8(1);
     payload.writeU64(circleId);
     for (double value : bounds)
@@ -233,9 +232,7 @@ Frame affineThreeLineQuery(
     std::uint64_t requestId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
-    // mmPlot regression: two affine Formula tangencies plus the x axis.
-    // Formula operands must lower to exact lines before any generic algebraic solver.
+    payload.writeU8(4); // CircleThreeConstraintsのmmPlot回帰検査。二つの一次Formulaへの接触とx軸を使う。一般の代数求解器に渡す前に，Formulaの演算項を厳密な直線へ変換する必要がある。
     payload.writeU8(3);
     payload.writeString("-.5x+4");
     payload.writeString("x");
@@ -256,9 +253,9 @@ Frame threeCircleTangentQuery(
     std::uint64_t requestId,
     const std::array<std::uint64_t, 3>& circleIds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
     for (const auto circleId : circleIds) {
-        payload.writeU8(1); // Circle tangent
+        payload.writeU8(1); // 円への接触。
         payload.writeU64(circleId);
     }
     for (double value : std::array{-15.0, 15.0, -15.0, 15.0})
@@ -273,14 +270,14 @@ Frame affineTwoLinesRadiusQuery(
     std::string_view radius,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
     payload.writeU8(3);
     payload.writeString("-.5x+4");
     payload.writeString("x");
     payload.writeU8(3);
     payload.writeString("x+1");
     payload.writeString("x");
-    payload.writeU8(2); // Radius
+    payload.writeU8(2); // 半径。
     payload.writeString(radius);
     for (double value : bounds)
         payload.writeF64(value);
@@ -293,13 +290,13 @@ Frame repeatedFormulaRadiusQuery(
     std::uint64_t requestId,
     std::string_view radius) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
     for (int i = 0; i < 2; ++i) {
-        payload.writeU8(3); // Formula tangent
+        payload.writeU8(3); // Formulaへの接触。
         payload.writeString("x^2");
         payload.writeString("x");
     }
-    payload.writeU8(2); // Radius
+    payload.writeU8(2); // 半径。
     payload.writeString(radius);
     for (double value : std::array{-2.0, 2.0, -2.0, 2.0})
         payload.writeF64(value);
@@ -313,10 +310,10 @@ Frame pointFormulaTangentQuery(
     std::uint64_t pointId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // LinearFunctionConstruction
+    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
     payload.writeU8(0); payload.writeU64(pointId);
-    payload.writeU8(3); // Tangent
-    payload.writeU8(1); // Formula support
+    payload.writeU8(3); // 接線。
+    payload.writeU8(1); // 支持図形のFormula。
     payload.writeString("x^2");
     payload.writeString("x");
     for (double value : bounds) payload.writeF64(value);
@@ -329,9 +326,9 @@ Frame centerFormulaTangentQuery(
     std::uint64_t requestId,
     std::uint64_t centerId) {
     PayloadWriter payload;
-    payload.writeU8(6); // CircleCenterTangent
+    payload.writeU8(6); // 中心と接触による円CircleCenterTangent。
     payload.writeU64(centerId);
-    payload.writeU8(1); // Formula support
+    payload.writeU8(1); // 支持図形のFormula。
     payload.writeString("x^2");
     payload.writeString("x");
     for (double value : std::array{-1.0, 1.0, -1.0, 1.0})
@@ -346,13 +343,13 @@ Frame c4LineAxisQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
-    payload.writeU8(1); // persistent Circle tangent
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
+    payload.writeU8(1); // 保存されたCircleへの接触。
     payload.writeU64(circleId);
-    payload.writeU8(3); // affine Formula tangent
+    payload.writeU8(3); // 一次Formulaへの接触。
     payload.writeString("-.5x+4");
     payload.writeString("x");
-    payload.writeU8(4); // x-axis explicit line
+    payload.writeU8(4); // x軸を明示した直線。
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("1"); payload.writeString("0");
     for (double value : bounds)
@@ -368,7 +365,7 @@ Frame twoPointLineQuery(
     std::uint64_t secondPointId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // LinearFunctionConstruction
+    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
     payload.writeU8(0); payload.writeU64(firstPointId);
     payload.writeU8(0); payload.writeU64(secondPointId);
     for (double value : bounds) payload.writeF64(value);
@@ -383,10 +380,10 @@ Frame pointCircleTangentQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // LinearFunctionConstruction
-    payload.writeU8(0); payload.writeU64(pointId); // Point
-    payload.writeU8(3); // Tangent
-    payload.writeU8(0); payload.writeU64(circleId); // GeometryObject support
+    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
+    payload.writeU8(0); payload.writeU64(pointId); // 点Point。
+    payload.writeU8(3); // 接線。
+    payload.writeU8(0); payload.writeU64(circleId); // 支持図形のGeometryObject。
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
     return service.query(requestId, payload.bytes(), cancellation);
@@ -399,10 +396,10 @@ Frame circleCommonTangentQuery(
     std::uint64_t secondCircleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // LinearFunctionConstruction
+    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
     for (const std::uint64_t circleId : {firstCircleId, secondCircleId}) {
-        payload.writeU8(3); // Tangent
-        payload.writeU8(0); payload.writeU64(circleId); // GeometryObject support
+        payload.writeU8(3); // 接線。
+        payload.writeU8(0); payload.writeU64(circleId); // 支持図形のGeometryObject。
     }
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
@@ -417,10 +414,10 @@ Frame pointDirectionQuery(
     bool yAxis,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // LinearFunctionConstruction
-    payload.writeU8(0); payload.writeU64(pointId); // Point
-    payload.writeU8(perpendicular ? 2 : 1); // Perpendicular / Parallel
-    payload.writeU8(yAxis ? 3 : 2); // YAxis / XAxis
+    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
+    payload.writeU8(0); payload.writeU64(pointId); // 点Point。
+    payload.writeU8(perpendicular ? 2 : 1); // 垂線と平行線。
+    payload.writeU8(yAxis ? 3 : 2); // y軸とx軸。
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
     return service.query(requestId, payload.bytes(), cancellation);
@@ -432,7 +429,7 @@ Frame geometryIntersectionQuery(
     std::uint64_t firstId,
     std::uint64_t secondId) {
     PayloadWriter payload;
-    payload.writeU8(0); // Intersection
+    payload.writeU8(0); // 交点Intersection。
     payload.writeU64(firstId);
     payload.writeU64(secondId);
     evaluation::EvaluationCancellationToken cancellation;
@@ -449,10 +446,10 @@ Frame explicitLineGeometryIntersectionQuery(
     std::uint64_t geometryId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(7); // ExplicitLineIntersection
+    payload.writeU8(7); // 明示した直線の交点ExplicitLineIntersection。
     payload.writeString(x0); payload.writeString(y0);
     payload.writeString(x1); payload.writeString(y1);
-    payload.writeU8(0); // GeometryObject
+    payload.writeU8(0); // 幾何オブジェクトGeometryObject。
     payload.writeU64(geometryId);
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
@@ -470,10 +467,10 @@ Frame explicitLineFormulaIntersectionQuery(
     std::string_view variable,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(7); // ExplicitLineIntersection
+    payload.writeU8(7); // 明示した直線の交点ExplicitLineIntersection。
     payload.writeString(x0); payload.writeString(y0);
     payload.writeString(x1); payload.writeString(y1);
-    payload.writeU8(1); // Formula
+    payload.writeU8(1); // 式Formula。
     payload.writeString(formula);
     payload.writeString(variable);
     for (double value : bounds) payload.writeF64(value);
@@ -487,7 +484,7 @@ Frame repeatedParabolaCircleQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraints
+    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
     payload.writeU8(1); // 接線対象のGeometry object
     payload.writeU64(circleId);
     for (int i = 0; i < 2; ++i) {
@@ -550,9 +547,9 @@ void runGeometryServiceTests(TestRunner& tests) {
             && axesCircleCandidates.size() == 4,
         "GeometryService x-axis/y-axis/Circle returns four exact candidates without numeric fallback");
 
-    // User-observed hang regression: both Functions are affine and therefore this is
-    // exactly a three-line Apollonius construction.  It must stay on the rational TTT
-    // fast path and never enter general AlgebraicNumber elimination.
+    // 利用者が報告した停止しない問題の回帰検査。両Functionは一次式なので，
+    // 厳密に三直線のApollonius構成となる。有理数のTTT高速経路を保ち，
+    // 一般のAlgebraicNumber消去へ入れない。
     const Frame affineThreeLine = affineThreeLineQuery(
         service, 8, {-10.0, 10.0, -8.0, 8.0});
     const auto affineThreeLineCandidates = decodeCircleCandidates(affineThreeLine);
@@ -667,9 +664,9 @@ void runGeometryServiceTests(TestRunner& tests) {
         tests.expect(committedCircle.type == MessageType::GeometryMutationResult,
             "GeometryService exact candidate radius materializes without rebuilding sqrt[r^2]");
 
-        // Primitive line constructions must not fall back to the generic (m,b) Solve path.
-        // This is the mmPlot common-tangent regression: C4 and the materialized C18-equivalent
-        // contain nested radicals but have a finite exact tangent set.
+        // 基本的な直線の構成を，一般の(m,b)のSolve経路へ戻してはならない。
+        // mmPlotの共通接線の回帰検査であり，C4と実体化したC18相当の円は入れ子の根号を含むが，
+        // 厳密に有限な接線集合を持つ。
         const Frame commonTangents = circleCommonTangentQuery(
             service, 15, 21, 23, {-20.0, 20.0, -20.0, 20.0});
         const auto commonTangentLines = decodeLineCandidates(commonTangents);
@@ -697,8 +694,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && twoPointLines.size() == 1,
             "GeometryService deep two-Point line bypasses Solve and returns one exact line");
 
-        // mmPlot screenshot regression: a Circle/Parabola intersection is stored as a
-        // quadratic Root, and the two-point command must still prove its exact line.
+        // mmPlotの画面報告の回帰検査。円と放物線の交点を二次Rootで保存した後も，
+        // 二点からのコマンドで厳密な直線を証明できる必要がある。
         const Frame rootPoint = addFreePoint(
             service, 180, 180, "root[{-15/4,0,1},1]", "15/4");
         const Frame centerPoint = addFreePoint(service, 181, 181, "0", "17/4");
@@ -715,8 +712,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                     "0", "17/4", "1", "17/4+1/15sqrt[15]"},
             "GeometryService two-Point line with quadratic Root returns the correct exact slope");
 
-        // Vertical construction regression: Point + y-axis parallel and Point + x-axis
-        // perpendicular are valid Line geometry even though they cannot be represented as y=f(x).
+        // 垂直な構成の回帰検査。点とy軸への平行線，点とx軸への垂線は，
+        // y=f(x)で表せなくても有効なLine図形である。
         const Frame verticalPoint = addFreePoint(service, 19, 25, "7/3", "5/2");
         tests.expect(verticalPoint.type == MessageType::GeometryMutationResult,
             "GeometryService vertical-line regression creates the Point");
@@ -735,8 +732,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && perpendicularXAxisLines[0].x1 == "7/3",
             "GeometryService Point+x-axis perpendicular returns an exact vertical Line");
 
-        // Coordinate axes are transient construction primitives, so intersection queries carry
-        // the axis as an explicit line instead of requiring a persistent Geometry object.
+        // 座標軸は一時的な構成要素である。交点の問合せでは，
+        // 保存されたGeometryオブジェクトを要求せず，軸を明示的な直線として渡す。
         const Frame axisCenter = addFreePoint(service, 22, 26, "0", "0");
         tests.expect(axisCenter.type == MessageType::GeometryMutationResult,
             "GeometryService axis-intersection regression creates center");
@@ -757,8 +754,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && yAxisFormulaPoints[0].y == "1",
             "GeometryService explicit y-axis/Formula intersection returns the exact point");
 
-        // Circle/Circle intersection with nested-radical centers must stay on the bounded
-        // quadratic tower instead of failing exact sign certification.
+        // 入れ子の根号を持つ中心どうしの円の交点は，厳密な符号の保証に失敗する代わりに，
+        // 計算量を制限した二次拡大の塔で扱う。
         const Frame nestedA = addFreePoint(
             service, 26, 28, "sqrt[4+2sqrt[2]]", "0");
         const Frame nestedB = addFreePoint(

@@ -30,6 +30,10 @@ void testGcdAndLcm(TestRunner& tests) {
     const auto b = BigInt::parse("98765432109876543210");
     const auto factor = gcd(a, b);
     tests.expect((a % factor).isZero() && (b % factor).isZero(), "large gcd divides both operands");
+    tests.expect(gcd(BigInt{1} << 100000, BigInt{45} << 173) == (BigInt{1} << 173)
+            && gcd(-(BigInt{7} << 173), BigInt{1} << 100000) == (BigInt{1} << 173)
+            && gcd(BigInt{1} << 100000, BigInt{1}) == BigInt{1},
+        "gcd dyadic fast path preserves symmetry and signs at high precision");
 }
 
 void testPower(TestRunner& tests) {

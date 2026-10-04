@@ -103,7 +103,7 @@ public:
     [[nodiscard]] MonomialOrder order() const noexcept;
     [[nodiscard]] bool contains(const expression::Symbol& variable) const noexcept;
     [[nodiscard]] bool contains(const Monomial& monomial) const noexcept;
-    // -1: lhs<rhs, 0: equal, +1: lhs>rhs。
+    // 比較結果は，-1ならlhs<rhs，0なら等値，+1ならlhs>rhs。
     [[nodiscard]] int compare(const Monomial& lhs, const Monomial& rhs) const;
 
 private:

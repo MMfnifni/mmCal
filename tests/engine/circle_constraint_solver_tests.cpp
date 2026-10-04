@@ -200,8 +200,7 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     }
 
     {
-        // Unit circles tangent to y=0 and to a radius-3 support circle have four
-        // external and four internally enclosed solutions.
+        // y=0と半径3の支持円に接する単位円には，外接する解4個と，内部に囲まれた解4個がある。
         std::vector<NumericCircleConstraint> constraints;
         constraints.emplace_back(NumericCircleCircleConstraint{0.0, 0.0, 3.0});
         constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, 0.0});
@@ -246,8 +245,8 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     }
 
     {
-        // Two distinct roots only about 1.8e-5 apart used to be folded by the
-        // scale*2e-6 dedup radius (4e-5 for this view).
+        // 約1.8e-5しか離れていない二つの別の根が，従来はscale*2e-6の重複除去半径で統合されていた。
+        // この表示範囲では半径は4e-5となる。
         constexpr double lineY = 2.99999999999;
         std::vector<NumericCircleConstraint> constraints;
         constraints.emplace_back(NumericCircleCircleConstraint{0.0, 0.0, 3.0});
@@ -606,8 +605,8 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
             constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, 1.0});
             constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, -1.0});
             NumericCircleSolveOptions sineOptions = options;
-            // Sanitizer builds are intentionally much slower; production still
-            // exercises the default three-second budget through the Engine path.
+            // サニタイザを使うビルドは大幅に遅い。本番ではEngine経路を通じて，
+            // 既定の3秒の予算を引き続き検査する。
             sineOptions.timeBudget = std::chrono::milliseconds{30000};
             sineOptions.oneFormulaSamples = 65;
             const auto result = solveNumericCircleConstraints(

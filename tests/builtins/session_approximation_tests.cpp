@@ -4,6 +4,7 @@
 #include "error/error_message.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
+#include "numeric/approximation_quality.hpp"
 #include "test_framework.hpp"
 
 #include <stdexcept>
@@ -108,6 +109,10 @@ void runSessionApproximationTests(TestRunner& tests) {
     tests.expectEqual(eval(approximation, "N[N[1/3,10],20]"),
         std::string{"0.3333333333"},
         "outer N never invents precision beyond an existing approximation");
+    tests.expectEqual(eval(approximation, "N[N[Pi,20]-N[Pi,20],60]"),
+        std::string{"0.0"}, "finite-input cancellation keeps its zero-centered information rather than refining it");
+    tests.expectEqual(eval(approximation, "accuracy[N[N[Pi,20]-N[Pi,20],60]]<25"),
+        std::string{"True"}, "a larger N request cannot reduce cancellation uncertainty from finite input");
     tests.expectEqual(eval(approximation, "N[N[Pi,20],100]"),
         std::string{"3.1415926535897932385"},
         "outer N preserves the available guarantee of a certified approximation");
@@ -116,6 +121,99 @@ void runSessionApproximationTests(TestRunner& tests) {
     tests.expectEqual(eval(approximation, "N[Pi,20]+1/3"),
         std::string{"3.4749259869231265718"},
         "certified approximations can add exact Rational operands");
+    for (const std::string_view source : {
+            "N[exp[N[2/5,20]],350]", "N[log[N[7/3,20]],350]",
+            "N[atan[N[2/5,20]],350]", "N[sin[N[11,20]],350]"}) {
+        const auto value = approximation.evaluate(source);
+        bool preserved = false;
+        if (value.isDecimalApproximation()) {
+            const auto& decimal = value.asDecimalApproximation();
+            preserved = decimal.hasRigorousEnclosure() && numeric::precisionDigits(decimal) <= 20
+                && numeric::precisionDigits(decimal) >= 17
+                && decimal.informationLower() <= decimal.certifiedLower()
+                && decimal.certifiedUpper() <= decimal.informationUpper();
+        }
+        tests.expect(preserved,
+            "high-precision elementary backends retain finite input information and precision caps");
+    }
+    for (const std::string_view source : {
+            "N[sin[N[2/5+I/3,20]],350]", "N[cos[N[2/5+I/3,20]],350]"}) {
+        const auto value = approximation.evaluate(source);
+        bool preserved = false;
+        if (value.isComplexDecimalApproximation()) {
+            const auto& decimal = value.asComplexDecimalApproximation();
+            preserved = decimal.real().hasRigorousEnclosure() && decimal.imaginary().hasRigorousEnclosure()
+                && numeric::precisionDigits(decimal) <= 20 && numeric::precisionDigits(decimal) >= 17
+                && decimal.real().informationLower() < decimal.real().informationUpper()
+                && decimal.imaginary().informationLower() < decimal.imaginary().informationUpper();
+        }
+        tests.expect(preserved,
+            "rational complex fast paths leave finite input boxes and precision caps intact");
+    }
+    for (const std::string_view source : {"N[tan[1/10^40],350]", "N[log[1-1/10^100],350]"}) {
+        const auto value = approximation.evaluate(source);
+        tests.expect(value.isDecimalApproximation()
+                && value.asDecimalApproximation().hasRigorousEnclosure()
+                && numeric::precisionDigits(value.asDecimalApproximation()) >= 349,
+            "tiny tangent and near-one logarithm retain scale-relative guaranteed precision");
+    }
+    tests.expectEqual(eval(approximation,
+        "dimensions[N[table[{exp[i/5],atan[i/5],sin[i+1]},{i,1,3}],350]]"),
+        std::string{"{3, 3}"},
+        "high-precision elementary composition preserves the table shape");
+    tests.expectEqual(eval(approximation,
+        "dimensions[N[map[sin,reshape[{}, {0,3}]],350]]"), std::string{"{0, 3}"},
+        "high-precision elementary mapping preserves empty-array dimensions");
+    tests.expectEqual(eval(approximation,
+        "N[N[sin[I/3],350],20]"), std::string{"0.33954055725615013910I"},
+        "high-precision complex sine preserves its proven imaginary axis");
+    // exact有理数・根号・定数・代数数・複素数と近似値の全左右組合せ。
+    // outer Nで隠れたheld式を回収せず，通常算術自身が数値を返すことを確認する。
+    for (const std::string_view lhs : {"2/3", "sqrt[2]", "Pi", "E",
+             "root[{-2,0,0,1},1]", "2/3+4I/5"}) {
+        for (const std::string_view rhs : {"2/3", "sqrt[2]", "Pi", "E",
+                 "root[{-2,0,0,1},1]", "2/3+4I/5"}) {
+            for (const std::string_view op : {"+", "-", "*", "/"}) {
+                for (const bool approximateLeft : {false, true}) {
+                    const std::string left = approximateLeft
+                        ? "N[" + std::string{lhs} + ",20]" : std::string{lhs};
+                    const std::string right = approximateLeft
+                        ? std::string{rhs} : "N[" + std::string{rhs} + ",20]";
+                    const auto value = approximation.evaluate(
+                        "(" + left + ")" + std::string{op} + "(" + right + ")");
+                    tests.expect(value.isDecimalApproximation()
+                            || value.isComplexDecimalApproximation(),
+                        "mixed scalar arithmetic returns a numerical leaf without outer N");
+                    bool retained = false;
+                    if (value.isDecimalApproximation()) {
+                        const auto& decimal = value.asDecimalApproximation();
+                        retained = decimal.hasRigorousEnclosure()
+                            && numeric::precisionDigits(decimal) <= 20
+                            && decimal.informationLower() <= decimal.certifiedLower()
+                            && decimal.certifiedUpper() <= decimal.informationUpper();
+                    }
+                    else if (value.isComplexDecimalApproximation()) {
+                        const auto& complex = value.asComplexDecimalApproximation();
+                        retained = complex.real().hasRigorousEnclosure()
+                            && complex.imaginary().hasRigorousEnclosure()
+                            && numeric::precisionDigits(complex) <= 20;
+                    }
+                    tests.expect(retained,
+                        "mixed scalar arithmetic preserves enclosure provenance and input precision");
+                }
+            }
+        }
+    }
+    const auto verifiedMixed = approximation.evaluate(
+        "at[N[eigenvalues[{{Pi,1},{0,2}}],8],0]+sqrt[2]");
+    tests.expect(verifiedMixed.isDecimalApproximation()
+            && !verifiedMixed.asDecimalApproximation().hasRigorousEnclosure()
+            && verifiedMixed.asDecimalApproximation().origin()
+                == numeric::ApproximationOrigin::VerifiedApproximation,
+        "exact radical mixed with a verified eigenvalue never promotes its guarantee");
+    tests.expectEqual(eval(approximation, "N[0,8]/(sqrt[2]-sqrt[2]+N[0,8])"),
+        std::string{"0.0/0.0"},
+        "mixed arithmetic retains division across an uncertain zero denominator");
     tests.expectEqual(eval(approximation,
         "N[226375608064910089/72057594037927936,1000]-"
         "N[905502432259640355/288230376151711744,1000]"),

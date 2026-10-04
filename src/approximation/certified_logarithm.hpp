@@ -11,6 +11,11 @@ struct CertifiedLogarithmResult final {
     std::size_t termsUsed = 0;
 };
 
+// exactな正有理数を保持したまま評価する。
+[[nodiscard]] CertifiedLogarithmResult encloseLogPositive(
+    const numeric::Rational& input,
+    std::size_t precisionBits);
+
 // 正の実区間上の自然対数を包含保証付きで評価する。0以下を含む区間はreal Logの定義域外なので拒否する。
 [[nodiscard]] CertifiedLogarithmResult encloseLogPositive(
     const RealInterval& input,

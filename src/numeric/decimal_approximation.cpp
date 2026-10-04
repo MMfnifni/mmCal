@@ -38,10 +38,8 @@ void incrementDecimal(std::string& digits, BigInt& integerPart) {
             ++*iterator;
             return;
         }
-
         *iterator = '0';
     }
-
     integerPart += BigInt{1};
 }
 
@@ -68,6 +66,8 @@ struct SignificantDecimal final {
     Rational displayed;
     Rational halfQuantum;
     bool exact = false;
+    BigInt coefficient;
+    std::int64_t quantumExponent = 0;
 };
 
 [[nodiscard]] Rational informationHalfQuantum(std::size_t fractionalDigits) {
@@ -146,7 +146,9 @@ struct SignificantDecimal final {
     const Rational quantum = powerOfTen(exponent);
     const FixedDecimal scaledRounded = roundFixed(value / quantum, 0);
     const BigInt roundedInteger = BigInt::parse(scaledRounded.text);
-    const Rational displayed = Rational{roundedInteger} * quantum;
+    const Rational displayed = exponent < 0
+        ? Rational::fromDecimalCoefficient(roundedInteger, static_cast<std::size_t>(-exponent))
+        : Rational{roundedInteger} * quantum;
 
     const std::int64_t displayedQuantumExponent = displayed.numerator().isZero()
         ? -checkedSignedSize(significantDigits)
@@ -169,8 +171,25 @@ struct SignificantDecimal final {
         fractionalDigits,
         displayed,
         displayedQuantum / Rational{BigInt{2}},
-        displayed == value
+        displayed == value,
+        displayedQuantumExponent == exponent ? roundedInteger
+            : roundedInteger / pow(BigInt{10},
+                static_cast<std::uint64_t>(displayedQuantumExponent - exponent)),
+        displayedQuantumExponent
     };
+}
+
+[[nodiscard]] InformationBounds quantizedSignificantBounds(const SignificantDecimal& rounded) {
+    if (rounded.quantumExponent >= 0)
+        return InformationBounds{rounded.displayed - rounded.halfQuantum,
+            rounded.displayed + rounded.halfQuantum};
+    const auto digits = static_cast<std::size_t>(-rounded.quantumExponent) + 1;
+    // (k +/- 1/2)*10^-pの十進の分母は，因子2と5だけを持つ。
+    // 全桁の一般的な有理数の最大公約数計算をせず，直接構築する。
+    const BigInt twice = rounded.coefficient * BigInt{2};
+    return InformationBounds{
+        Rational::fromDecimalCoefficient((twice - BigInt{1}) * BigInt{5}, digits),
+        Rational::fromDecimalCoefficient((twice + BigInt{1}) * BigInt{5}, digits)};
 }
 
 
@@ -223,8 +242,9 @@ struct ZeroCenteredDecimal final {
     const SignificantDecimal& rounded,
     const Rational& certifiedLower,
     const Rational& certifiedUpper) {
-    const Rational roundedLower = rounded.displayed - rounded.halfQuantum;
-    const Rational roundedUpper = rounded.displayed + rounded.halfQuantum;
+    const auto bounds = quantizedSignificantBounds(rounded);
+    const Rational& roundedLower = bounds.lower;
+    const Rational& roundedUpper = bounds.upper;
     return InformationBounds{
         certifiedLower < roundedLower ? certifiedLower : roundedLower,
         certifiedUpper > roundedUpper ? certifiedUpper : roundedUpper
@@ -250,8 +270,9 @@ struct ZeroCenteredDecimal final {
         && rounded.displayed == informationLower)
         return InformationBounds{informationLower, informationUpper};
 
-    const Rational roundedLower = rounded.displayed - rounded.halfQuantum;
-    const Rational roundedUpper = rounded.displayed + rounded.halfQuantum;
+    const auto bounds = quantizedSignificantBounds(rounded);
+    const Rational& roundedLower = bounds.lower;
+    const Rational& roundedUpper = bounds.upper;
     return InformationBounds{
         informationLower < roundedLower ? informationLower : roundedLower,
         informationUpper > roundedUpper ? informationUpper : roundedUpper
@@ -322,10 +343,7 @@ struct ZeroCenteredDecimal final {
     if (negative)
         numerator = -numerator;
 
-    BigInt denominator{1};
-    for (std::size_t i = point; i + 1 < text.size(); ++i)
-        denominator *= BigInt{10};
-    return Rational{std::move(numerator), std::move(denominator)};
+    return Rational::fromDecimalCoefficient(std::move(numerator), text.size() - point - 1);
 }
 
 [[nodiscard]] bool isZeroText(const BigInt& integerPart, std::string_view digits) {
@@ -369,52 +387,29 @@ struct ZeroCenteredDecimal final {
         throw std::length_error("Decimal precision is too large");
 
     const bool negative = rational.numerator().isNegative();
-    BigInt numerator = rational.numerator().abs();
-    const BigInt denominator = rational.denominator();
-
-    BigInt integerPart = numerator / denominator;
-    BigInt remainder = numerator % denominator;
-
-    std::string digits;
-    digits.reserve(fractionalDigits + 1);
-
-    // 要求桁 + 1桁（guard digit）まで必ず生成する。途中で割り切れた場合も0を
-    // 補うことで、区間端点同士を同一桁数で比較できるようにする。
-    for (std::size_t i = 0; i < fractionalDigits + 1; ++i) {
-        remainder *= BigInt{10};
-        const BigInt digit = remainder / denominator;
-        remainder %= denominator;
-        digits.push_back(decimalDigit(digit));
-    }
-
-    const int guardDigit = digits.back() - '0';
-    digits.pop_back();
-
-    // 最近接・偶数丸め。guardが5より大きい、または5でその後に非0が続くなら上へ。
-    // 厳密に...5000...で終わるtieだけは最後に保持する桁の偶奇で決める。
-    const bool hasDiscardedNonZero = !remainder.isZero();
-    const bool lastKeptIsOdd = fractionalDigits == 0
-        ? (integerPart % BigInt{2}) != BigInt{}
-        : (digits.back() - '0') % 2 != 0;
-    const bool roundUp = guardDigit > 5
-        || (guardDigit == 5 && (hasDiscardedNonZero || lastKeptIsOdd));
-    if (roundUp)
-        incrementDecimal(digits, integerPart);
-
-    std::string text;
-    if (negative && !isZeroText(integerPart, digits))
-        text.push_back('-');
-
-    text += integerPart.toString();
+    // n*10^p/dを一度だけ丸める。十進の各桁を全桁の除算で生成すると，
+    // 10万桁の最終処理が不要に二次の計算量となる。
+    const BigInt scale = pow(BigInt{10}, static_cast<std::uint64_t>(fractionalDigits));
+    auto scaled = divmod(rational.numerator().abs() * scale, rational.denominator());
+    const bool exact = scaled.remainder.isZero();
+    const BigInt twiceRemainder = scaled.remainder * BigInt{2};
+    if (twiceRemainder > rational.denominator()
+        || (twiceRemainder == rational.denominator()
+            && !(scaled.quotient % BigInt{2}).isZero()))
+        scaled.quotient += BigInt{1};
+    std::string text = scaled.quotient.toString();
     if (fractionalDigits != 0) {
-        text.push_back('.');
-        text += digits;
+        if (text.size() <= fractionalDigits)
+            text.insert(0, fractionalDigits + 1 - text.size(), '0');
+        text.insert(text.size() - fractionalDigits, 1, '.');
     }
+    if (negative && !scaled.quotient.isZero())
+        text.insert(text.begin(), '-');
 
     return FixedDecimal{
         std::move(text),
         fractionalDigits,
-        remainder.isZero() && guardDigit == 0
+        exact
     };
 }
 

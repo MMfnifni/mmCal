@@ -2,14 +2,18 @@
 #include "expr_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"
+#include "evaluation/evaluation_budget.hpp"
 #include "expression/expr.hpp"
+#include "expression/array_utils.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
 #include "test_framework.hpp"
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -213,6 +217,70 @@ void runExprTests(TestRunner& tests) {
     tests.expectThrows<std::logic_error>(
         [&] { static_cast<void>(x.asNumber()); },
         "Expr: rejects symbol number access");
+    const Expr one = Expr{Number{BigInt{1}}};
+    const Expr two = Expr{Number{BigInt{2}}};
+    const Expr shortChild = Expr::array({1}, {one});
+    const Expr longChild = Expr::array({2}, {one,two});
+    const auto mixedRebuild = expression::rebuildEvaluatedArray({2,2}, {shortChild,longChild,one,two});
+    tests.expect(mixedRebuild.isList(), "Expr: variable-shape leaf results form a general brace");
+    tests.expectEqual(formatExpr(mixedRebuild), "{{{1}, {1, 2}}, {1, 2}}",
+        "Expr: ragged leaf results retain the original outer rows");
+    const Expr emptyChild = Expr::array({0,3}, {});
+    const auto sameEmptyChildren = expression::rebuildEvaluatedArray(
+        {2,2}, {emptyChild,emptyChild,emptyChild,emptyChild});
+    tests.expect(sameEmptyChildren.isArray()
+        && sameEmptyChildren.asArray().shape == std::vector<std::size_t>{2,2,0,3},
+        "Expr: equal empty children append their full shape to the original axes");
+    const Expr sparseSource = Expr::array({2,2}, {one,x,two,Expr{Symbol{"y"}}});
+    const auto sparseView = sparseSource.asArray().transposed();
+    const std::array<std::size_t,2> replacements{2,3};
+    const auto rebuiltView = expression::rebuildEvaluatedArray(sparseView,replacements,{shortChild,longChild});
+    tests.expectEqual(formatExpr(rebuiltView), "{{1, 2}, {{1}, {1, 2}}}",
+        "Expr: partial evaluated replacements preserve strided view order and untouched entries");
+    tests.expectEqual(formatExpr(sparseSource), "{{1, x}, {2, y}}",
+        "Expr: shape-changing replacement does not mutate shared source storage");
+    const std::array<std::size_t,1> badReplacement{4};
+    tests.expectThrows<std::out_of_range>([&] {
+        static_cast<void>(expression::rebuildEvaluatedArray(sparseView,badReplacement,{shortChild}));
+    }, "Expr: shape-changing replacement rejects an invalid source index");
+    const auto zero = std::numeric_limits<std::size_t>::max();
+    const Expr largeEmpty = Expr::array({zero,zero,0}, {});
+    tests.expectEqual(largeEmpty.asArray().size(),std::size_t{0},
+        "Expr: a zero extent avoids overflow in the preceding product");
+    tests.expect(formatExpr(largeEmpty).starts_with("reshape[{}, {"),
+        "Formatter: huge zero-element arrays use a bounded shape-preserving representation");
+    std::vector<std::size_t> deepEmptyShape(128,1);
+    deepEmptyShape.back() = 0;
+    tests.expect(formatExpr(Expr::array(std::move(deepEmptyShape),{})).starts_with("reshape[{}, {"),
+        "Formatter: deeply ranked empty metadata avoids an unparsable nested brace display");
+    tests.expectThrows<std::length_error>([&] {
+        static_cast<void>(expression::arrayElementCount(std::vector<std::size_t>{zero,2}));
+    }, "Expr: a nonempty overflowing shape still fails before allocation");
+    tests.expect(expression::braceChildren(Expr::array({0,zero,zero}, {})).empty(),
+        "Expr: an empty outer axis does not multiply nonexistent child extents");
+    const Expr emptyCube = Expr::array({2,0,3}, {});
+    std::size_t transformed = 0;
+    const auto transformedEmpty = expression::transformBraceLeaves(emptyCube,[&](const Expr& value) {
+        ++transformed;return value;
+    });
+    tests.expect(transformed == 0 && transformedEmpty == emptyCube,
+        "Expr: scalar leaf transforms preserve empty dimensions without a probe call");
+    evaluation::EvaluationLimits depthLimits;
+    depthLimits.maxDepth = 2;
+    evaluation::EvaluationBudget depthBudget{depthLimits};
+    {
+        evaluation::EvaluationBudgetScope scope{&depthBudget};
+        tests.expectThrows<error::CalcError>([&] {
+            static_cast<void>(expression::rebuildEvaluatedArray({1,1,2}, {shortChild,longChild}));
+        }, "Expr: a ragged rebuild obeys the depth budget before creating outer container chains");
+    }
+    const auto differentShapes = expression::transformBraceLeaves(matrix,[&](const Expr& value) {
+        return value == one ? shortChild : longChild;
+    });
+    tests.expect(differentShapes.isList()
+        && expression::commonBraceDimensions(differentShapes) == std::vector<std::size_t>{2,2},
+        "Expr: shared scalar transforms preserve outer axes with different leaf return shapes");
+
 }
 
 } // namespace mmcal::tests

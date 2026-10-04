@@ -125,7 +125,7 @@ using numeric::RealNumber;
     BigInt nBig;
     Rational coefficient;
     if (positive) {
-        // x=n+1/2: Gamma(x)=(2n)!/(4^n n!) sqrt(Pi)
+        // x=n+1/2での公式：Gamma(x)=(2n)!/(4^n n!) sqrt(Pi)。
         nBig = (numerator - BigInt{1}) / BigInt{2};
         const auto n = numeric::tryToUint64(nBig);
         if (!n || *n > std::numeric_limits<std::uint64_t>::max() / 2U
@@ -138,7 +138,7 @@ using numeric::RealNumber;
         coefficient = Rational{numeric::factorial(twiceN), fourPower * numeric::factorial(*n)};
     }
     else {
-        // x=1/2-n: Gamma(x)=(-4)^n n!/(2n)! sqrt(Pi)
+        // x=1/2-nでの公式：Gamma(x)=(-4)^n n!/(2n)! sqrt(Pi)。
         nBig = (BigInt{1} - numerator) / BigInt{2};
         const auto n = numeric::tryToUint64(nBig);
         if (!n || *n > std::numeric_limits<std::uint64_t>::max() / 2U
@@ -324,9 +324,9 @@ using numeric::RealNumber;
         || !exactRealRational(arguments[1], b))
         return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
 
-    // DLMF 13.2: 1F1 itself is undefined at nonpositive integer b.
-    // A terminating polynomial may be a finite *parameter limit*, but the
-    // direct call does not specify that limit and must not silently take it.
+    // DLMF 13.2により，bが非正整数なら1F1自体は未定義である。
+    // 打切り多項式がパラメータ極限として有限でも，直接呼出しはその極限を指定しないため，
+    // 暗黙に採用しない。
     if (isNonPositiveInteger(b))
         return hold(BuiltinId::Hypergeometric1F1, arguments, registry);
 
@@ -409,8 +409,8 @@ using numeric::RealNumber;
     else if (orderB)
         terminatingOrder = orderB;
 
-    // DLMF 15.2.5 defines a finite polynomial at a denominator pole only
-    // after specifying an ordered parameter limit. This direct call does not.
+    // DLMF 15.2.5では，分母の極で有限な多項式を得るには順序を指定したパラメータ極限が必要である。
+    // この直接呼出しでは指定されていない。
     if (isNonPositiveInteger(c))
         return hold(BuiltinId::Hypergeometric2F1, arguments, registry);
 
@@ -652,24 +652,23 @@ using numeric::RealNumber;
     const Rational* exactB = exactRealRational(arguments[1], b);
     if (!exactA || !exactB)
         return hold(BuiltinId::Beta, arguments, registry);
-    // The Euler integral requires positive parameters, while its Gamma ratio
-    // continues to negative nonintegers. A numerator Gamma pole must never be
-    // cancelled just because the denominator also has a pole: the two-variable
-    // parameter limit is generally path dependent there.
+    // Euler積分には正のパラメータが必要だが，Gamma比は負の非整数へも接続できる。
+    // 分母にも極があるという理由で分子のGammaの極を相殺してはならない。
+    // 二変数のパラメータ極限は一般に経路に依存する。
     if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
         error::throwCalcError(error::CalcErrorType::Domain,
             "beta has an unresolved parameter pole at a non-positive integer");
     if (isNonPositiveInteger(a + b))
-        return integer(0); // finite zero of 1/Gamma(a+b), both numerator factors finite
+        return integer(0); // 分子の両因子が有限なら，1/Gamma(a+b)の零点は有限な零として扱う。
 
-    // B(x,1)=1/x, B(1,y)=1/y, away from numerator Gamma poles.
+    // 分子のGammaの極を除けば，B(x,1)=1/x，B(1,y)=1/yである。
     if (a == Rational{BigInt{1}})
         return rationalExpr(Rational{BigInt{1}} / b);
     if (b == Rational{BigInt{1}})
         return rationalExpr(Rational{BigInt{1}} / a);
 
-    // Gamma(a+n)/Gamma(a)=(a)_n. A positive integer parameter yields an
-    // exact rational continuation even when the other parameter is negative.
+    // Gamma(a+n)/Gamma(a)=(a)_nを使う。一方のパラメータが正整数なら，
+    // もう一方が負でも厳密な有理函数として接続できる。
     const auto integerFactor = nonnegativeIntegerCount(arguments[0]);
     const auto otherFactor = nonnegativeIntegerCount(arguments[1]);
     if ((a < Rational{BigInt{0}} && otherFactor && *otherFactor <= 4096)
@@ -872,7 +871,7 @@ using numeric::RealNumber;
             correction += Rational{BigInt{1}} / (shifted * shifted);
             shifted += Rational{BigInt{1}};
         }
-        // psi1(z+1)=psi1(z)-1/z^2。
+        // 漸化式：psi1(z+1)=psi1(z)-1/z^2。
         return exact::add({
             Expr::call(registry.symbol(BuiltinId::Trigamma), {rationalExpr(shifted)}),
             rationalExpr(correction)}, registry, mathematics, angles);

@@ -1057,6 +1057,12 @@ Expr evaluateLuDecomposition(
     if (array.shape[0] != array.shape[1])
         error::throwCalcError(error::CalcErrorType::Domain,
             "luDecomposition currently requires a square matrix");
+    if (const auto context = approximation::inferredApproximationContext(arguments)) {
+        if (const auto result = evaluateApproximateLuDecomposition(
+                arguments, registry, mathematics, angles, *context))
+            return *result;
+        return Expr::call(registry.symbol(BuiltinId::LuDecomposition), {arguments.front()});
+    }
     const auto result = linear_algebra::luDecomposition(
         linear_algebra::MatrixView{array}, exactContext(registry, mathematics, angles));
     if (result)
@@ -1070,6 +1076,12 @@ Expr evaluateQrDecomposition(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
     const ArrayExpr& array = detail::requireMatrix(arguments.front(), "qrDecomposition");
+    if (const auto context = approximation::inferredApproximationContext(arguments)) {
+        if (const auto result = evaluateApproximateQrDecomposition(
+                arguments, registry, mathematics, angles, *context))
+            return *result;
+        return Expr::call(registry.symbol(BuiltinId::QrDecomposition), {arguments.front()});
+    }
     const auto result = linear_algebra::qrDecomposition(
         linear_algebra::MatrixView{array}, exactContext(registry, mathematics, angles));
     if (result)
@@ -1346,8 +1358,7 @@ std::optional<Expr> evaluateApproximateLuDecomposition(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     approximation::ApproximationContext context) {
-    if (arguments.size() != 1 || !arguments.front().isArray()
-        || containsFiniteApproximation(arguments.front().asArray()))
+    if (arguments.size() != 1 || !arguments.front().isArray())
         return std::nullopt;
     return linear_algebra::approximateLuDecomposition(
         arguments.front().asArray(), registry, mathematics, angles, context);
@@ -1359,8 +1370,7 @@ std::optional<Expr> evaluateApproximateQrDecomposition(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     approximation::ApproximationContext context) {
-    if (arguments.size() != 1 || !arguments.front().isArray()
-        || containsFiniteApproximation(arguments.front().asArray()))
+    if (arguments.size() != 1 || !arguments.front().isArray())
         return std::nullopt;
     return linear_algebra::approximateQrDecomposition(
         arguments.front().asArray(), registry, mathematics, angles, context);

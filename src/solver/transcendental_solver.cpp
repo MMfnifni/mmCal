@@ -911,8 +911,8 @@ struct BaseLogSide final {
         return std::nullopt;
     targets.push_back(std::move(*principal));
 
-    // W_-1が第2の実逆分岐を与えるのは(-1/e,0)だけである。
-    // At -1/e it coincides with W_0, so strict lower-bound avoids duplicate roots.
+    // W_-1が第二の実逆分岐を与えるのは(-1/e,0)だけである。-1/eではW_0と一致するため，
+    // 下限を狭義にして根の重複を避ける。
     if (toZero == CertifiedOrder::Less
         && toBranchPoint != CertifiedOrder::Equal) {
         mathematics::AssumptionSet lowerConditions;
@@ -1366,10 +1366,9 @@ std::optional<SolutionSet> solveLambertBranchRelation(
     const auto rhsAtMostMinusOne = knowledge.prove(mathematics::relation(
         RelationKind::LessEqual, matched->rhs, integerExpr(-1)));
 
-    // Real-valued images of explicit Lambert W branches are exact and simple:
-    // W_0 maps to [-1,inf), W_-1 maps to (-inf,-1], and all other integer
-    // branches have no finite real output.  Complex targets outside these proven
-    // image slices remain unresolved because a full branch-image classifier is larger.
+    // 明示的なLambert Wの分岐の実数の像は厳密に定まる。W_0は[-1,inf)，W_-1は(-inf,-1]へ写し，
+    // 他の整数分岐に有限な実出力はない。証明済みの像の外にある複素値は，
+    // 全分岐の像の分類が必要になるため未解決のまま保つ。
     bool invertible = false;
     if (matched->branch == BigInt{0}) {
         if (rhsToMinusOne == TruthValue::False)
@@ -1417,9 +1416,8 @@ std::optional<SolutionSet> solveRealExponentialRelation(
 
     const auto& sides = relation.asCall().arguments;
 
-    // Canonical Lambert normal form u Exp[u] == a.
-    // This is a family rule, not an equation-specific rewrite: the argument u may itself be
-    // any polynomial expression that the exact polynomial solver can invert afterwards.
+    // Lambertの標準形u Exp[u]==aを使う。個別の方程式に固有の書換えではなく，u自体が多項式でも，
+    // 後段の厳密な多項式求解器で逆に解ける函数族の規則である。
     auto lambertNormal = matchLambertNormalSide(
         sides[0], sides[1], variable, builtins, mathematics, angles, assumptions);
     if (!lambertNormal)
@@ -1478,9 +1476,8 @@ std::optional<SolutionSet> solveRealExponentialRelation(
             variable, builtins, mathematics, angles, assumptions);
     }
 
-    // Exp[-u] == u is algebraically equivalent on the real axis to u Exp[u] == 1.
-    // Matching is structural after safe Solve normalization, so exp[-x]==x and the same
-    // pattern with a polynomial u share one rule.
+    // 実軸上でExp[-u]==uはu Exp[u]==1と代数的に同値である。安全なSolveの正規化後に構造で照合し，
+    // exp[-x]==xと多項式uを使った同じ形で一つの規則を共有する。
     auto fixedPoint = matchNegativeExponentialFixedPoint(
         sides[0], sides[1], variable, builtins, mathematics, angles, assumptions);
     if (!fixedPoint)
@@ -2051,8 +2048,8 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
             builtins, mathematics, angles, assumptions);
     }
 
-    // Hyperbolic functions are periodic in the imaginary direction.  Real Solve uses
-    // monotonicity/range knowledge separately; Complex Solve must retain every period branch.
+    // 双曲線函数は虚方向に周期を持つ。実数Solveでは単調性と値域の知識を別途使い，
+    // 複素数Solveでは全周期の枝を保つ。
     std::optional<FunctionSide> hyperbolic = matchBothSides(mathematics::FunctionId::Sinh);
     if (!hyperbolic)
         hyperbolic = matchBothSides(mathematics::FunctionId::Cosh);
@@ -2242,9 +2239,9 @@ std::optional<SolutionSet> solveRealInjectiveFunctionRelation(
             *logarithmFixedPoint, variable, builtins, mathematics, assumptions))
         return SolutionSet::empty({SolverVariable{variable, mathematics::NumericDomain::Real}});
 
-    // Principal Lambert W is a one-to-one real map [-1/e,inf) -> [-1,inf).
-    // W_0(u)==r therefore reduces exactly to u==r Exp[r] once r>=-1 is proved;
-    // 証明できない記号的値域は推測せず，側条件として保持する。
+    // 主値Lambert Wは[-1/e,inf)から[-1,inf)への一対一の実写像である。
+    // r>=-1を証明できればW_0(u)==rをu==r Exp[r]へ厳密に帰着する。
+    // 証明できない記号的な値域は推測せず，側条件として保つ。
     auto lambertSide = matchNamedFunctionSide(
         sides[0], sides[1], variable, mathematics, mathematics::FunctionId::LambertW);
     if (!lambertSide)
@@ -2334,8 +2331,8 @@ std::optional<SolutionSet> solveRealInjectiveFunctionRelation(
             builtins, mathematics, angles);
     }
 
-    // cosh is even and strictly increasing on [0,inf).  For real target r>=1,
-    // cosh(u)==r is exactly u==+/-acosh(r); at r==1 the two branches coalesce.
+    // coshは偶函数で[0,inf)上で狭義単調増加である。実数の目標r>=1ならcosh(u)==rは厳密に
+    // u==+/-acosh(r)と同値であり，r==1では二つの枝が合流する。
     auto coshSide = matchNamedFunctionSide(
         sides[0], sides[1], variable, mathematics, mathematics::FunctionId::Cosh);
     if (!coshSide)

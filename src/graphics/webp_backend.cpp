@@ -311,15 +311,15 @@ void writePrefixCodeLengths(BitWriter& writer, const std::vector<std::uint8_t>& 
     // 1～2 leafかつsymbol <=255ならsimple formが最小で，single leafはdata bit不要。
     if (!activeSymbols.empty() && activeSymbols.size() <= 2u
         && activeSymbols.back() <= 255u) {
-        writer.writeBits(1u, 1); // simple code length code
+        writer.writeBits(1u, 1); // 簡易な符号長の符号。
         writer.writeBits(static_cast<unsigned>(activeSymbols.size() - 1u), 1);
         const unsigned first = activeSymbols[0];
         if (first <= 1u) {
-            writer.writeBits(0u, 1); // first symbol uses 1 bit
+            writer.writeBits(0u, 1); // 最初の記号は1ビットを使う。
             writer.writeBits(first, 1);
         }
         else {
-            writer.writeBits(1u, 1); // first symbol uses 8 bits
+            writer.writeBits(1u, 1); // 最初の記号は8ビットを使う。
             writer.writeBits(first, 8);
         }
         if (activeSymbols.size() == 2u)
@@ -335,7 +335,7 @@ void writePrefixCodeLengths(BitWriter& writer, const std::vector<std::uint8_t>& 
         makeHuffmanLengths(tokenFrequencies, 7u);
     const auto codeLengthCodes = makeCanonicalCodes(codeLengthLengths);
 
-    writer.writeBits(0u, 1); // normal code length code
+    writer.writeBits(0u, 1); // 通常の符号長の符号。
     static constexpr std::array<unsigned, 19> order{
         17,18,0,1,2,3,4,5,16,6,7,8,9,10,11,12,13,14,15};
     unsigned numCodeLengths = 4u;
@@ -932,7 +932,7 @@ struct ImageToken final {
     std::uint8_t alpha = 0u;
     std::uint16_t cacheIndex = 0u;
     std::uint16_t length = 0u;
-    std::uint32_t distance = 0u; // scan-line pixel distance before VP8L 2D mapping
+    std::uint32_t distance = 0u; // VP8Lの二次元対応へ変換する前の，走査線上の画素距離。
 };
 
 [[nodiscard]] std::vector<ImageToken> tokenizeImageData(
@@ -1192,9 +1192,9 @@ struct ImagePrefixTrees final {
         writer.writeBits(0u, 1);
     }
     if (spatiallyCoded)
-        writer.writeBits(0u, 1); // one meta prefix code group
+        writer.writeBits(0u, 1); // メタ接頭符号群は一つ。
 
-    // VP8L prefix-code group order: green/length/cache, red, blue, alpha, distance.
+    // VP8Lの接頭符号群の順序は，緑・長さ・キャッシュ，赤，青，アルファ，距離。
     writePrefixCodeLengths(writer, trees->greenLengths);
     writePrefixCodeLengths(writer, trees->redLengths);
     writePrefixCodeLengths(writer, trees->blueLengths);
@@ -1261,7 +1261,7 @@ enum class WebpTransformPlan {
     writer.writeBits(image.widthPx - 1u, 14);
     writer.writeBits(image.heightPx - 1u, 14);
     writer.writeBits(alphaUsed ? 1u : 0u, 1);
-    writer.writeBits(0u, 3); // version
+    writer.writeBits(0u, 3); // バージョン。
 
     const bool useSubtractGreen = plan == WebpTransformPlan::SubtractGreen
         || plan == WebpTransformPlan::SubtractGreenPredictor;
@@ -1276,8 +1276,8 @@ enum class WebpTransformPlan {
 
         // Subtract Green Transformには付随dataがない。forward transformでは
         // R'=R-G, B'=B-G (mod 256) とし，decoderがGを足して復元する。
-        writer.writeBits(1u, 1); // transform present
-        writer.writeBits(2u, 2); // subtract green transform
+        writer.writeBits(1u, 1); // 変換が存在する。
+        writer.writeBits(2u, 2); // 緑を差し引く変換。
     }
 
     if (usePredictor) {
@@ -1288,8 +1288,8 @@ enum class WebpTransformPlan {
         const PredictorTransform predictor = makePredictorTransform(
             *transformedImage, predictorSizeBits);
 
-        writer.writeBits(1u, 1); // transform present
-        writer.writeBits(0u, 2); // predictor transform
+        writer.writeBits(1u, 1); // 変換が存在する。
+        writer.writeBits(0u, 2); // 予測変換。
         writer.writeBits(predictorSizeBits - 2u, 3);
         // Predictor imageはentropy-coded subresolution imageなのでtransform terminatorも
         // meta-prefix bitも持たない。modeはgreen channel 0..13に格納する。
@@ -1302,7 +1302,7 @@ enum class WebpTransformPlan {
                 false))
             return std::nullopt;
 
-        writer.writeBits(0u, 1); // end of transforms
+        writer.writeBits(0u, 1); // 変換列の終端。
         if (!writeEncodedImageData(
                 writer,
                 predictor.residualRgba,
@@ -1313,7 +1313,7 @@ enum class WebpTransformPlan {
             return std::nullopt;
     }
     else {
-        writer.writeBits(0u, 1); // end of transforms
+        writer.writeBits(0u, 1); // 変換列の終端。
         if (!writeEncodedImageData(
                 writer,
                 transformedImage->rgba,

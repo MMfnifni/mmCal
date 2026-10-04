@@ -56,6 +56,14 @@ bool Environment::containsLocal(const expression::Symbol& symbol) const noexcept
     return false;
 }
 
+std::optional<std::size_t> Environment::localBindingDepth(
+    const expression::Symbol& symbol) const noexcept {
+    for (std::size_t depth = localScopes_.size(); depth > 0; --depth)
+        if (localScopes_[depth - 1].contains(symbol.id()))
+            return depth;
+    return std::nullopt;
+}
+
 bool Environment::erase(const expression::Symbol& symbol) {
     return bindings_.erase(symbol.id()) != 0;
 }

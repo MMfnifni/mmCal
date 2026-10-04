@@ -46,10 +46,10 @@ inline constexpr std::size_t maxPlotInstructions = 4096;
 inline constexpr std::size_t maxPlotConstants = 1024;
 inline constexpr std::size_t elementaryGuardBits = 16;
 
-// Ordinary on-screen curves are eventually projected to double viewport coordinates.
-// Keep the arbitrary-precision, certified Gamma path for high-precision callers and
-// difficult points, but avoid a fresh Stirling/log/exp enclosure for every visible
-// low-precision sample. This value is used only for plot geometry, never for N[gamma].
+// 通常の画面上の曲線は，最後にdoubleの表示座標へ射影される。
+// 高精度の呼出しや難しい点には任意精度の保証付きGamma経路を保つが，
+// 表示用の各低精度標本でStirling・log・expの包含計算を新たに行うことは避ける。
+// この値は描画用の幾何処理だけで使い，N[gamma]では使わない。
 [[nodiscard]] std::optional<BigFloat> fastPlotGamma(
     const BigFloat& input,
     std::size_t precisionBits) {
@@ -64,8 +64,8 @@ inline constexpr std::size_t elementaryGuardBits = 16;
     if (!std::isfinite(argument) || argument < -32.0 || argument > 32.0)
         return std::nullopt;
 
-    // The graph analyzer splits the poles exactly. Avoid the platform libm near
-    // those poles, where converting a dyadic plot sample to double may cross one.
+    // 描画解析器は極を厳密に分割する。二進有理数の標本点をdoubleに変換すると極をまたぐ場合があるた
+    // め，極の近傍では環境のlibmを避ける。
     if (argument <= 0.0 && std::abs(argument - std::round(argument)) < 1e-8)
         return std::nullopt;
     const double value = std::tgamma(argument);
@@ -906,7 +906,7 @@ PlotCompileResult compilePlotProgram(
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics) {
-    CompileContext context{variable, builtins, mathematics, {}, {}, PlotCompileStatus::Success};
+    CompileContext context{variable, builtins, mathematics, {}, {}, PlotCompileStatus::Success, {}, false};
     const auto result = compileExpression(context, expression);
     if (!result || context.failure != PlotCompileStatus::Success)
         return PlotCompileResult{context.failure, std::nullopt};
@@ -921,7 +921,7 @@ PlotCompileResult compileParametricPlotProgram(
     const expression::Symbol& parameter,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics) {
-    CompileContext context{parameter, builtins, mathematics, {}, {}, PlotCompileStatus::Success};
+    CompileContext context{parameter, builtins, mathematics, {}, {}, PlotCompileStatus::Success, {}, false};
     context.shareStructure = true;
     const auto x = compileExpression(context, xExpression);
     if (!x || context.failure != PlotCompileStatus::Success)
@@ -975,9 +975,8 @@ BigFloat BigFloatPlotExecutor::evaluateFresnelCached(
         return negative ? -found->second : found->second;
 
     const auto point = approximation::RealInterval::point(magnitude);
-    // The certified Fresnel backend already chooses its own cancellation
-    // guard. The generic elementary +16 bits would needlessly raise the
-    // requested output precision at every sampled vertex.
+    // 保証付きFresnel計算は，相殺に必要な余剰精度を独自に選ぶ。初等函数用の一律16ビットを加えると，
+    // 各頂点で要求する出力精度を不要に上げてしまう。
     const std::size_t valueBits = precisionBits_;
     const bool sharedArgument = std::any_of(
         program_.instructions.begin(), program_.instructions.end(),
@@ -1316,10 +1315,9 @@ PlotNumericResult BigFloatPlotExecutor::executeInstruction(
             approximation::RealInterval enclosure = [&] {
                 switch (instruction.opcode) {
                 case PlotOpcode::Gamma:
-                    // Plot samples are point-valued dyadic rationals.  On the
-                    // negative axis, preserve their exact turn in the Gamma
-                    // reflection formula; rounding Pi*x first can make sin's
-                    // enclosure span zero even at a regular quarter-integer.
+                    // 描画の標本は一点の二進有理数である。負の軸ではGammaの反射公式で厳密な周回角を
+                    // 保つ。Pi*xを先に丸めると，通常の四分の一整数でもsinの包含区間が零をまたぐ場合
+                    // がある。
                     if (input.isPoint() && input.lower().isNegative())
                         return approximation::encloseGammaRational(
                             input.lower().toRational(), workBits);

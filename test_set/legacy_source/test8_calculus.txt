@@ -1,8 +1,8 @@
 # =========================
-# Calculus / factorization
+# 微積分と因数分解。
 # =========================
 
-# numeric differentiation
+# 数値微分。
 :clear => "[cleared]"
 f(x):=x^2 => "[defined: f(x)]"
 diff(f,3) => 6
@@ -26,7 +26,7 @@ diff(f,0) => 0
 diff2(f,0) =>> -0.0003046318889
 :undef f => "[undefined: f]"
 
-# numeric integration (degree-based trig)
+# 数値積分。三角函数は度単位で扱う。
 f(x):=sin(x) => "[defined: f(x)]"
 integrate(f,0,180) =>> 114.5915596463631
 simpson(f,0,180,200) =>> 114.5915596463631
@@ -48,7 +48,7 @@ trapz(f,0,3,1000) => 9.0000045
 :undef f => "[undefined: f]"
 
 
-# errors
+# エラー。
 diff(no_such_func,1) => Error
 diff(3,1) => Error
 diff2(3,1) => Error

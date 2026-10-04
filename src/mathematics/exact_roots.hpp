@@ -13,7 +13,7 @@ namespace mmcal::mathematics {
 //     sqrt(q) = coefficient * sqrt(radicand)
 // となる形へ、証明できた平方因子だけを外へ出す。radicandは正の整数。
 // 分母の平方根は有理化してradicand側へ移すため、表示上もsqrt(2/3) -> sqrt(6)/3 のような形を作れる。
-//
+
 // 巨大整数の完全素因数分解は行わないため、非常に大きな未知因子については
 // 「完全なsquare-free化」ではなく安全な部分正規化になる。等式自体は常にexact。
 struct RationalSquareRootDecomposition final {
@@ -37,7 +37,7 @@ struct RationalSquareRootDecomposition final {
 
 // principal square root が現在のNumber domain（有理実部・有理虚部）で閉じる場合だけ返す。
 // principal sqrt は常に実部 >= 0 を選び、実部が0なら虚部 >= 0 を選ぶ。
-//
+
 // 例:
 //   sqrt(3 + 4I)   = 2 + I
 //   sqrt(-3 + 4I)  = 1 + 2I

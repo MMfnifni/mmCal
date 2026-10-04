@@ -61,7 +61,7 @@ void runGeometrySessionTests(TestRunner& tests) {
     {
         geometry::GeometrySession rootSession{
             kernel.builtinRegistry(), kernel.mathRegistry(), kernel.angleSemantics()};
-        // Root indices follow increasing real value even for a negative leading coefficient.
+        // 根の添字は，先頭係数が負でも実数値の昇順に従う。
         const auto right = rootSession.addFreePoint(
             101, kernel.parseExpression("root[{15/4,0,-1},2]"),
             kernel.parseExpression("15/4"));
@@ -430,9 +430,9 @@ void runGeometrySessionTests(TestRunner& tests) {
                 "Geometry large-rational tangent-circle intersection keeps one exact double root");
         }
 
-        // Event-log regression: a circle produced by the three-affine-tangent command has
-        // a center in Q(sqrt(2),sqrt(5)).  Intersecting it again with y=x+2 used to promote
-        // the zero discriminant to the general algebraic-number path and stall for 30+ s.
+        // イベントログの回帰検査。三つの一次接線から構成した円の中心はQ(sqrt(2),sqrt(5))に属する。
+        // さらにy=x+2と交わらせる際，従来は零の判別式を一般の代数数経路へ移し，
+        // 30秒以上停止していた。
         const ExactLine2D mixedRadicalTangent{
             ExactPoint2D{kernel.parseExpression("0"), kernel.parseExpression("2")},
             ExactPoint2D{kernel.parseExpression("1"), kernel.parseExpression("3")}};
@@ -831,9 +831,9 @@ void runGeometrySessionTests(TestRunner& tests) {
         tests.expect(static_cast<bool>(formulaTangent) && !formulaTangent.candidates.empty(),
             "Geometry three-constraint accepts transient exact line tangent support");
 
-        // mmPlot affine Formula tangents are lowered to canonical x=0,1 lines.  Three such
-        // rational lines may introduce several independent square roots (sqrt[2],sqrt[5]);
-        // this must stay on the bounded multiquadratic fast path rather than generic algebra.
+        // mmPlotの一次Formulaの接線は，標準的なx=0,1での直線へ変換する。
+        // 有理係数の三直線でもsqrt[2]とsqrt[5]などの独立な平方根を導入するため，
+        // 一般の代数処理ではなく制限付きの多重二次拡大の高速経路を維持する。
         const auto rationalExpr = [](int numerator, int denominator = 1) {
             return expression::Expr{numeric::Number{Rational{BigInt{numerator}, BigInt{denominator}}}};
         };
@@ -863,9 +863,9 @@ void runGeometrySessionTests(TestRunner& tests) {
         tests.expect(static_cast<bool>(formulaTtr) && formulaTtr.candidates.size() == 4,
             "Geometry rational affine TTR uses fixed-radius offset-line fast path");
 
-        // Three-constraint materialization sends sqrt[radiusSquared] back through the
-        // persistent Center+Radius constructor.  A positive algebraic radius must not
-        // become Unresolved merely because ValueFacts cannot prove its sign syntactically.
+        // 三制約の実体化では，sqrt[radiusSquared]を保存用の中心と半径の構成器へ戻す。
+        // ValueFactsが構文だけで符号を証明できないという理由で，
+        // 正の代数的半径をUnresolvedにしてはならない。
         const auto algebraicRadiusCircle = circleSession.addCircleByCenterRadius(
             125,
             100,

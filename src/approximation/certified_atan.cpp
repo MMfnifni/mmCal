@@ -1,182 +1,126 @@
 #include "certified_atan.hpp"
-#include "certified_precision.hpp"
-
 #include "certified_constants.hpp"
-#include "evaluation/evaluation_budget.hpp"
-#include "numeric/big_int.hpp"
-#include "numeric/rational.hpp"
+#include "certified_precision.hpp"
+#include "certified_series.hpp"
 
 #include <algorithm>
-#include <cstdint>
-#include <limits>
 #include <stdexcept>
 
 namespace mmcal::approximation {
 namespace {
-
 using numeric::BigInt;
 using numeric::Rational;
+using PointAtanResult = series::Enclosure;
 
-[[nodiscard]] Rational rational(std::int64_t numerator, std::int64_t denominator = 1) {
-    return Rational{BigInt{numerator}, BigInt{denominator}};
+[[nodiscard]] Rational rational(std::int64_t n, std::int64_t d = 1) {
+    return Rational{BigInt{n}, BigInt{d}};
 }
 
-
-
-struct PointAtanResult final {
-    Rational lower;
-    Rational upper;
-    std::size_t termsUsed = 0;
-};
-
-[[nodiscard]] PointAtanResult negateResult(PointAtanResult value) {
-    return PointAtanResult{-value.upper, -value.lower, value.termsUsed};
-}
-
-[[nodiscard]] PointAtanResult addResults(
-    const PointAtanResult& lhs,
-    const PointAtanResult& rhs) {
-    return PointAtanResult{
-        lhs.lower + rhs.lower,
-        lhs.upper + rhs.upper,
-        lhs.termsUsed + rhs.termsUsed
-    };
-}
-
-// |x| <= 1/2 に縮約済みの一点 atan(x) を、交代級数だけで厳密に囲う。
-//
-//   atan(x) = x - x^3/3 + x^5/5 - ...
-//
-// 0 <= x <= 1/2 では項の絶対値が単調減少するので、交代級数の基本定理から
-// 真値は「現在の部分和」と「次項まで加えた部分和」の間に必ず存在する。
-//
-// 入力xはRationalとしてexactだが、級数の全中間値までnormalized Rationalで
-// 保持する必要はない。高precision dyadic xでは分母が項ごとに巨大化し、Arg/Log
-// 全体のperformance cliffになる。固定working precisionのoutward intervalで
-// 隣接部分和を包含し、そのhullを返せば交代級数の証明はそのまま保てる。
-[[nodiscard]] PointAtanResult encloseAtanSeriesPositive(
-    const Rational& x,
-    std::size_t precisionBits) {
-    if (x < rational(0) || x > rational(1, 2))
-        throw std::invalid_argument("Certified atan series argument must be in [0, 1/2]");
-    if (x.isZero())
-        return PointAtanResult{rational(0), rational(0), 1};
-
-    const std::size_t workBits = checkedPrecisionAdd(
-        precisionBits, 32, "Certified atan working precision is too large");
-    const Rational threshold = binaryPrecisionThreshold(checkedPrecisionAdd(
-        precisionBits, 16, "Certified atan precision is too large"));
-    const RealInterval xInterval = RealInterval::fromRational(x, workBits);
-    const RealInterval xSquared = multiply(xInterval, xInterval, workBits);
-
-    RealInterval power = xInterval; // x^(2k+1)
-    RealInterval sum = xInterval;   // k=0 の部分和
-    bool nextNegative = true;
-    std::uint64_t odd = 1;
-    std::size_t termsUsed = 1;
-
-    for (;;) {
-        evaluation::consumeEvaluationBudget(
-            evaluation::EvaluationResource::CertifiedRefinement);
-        if (odd > std::numeric_limits<std::uint64_t>::max() - 2)
-            throw std::overflow_error("Certified atan series index overflow");
-        odd += 2;
-        power = multiply(power, xSquared, workBits);
-
-        if (odd > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
-            throw std::overflow_error("Certified atan series index exceeds BigInt small-integer range");
-
-        const Rational inverseOdd{BigInt{1}, BigInt{static_cast<std::int64_t>(odd)}};
-        const RealInterval magnitude = multiply(
-            power, RealInterval::fromRational(inverseOdd, workBits), workBits);
-        const RealInterval nextSum = nextNegative
-            ? subtract(sum, magnitude, workBits)
-            : add(sum, magnitude, workBits);
-
-        // magnitudeの上端が閾値以下なら、真の次項も必ず閾値以下である。
-        // 真値はexactな隣接部分和の間にあり、それぞれをsum/nextSumが包含するため、
-        // interval hullは丸めを含めても厳密なatan(x) enclosureになる。
-        if (magnitude.upper().toRational() <= threshold) {
-            const RealInterval enclosure = hull(sum, nextSum).roundedOutward(precisionBits);
-            return PointAtanResult{
-                enclosure.lower().toRational(),
-                enclosure.upper().toRational(),
-                termsUsed};
-        }
-
-        sum = nextSum;
-        nextNegative = !nextNegative;
-        if (termsUsed != std::numeric_limits<std::size_t>::max())
-            ++termsUsed;
+[[nodiscard]] PointAtanResult encloseAtanShortRational(Rational x, std::size_t bits) {
+    const auto anchor = rational(1, 16);
+    std::size_t multiples = 0;
+    // 加法公式で小さい厳密な角度を差し引く。0<=x<=1なら最大12段階で済み，
+    // すべての演算項を短く保てる。引数の縮小で平方根や全精度の丸めを導入しない。
+    while (x > anchor) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
+        x = (x - anchor) / (rational(1) + x * anchor);
+        ++multiples;
     }
+    auto result = series::oddPowerSeries(x, bits, true);
+    if (multiples) {
+        const auto base = series::oddPowerSeries(anchor, bits, true);
+        result.interval = add(result.interval,
+            multiply(base.interval, RealInterval::fromRational(
+                Rational{BigInt::fromUnsigned(multiples)}, bits), bits), bits);
+        result.termsUsed = checkedPrecisionAdd(result.termsUsed, base.termsUsed,
+            "Certified atan term count is too large");
+    }
+    return result;
 }
 
-[[nodiscard]] PointAtanResult encloseAtanPointPositive(
-    const Rational& x,
-    std::size_t precisionBits) {
-    if (x < rational(0))
-        throw std::invalid_argument("Positive atan reducer received a negative argument");
+[[nodiscard]] PointAtanResult encloseAtanDyadic(const numeric::BigFloat& value, std::size_t bits) {
+    PointAtanResult result{RealInterval::fromRational(rational(0), bits), 0};
+    // atan(v)-atan(u)=atan((v-u)/(1+uv))を使う。各分割値は正で0<=u<=v<=1なので，
+    // 主値の角度の折り返しは生じない。
+    series::dyadicChunks(value, [&](const auto& previous, const auto& next, const auto& delta) {
+        const Rational t = previous.isZero() ? next.toRational()
+            : delta.toRational() / (rational(1) + previous.toRational() * next.toRational());
+        const auto piece = previous.isZero() ? encloseAtanShortRational(t, bits)
+            : series::oddPowerSeries(t, bits, true);
+        result.interval = add(result.interval, piece.interval, bits);
+        result.termsUsed = checkedPrecisionAdd(result.termsUsed, piece.termsUsed,
+            "Certified atan term count is too large");
+    });
+    return result;
+}
 
-    // x > 1 では atan(x) = Pi/2 - atan(1/x)。
-    // これで残る引数は (0,1]。Piもcertified intervalなので、変換自体に
-    // machine constantを一切持ち込まない。
+[[nodiscard]] PointAtanResult encloseAtanFastPoint(const Rational& x, std::size_t bits) {
+    const auto workBits = checkedPrecisionAdd(bits, 40, "Certified atan precision is too large");
+    if (series::isDyadic(x)) {
+        auto result = encloseAtanDyadic(series::exactDyadic(x), workBits);
+        result.interval = result.interval.roundedOutward(bits);
+        return result;
+    }
+    const auto input = RealInterval::fromRational(x, workBits);
+    auto result = encloseAtanDyadic(input.lower(), workBits);
+    // atan'<=1を使い，二進有理数ではない厳密な入力も中心値への置換なしで包含する。
+    const auto width = numeric::subtract(input.upper(), input.lower(), workBits,
+        numeric::RoundingMode::TowardPositive);
+    result.interval = add(result.interval, RealInterval{numeric::BigFloat{}, width}, workBits)
+        .roundedOutward(bits);
+    return result;
+}
+
+[[nodiscard]] PointAtanResult encloseAtanPointPositive(const Rational& x, std::size_t bits) {
     if (x > rational(1)) {
-        const auto reciprocal = encloseAtanPointPositive(rational(1) / x, precisionBits);
-        const CertifiedConstantResult pi = enclosePi(checkedPrecisionAdd(
-            precisionBits, 16, "Certified atan Pi precision is too large"));
-        const Rational piLowerHalf = pi.interval.lower().toRational() / rational(2);
-        const Rational piUpperHalf = pi.interval.upper().toRational() / rational(2);
-        return PointAtanResult{
-            piLowerHalf - reciprocal.upper,
-            piUpperHalf - reciprocal.lower,
-            reciprocal.termsUsed + pi.termsUsed
-        };
+        const auto reciprocal = encloseAtanPointPositive(rational(1) / x, bits);
+        const auto pi = enclosePi(checkedPrecisionAdd(bits, 16, "Certified atan Pi precision is too large"));
+        const auto halfPi = multiply(pi.interval, RealInterval::fromRational(rational(1, 2), bits), bits);
+        return {subtract(halfPi, reciprocal.interval, bits),
+            checkedPrecisionAdd(reciprocal.termsUsed, pi.termsUsed, "Certified atan term count is too large")};
     }
-
-    // 0 <= x <= 1/2 ならそのまま高速な交代級数へ入れる。
+    if (bits >= 1024) {
+        if (x.numerator().bitLength() <= 16 && x.denominator().bitLength() <= 16)
+            return encloseAtanShortRational(x, bits);
+        return encloseAtanFastPoint(x, bits);
+    }
     if (x <= rational(1, 2))
-        return encloseAtanSeriesPositive(x, precisionBits);
-
-    // 1/2 < x <= 1 では加法定理
-    //
-    //   atan(x) = atan(1/2) + atan((x-1/2)/(1+x/2))
-    //
-    // を使う。変換後 t=(2x-1)/(x+2) は 0 < t <= 1/3 なので、両方のatanを
-    // |argument|<=1/2 の同じreference級数で評価できる。
-    const Rational half = rational(1, 2);
-    const Rational transformed = (x - half) / (rational(1) + x * half);
-    return addResults(
-        encloseAtanSeriesPositive(half, precisionBits),
-        encloseAtanSeriesPositive(transformed, precisionBits));
+        return series::oddPowerSeries(x, bits, true);
+    const auto half = rational(1, 2);
+    const auto transformed = (x - half) / (rational(1) + x * half);
+    const auto a = series::oddPowerSeries(half, bits, true);
+    const auto b = series::oddPowerSeries(transformed, bits, true);
+    return {add(a.interval, b.interval, bits),
+        checkedPrecisionAdd(a.termsUsed, b.termsUsed, "Certified atan term count is too large")};
 }
 
-[[nodiscard]] PointAtanResult encloseAtanPoint(
-    const Rational& x,
-    std::size_t precisionBits) {
-    if (x < rational(0))
-        return negateResult(encloseAtanPointPositive(-x, precisionBits));
-    return encloseAtanPointPositive(x, precisionBits);
+[[nodiscard]] PointAtanResult encloseAtanPoint(const Rational& x, std::size_t bits) {
+    if (x < rational(0)) {
+        auto result = encloseAtanPointPositive(-x, bits);
+        result.interval = negate(result.interval);
+        return result;
+    }
+    return encloseAtanPointPositive(x, bits);
 }
-
 } // namespace
 
-CertifiedAtanResult encloseAtan(
-    const RealInterval& input,
-    std::size_t precisionBits) {
+CertifiedAtanResult encloseAtan(const Rational& input, std::size_t precisionBits) {
     if (precisionBits == 0)
         throw std::invalid_argument("Certified atan precision must be at least one bit");
-
-    // atanは実数全体で厳密に単調増加。
-    // よって atan([a,b]) = [atan(a),atan(b)] を端点ごとのcertified enclosureで作れる。
-    const PointAtanResult lower = encloseAtanPoint(
-        input.lower().toRational(), precisionBits);
-    const PointAtanResult upper = encloseAtanPoint(
-        input.upper().toRational(), precisionBits);
-
-    return CertifiedAtanResult{
-        RealInterval::fromRationalBounds(lower.lower, upper.upper, precisionBits),
-        lower.termsUsed + upper.termsUsed
-    };
+    const auto result = encloseAtanPoint(input, checkedPrecisionAdd(precisionBits, 24,
+        "Certified atan precision is too large"));
+    return {result.interval.roundedOutward(precisionBits), result.termsUsed};
 }
 
+CertifiedAtanResult encloseAtan(const RealInterval& input, std::size_t precisionBits) {
+    if (precisionBits == 0)
+        throw std::invalid_argument("Certified atan precision must be at least one bit");
+    const auto workBits = checkedPrecisionAdd(precisionBits, 24, "Certified atan precision is too large");
+    const auto lower = encloseAtanPoint(input.lower().toRational(), workBits);
+    if (input.isPoint())
+        return {lower.interval.roundedOutward(precisionBits), lower.termsUsed};
+    const auto upper = encloseAtanPoint(input.upper().toRational(), workBits);
+    return {RealInterval{lower.interval.lower(), upper.interval.upper()}.roundedOutward(precisionBits),
+        checkedPrecisionAdd(lower.termsUsed, upper.termsUsed, "Certified atan term count is too large")};
+}
 } // namespace mmcal::approximation

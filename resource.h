@@ -1,13 +1,11 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ で生成されたインクルード ファイル。
 // cal.rc で使用
-//
 #define IDI_ICON1                       101
 #define IDI_ICON2                       102
 #define IDI_ICON3                       103
 
-// Next default values for new objects
-// 
+// 新しいオブジェクトに使用する既定値。
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        104

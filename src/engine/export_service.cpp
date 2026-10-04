@@ -714,9 +714,8 @@ Frame ExportService::exportGraphics(
         appendBackground(scene, request);
         appendGridAndAxes(scene, request);
 
-        // Build Cartesian functions together so the plot pipeline can refine
-        // their shared intersection anchors. Keep the resulting curve index
-        // aligned with each original object for its color and stacking order.
+        // 直交座標の函数を一括構築し，描画処理で交点の共有アンカーを精密化できるようにする。
+        // 曲線の添字を元の各オブジェクトに対応させ，色と重ね順を保つ。
         std::vector<plot::PlotRequest> functionRequests;
         std::vector<const ExportObject*> functionObjects;
         const auto xMinimum = session_.parseExpression(doubleSource(request.xMinimum));

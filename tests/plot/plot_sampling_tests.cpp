@@ -1641,7 +1641,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             deterministicPdf.creatorTool = "mmPlot 1.6.1";
             const auto brandedPdf = graphics::renderGraphics(
                 scene, graphics::GraphicsFormat::Pdf,
-                graphics::GraphicsRenderOptions{.pdf = deterministicPdf});
+                graphics::GraphicsRenderOptions{.raster = {}, .pdf = deterministicPdf});
             tests.expect(brandedPdf && brandedPdf.data
                     && brandedPdf.data->find("/Creator (mmPlot 1.6.1)") != std::string::npos
                     && brandedPdf.data->find("<xmp:CreatorTool>mmPlot 1.6.1</xmp:CreatorTool>") != std::string::npos

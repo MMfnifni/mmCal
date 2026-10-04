@@ -651,7 +651,7 @@ struct StirlingPlan final {
     RealInterval result = subtract(
         multiply(xMinusHalf, logX, workBits), x, workBits);
 
-    // 1/2 log(2 Pi)
+    // 定数項：1/2 log(2 Pi)。
     const RealInterval halfLogTwoPi = sharedHalfLogTwoPi
         ? sharedHalfLogTwoPi->roundedOutward(workBits)
         : multiply(
@@ -1002,7 +1002,7 @@ struct FresnelPair final {
             return pointFresnelAsymptoticPositive(x, precisionBits);
         }
         catch (const PrecisionInsufficient&) {
-            // Fixed-x asymptotics can fail a high-precision request.
+            // xを固定した漸近展開では，高精度の要求を満たせない場合がある。
         }
     }
     const auto shared = prepareFresnelSeries(x, precisionBits);
@@ -1240,7 +1240,7 @@ enum class LambertProductOrder {
     if (branch == 0) {
         if (target > rational(0)) {
             lower = rational(0);
-            // W_0(x) <= x for x>=0 because exp(W_0(x))>=1.
+            // x>=0ではexp(W_0(x))>=1なので，W_0(x)<=xである。
             upper = target;
         }
         else {
@@ -1251,8 +1251,8 @@ enum class LambertProductOrder {
     else if (branch == -1) {
         upper = rational(-1);
         lower = rational(-2);
-        // W_-1(x) -> -infinity as x -> 0-.  Find a certified left bracket by
-        // doubling its magnitude until f(lower)>target on the decreasing branch.
+        // x->0-でW_-1(x)->-infinityとなる。減少する分岐でf(lower)>targetになるまで下端の絶対値を倍
+        // 増し，保証された左側の境界を探す。
         for (std::size_t i = 0; i < 64; ++i) {
             consumeCertifiedWork();
             if (compareLambertProduct(lower, target, precisionBits)
@@ -1280,10 +1280,9 @@ enum class LambertProductOrder {
             throw PrecisionInsufficient{"Lambert W bisection did not converge"};
         const Rational midpoint = (lower + upper) / rational(2);
 
-        // Interval Newton: f'(w)=(1+w)exp(w) has a fixed sign on each branch.
-        // Intersecting the current bracket with m-f(m)/f'([l,u]) preserves the
-        // enclosed root. Close to the branch point the derivative can include
-        // zero; in that case a certified bisection supplies the next bracket.
+        // 区間Newton法ではf'(w)=(1+w)exp(w)の符号が各分岐で一定となる。
+        // 現在の区間とm-f(m)/f'([l,u])の共通部分は根を包含する。
+        // 分岐点の近くでは導函数が零を含み得るため，その場合は保証付き二分法で次の区間を得る。
         if (upper - lower < rational(1)
             && lower > rational(-1000) && upper < rational(1000)) {
             const RealInterval bracket = RealInterval::fromRationalBounds(
@@ -1320,7 +1319,7 @@ enum class LambertProductOrder {
                 upper = midpoint;
         }
         else {
-            // f is strictly decreasing on (-infinity,-1].
+            // fは(-infinity,-1]上で狭義単調減少である。
             if (order == LambertProductOrder::AboveTarget)
                 lower = midpoint;
             else
@@ -2193,15 +2192,15 @@ struct ReducedEllipticAmplitude final {
     const auto cosBox = encloseCosRadian(phi, bits).interval;
     const RealInterval sinSquared = multiply(sinBox, sinBox, bits);
     RealInterval sineOdd = sinBox;
-    RealInterval integral = exactInterval(phi, bits); // I_0(phi)=phi
+    RealInterval integral = exactInterval(phi, bits); // 初期項：I_0(phi)=phi。
     RealInterval sum = integral;
 
     const RealInterval mBox = exactInterval(m, bits);
     const RealInterval nBox = exactInterval(n, bits);
     RealInterval c = exactInterval(1, bits); // (1/2)_k/k!
-    RealInterval e = exactInterval(1, bits); // coefficients of sqrt(1-x)
+    RealInterval e = exactInterval(1, bits); // sqrt(1-x)の係数。
     RealInterval mPower = exactInterval(1, bits);
-    RealInterval q = exactInterval(1, bits); // Pi combined coefficient
+    RealInterval q = exactInterval(1, bits); // Piをまとめた係数。
 
     const Rational r = kind == EllipticSeriesKind::Pi
         ? (absM < absN ? absN : absM) : absM;
@@ -2566,7 +2565,7 @@ pointSineCosineIntegralAsymptoticPositive(
         const Rational ratio = unsignedRational(m + 1) / x;
         const RealInterval next = multiply(term, exactInterval(ratio, workBits), workBits);
         const Rational nextMagnitude = intervalAbsUpper(next, workBits);
-        RealInterval chi = (m & 1U) == 0 ? chiEven : chiOdd; // chi(m+2)
+        RealInterval chi = (m & 1U) == 0 ? chiEven : chiOdd; // 次の項：chi(m+2)。
         const Rational factorUpper = add(
             exactInterval(1, workBits), chi, workBits).upper().toRational();
         const Rational remainder = nextMagnitude * factorUpper;
@@ -2859,7 +2858,7 @@ pointSineCosineIntegralAsymptoticPositive(
         precisionBits, 20, "polylog near-one target precision is too large"));
 
     RealInterval result = exactInterval(0, workBits);
-    RealInterval powerOverFactorial = exactInterval(1, workBits); // mu^k/k!
+    RealInterval powerOverFactorial = exactInterval(1, workBits); // 級数項：mu^k/k!。
 
     // k=0,...,n-2: zeta(n-k)は通常のs>1 certified backendで独立に評価する。
     for (std::uint64_t k = 0; k + 1 < order; ++k) {
@@ -2906,7 +2905,7 @@ pointSineCosineIntegralAsymptoticPositive(
             workBits),
         workBits);
 
-    // k=n: zeta(0)=-1/2。
+    // k=nでの値：zeta(0)=-1/2。
     powerOverFactorial = multiply(
         powerOverFactorial,
         multiply(
@@ -3479,14 +3478,14 @@ private:
 }
 
 // branch point -1/e の局所座標 u=W+1 では
-//
+
 //   q = e z + 1 = (u-1)exp(u)+1 = u^2 A(u)/2,
 //   A(u) = sum_{m>=0} 2(m+1) u^m/(m+2)!.
-//
+
 // A(0)=1 なので p=sqrt(2q) を固定し，
-//
+
 //   u = +/- p / sqrt(A(u))
-//
+
 // と書けば branch point でも縮小写像が退化しない。sqrt(A) は1近傍だけを通るため，
 // q自体のsqrt branch cutを反復中に跨ぐ問題も避けられる。
 [[nodiscard]] ComplexInterval encloseLambertBranchFactor(
@@ -3532,8 +3531,7 @@ private:
         throw CertifiedBackendUnsupported{
             "Lambert W branch-point derivative requires |W+1| < 2/3"};
 
-    // A'(u)=sum b_j u^j, b_0=2/3,
-    // b_{j+1}/b_j=(j+3)/((j+1)(j+4)).
+    // 導函数の係数：A'(u)=sum b_j u^j，b_0=2/3，b_{j+1}/b_j=(j+3)/((j+1)(j+4))。
     ComplexInterval term = exactComplex(rational(2, 3), rational(0), precisionBits);
     ComplexInterval sum = term;
     const Rational ratioBound = rational(3, 4) * radius;
@@ -4529,7 +4527,7 @@ private:
     const ComplexInterval minusIz{
         workZ.imaginary(), negate(workZ.real())};
 
-    // DLMF 6.5.6: Ci(z)=-1/2(E1(i z)+E1(-i z)), |arg z|<Pi/2。
+    // DLMF 6.5.6の恒等式：Ci(z)=-1/2(E1(i z)+E1(-i z))，|arg z|<Pi/2。
     const auto positive = pointE1ComplexAsymptotic(iz, workBits);
     const auto negative = pointE1ComplexAsymptotic(minusIz, workBits);
     if (!positive || !negative)
@@ -4754,13 +4752,20 @@ struct ComplexFresnelPair final {
     // 入力の伝播に最大16bitを割き，残りを結果の有効精度として要求する。
     const Rational tolerance = binaryThreshold(
         precisionBits > 16 ? precisionBits - 16 : 1);
-    const auto componentTight = [&](const RealInterval& part) {
-        const Rational lower = part.lower().toRational();
-        const Rational upper = part.upper().toRational();
-        const Rational scale = std::max(absRational(lower), absRational(upper));
-        return upper - lower <= scale * tolerance;
-    };
-    return componentTight(value.real()) && componentTight(value.imaginary());
+    // 有効精度は複素数全体の大きさに対して測る。零中心の成分へ
+    // 成分単独の相対精度を要求すると，[-r,r]はどのr>0でも検査を
+    // 通れず，guardの再確保を繰り返してしまう。小成分の幅は保持し，
+    // 最終表示時のInformationEnclosure判定へ渡す。
+    const Rational scale = std::max({
+        absRational(value.real().lower().toRational()),
+        absRational(value.real().upper().toRational()),
+        absRational(value.imaginary().lower().toRational()),
+        absRational(value.imaginary().upper().toRational())});
+    const Rational realWidth = value.real().upper().toRational()
+        - value.real().lower().toRational();
+    const Rational imaginaryWidth = value.imaginary().upper().toRational()
+        - value.imaginary().lower().toRational();
+    return std::max(realWidth, imaginaryWidth) <= scale * tolerance;
 }
 
 [[nodiscard]] ComplexInterval rotateComplexQuarterTurns(
@@ -4894,11 +4899,9 @@ mapFresnelToAsymptoticWedge(
         "complex Fresnel asymptotic expansion exceeded the term limit"};
 }
 
-// DLMF 7.5.7-8: C+iS=(1+i)erf((1-i)sqrt(Pi)z/2)/2, together with
-// C-iS=(1-i)erf((1+i)sqrt(Pi)z/2)/2.  Evaluate erfc directly in the
-// right half-plane to avoid subtracting nearly equal large erf values.
-// The existing erfc selector uses a certified remainder for its asymptotic
-// expansion and a convergent integral when the asymptotic optimum is too wide.
+// DLMF 7.5.7-8のC+iS=(1+i)erf((1-i)sqrt(Pi)z/2)/2とC-iS=(1-i)erf((1+i)sqrt(Pi)z/2)/2を併用する。
+// 右半平面ではerfcを直接評価し，大きく近接したerf値の差を避ける。
+// 既存のerfc選択器は漸近展開の剰余を保証し，最適な漸近打切りでも区間が広すぎる場合は収束積分を使う。
 [[nodiscard]] std::optional<ComplexInterval> pointFresnelComplexViaErfc(
     const ComplexInterval& z,
     std::size_t precisionBits,
@@ -4973,9 +4976,9 @@ mapFresnelToAsymptoticWedge(
                     z, precisionBits, sineVariant))
                 return *viaErfc;
         } catch (const PrecisionInsufficient&) {
-            // A different sector or cancellation pattern can favor the entire series.
+            // 領域や相殺の形が異なる場合は，整函数の級数の方が適することがある。
         } catch (const CertifiedBackendUnsupported&) {
-            // The finite integral backend has a bounded work budget.
+            // 有限積分の計算基盤にも計算量の上限を設ける。
         }
     }
     const Rational qSquared = q * q;
@@ -5066,15 +5069,29 @@ mapFresnelToAsymptoticWedge(
     throw CertifiedBackendUnsupported{"complex Fresnel series did not converge within the term limit"};
 }
 
-// Evaluate a dyadic center and enclose the variation of the entire input box.
-// Propagating the box through an alternating series otherwise loses roughly
-// exp(Pi*|z|^2/2) to dependency, even though the true derivative only grows
-// as exp(Pi*|Re(z) Im(z)|).  Both bounds are rigorous; the latter keeps the
-// requested effective digits through angular regime changes.
+// 二進有理数の中心を評価し，入力長方形全体の変動を包含する。長方形を交代級数へ直接伝えると，
+// 区間依存性で概ねexp(Pi*|z|^2/2)の損失が生じるが，
+// 真の導函数の増大はexp(Pi*|Re(z) Im(z)|)程度である。両上界は厳密だが，
+// 後者なら角度領域の変化に対して要求された有効桁数を維持できる。
 [[nodiscard]] ComplexInterval encloseFresnelComplexBox(
     const ComplexInterval& input,
     std::size_t precisionBits,
     bool sineVariant) {
+    // entireな恒等式 C(iy)=i C(y)，S(iy)=-i S(y)を，軸がexactに
+    // 証明されたboxだけへ使う。丸めて0と表示される幅のある成分には
+    // 適用せず，証明済みの零成分を剰余のinflateで広げない。
+    if (input.imaginary().isPoint() && input.imaginary().lower().isZero()) {
+        const RealInterval value = sineVariant
+            ? encloseFresnelSReal(input.real(), precisionBits)
+            : encloseFresnelCReal(input.real(), precisionBits);
+        return ComplexInterval::fromReal(value);
+    }
+    if (input.real().isPoint() && input.real().lower().isZero()) {
+        const RealInterval value = sineVariant
+            ? negate(encloseFresnelSReal(input.imaginary(), precisionBits))
+            : encloseFresnelCReal(input.imaginary(), precisionBits);
+        return ComplexInterval{exactInterval(0, precisionBits), value};
+    }
     if (input.real().isPoint() && input.imaginary().isPoint())
         return pointFresnelComplex(input, precisionBits, sineVariant);
     const std::size_t bits = checkedAdd(
@@ -5098,12 +5115,11 @@ mapFresnelToAsymptoticWedge(
     const ComplexInterval center{
         RealInterval::point(centerX), RealInterval::point(centerY)};
     const ComplexInterval value = pointFresnelComplex(center, bits, sineVariant);
-    const ComplexInterval result = inflateComplex(
-        value, derivativeBound * radius, bits).roundedOutward(precisionBits);
-    if (!fresnelEnclosureIsTight(result, precisionBits))
-        throw PrecisionInsufficient{"complex Fresnel input box needs more precision",
-            PrecisionInsufficientKind::InputInformation};
-    return result;
+    // 中心の算法誤差はpoint backendで検査済みである。入力box自身の
+    // 幅はguardで狭まらないため，伝播した幅を捨てたり拒否したりせず，
+    // 最終化に渡して入力情報で支持できる桁数へ制限する。
+    return inflateComplex(value, derivativeBound * radius, bits)
+        .roundedOutward(precisionBits);
 }
 
 [[nodiscard]] ComplexInterval pointHypergeometric1F1Complex(
@@ -5311,7 +5327,7 @@ mapFresnelToAsymptoticWedge(
                 BigInt::fromUnsigned(static_cast<std::uint64_t>(2 * n))
                 * BigInt::fromUnsigned(static_cast<std::uint64_t>(2 * n - 1))};
         BigInt secPower{1};
-        secPower <<= n; // Re(z)>0 => sec(arg(z)/2)^(2n) <= 2^n.
+        secPower <<= n; // 右半平面ではRe(z)>0からsec(arg(z)/2)^(2n)<=2^nが従う。
         const Rational denominator = numeric::pow(stirlingLower, 2 * n - 1);
         const Rational bound = coefficient * Rational{secPower} / denominator;
         if (bound <= target) {
@@ -5919,8 +5935,8 @@ struct ComplexPsiPlan final {
 
             const Rational remainderExponent = sigma + Rational{BigInt::fromUnsigned(
                 static_cast<std::uint64_t>(2 * k - 1))};
-            // Euler-Maclaurin remainder integral requires Re(s)+2k-1>0.
-            // Critical stripではkを増やせば満たせるため，Re(s)>1という人工境界は不要。
+            // Euler-Maclaurinの剰余積分にはRe(s)+2k-1>0が必要である。
+            // 臨界帯でもkを増やせば満たせるため，Re(s)>1という人工的な境界は不要である。
             if (remainderExponent <= rational(0))
                 continue;
 
@@ -6769,7 +6785,7 @@ RealInterval encloseCosineIntegralCiPositive(
     const Rational upper = input.upper().toRational();
     RealInterval value = pointCosineIntegralCiPositive(lower, workBits);
     const Rational width = upper - lower;
-    // |Ci'(x)|=|cos(x)/x|<=1/lower on a positive interval.
+    // 正の区間では|Ci'(x)|=|cos(x)/x|<=1/lowerである。
     if (!width.isZero())
         value = add(value,
             symmetricError(width / lower, workBits), workBits);

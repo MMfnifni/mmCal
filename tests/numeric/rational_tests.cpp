@@ -2,6 +2,7 @@
 #include "rational_tests.hpp"
 
 #include "numeric/rational.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "test_framework.hpp"
 
 #include <cstdint>
@@ -41,6 +42,21 @@ void testParsing(TestRunner& tests) {
     tests.expectThrows<std::invalid_argument>(
         [] { (void)Rational::parse("1.2.3"); },
         "Rational rejects multiple radix points");
+
+    bool decimalReductionMatches = true;
+    for (std::size_t digits = 0; digits < 30; ++digits) {
+        const auto denominator = numeric::pow(BigInt{10}, digits);
+        for (const std::int64_t coefficient : {-1000, -125, -10, -1, 0, 1, 4, 5, 25, 125, 1000})
+            decimalReductionMatches = decimalReductionMatches
+                && Rational::fromDecimalCoefficient(BigInt{coefficient}, digits)
+                    == Rational{BigInt{coefficient}, denominator};
+        const auto powers = numeric::pow(BigInt{5}, digits + 5) * (BigInt{1} << (digits + 2));
+        decimalReductionMatches = decimalReductionMatches
+            && Rational::fromDecimalCoefficient(-powers, digits)
+                == Rational{-powers, denominator};
+    }
+    tests.expect(decimalReductionMatches,
+        "Rational decimal coefficient reduction matches canonical normalization for signs, zero and powers of two and five");
 }
 
 void testArithmetic(TestRunner& tests) {

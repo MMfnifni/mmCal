@@ -4,11 +4,16 @@
 #include "error/error_message.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
+#include "approximation/certified_evaluator.hpp"
+#include "approximation/expression_interval.hpp"
+#include "approximation/interval_math.hpp"
 #include "linear_algebra/exact_lll.hpp"
+#include "linear_algebra/approximate_matrix.hpp"
 #include "linear_algebra/fraction_free_elimination.hpp"
 #include "linear_algebra/modular_linear_algebra.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rational.hpp"
+#include "numeric/approximation_quality.hpp"
 #include "test_framework.hpp"
 
 #include <cstddef>
@@ -245,6 +250,49 @@ void runLinearAlgebraTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "madd[{{1,2},{3,4}},{{5,6},{7,8}}]"),
         std::string{"{{6, 8}, {10, 12}}"},
         "Linear algebra: matrix addition is exact");
+    const auto mixedAddition = session.evaluate(
+        "madd[{{N[sqrt[2],20],sqrt[3]},{Pi,N[E,8]}},"
+        "{{sqrt[3],N[sqrt[2],30]},{N[Pi,20],E}}]");
+    tests.expect(mixedAddition.isArray()
+            && mixedAddition.asArray().shape == std::vector<std::size_t>{2,2},
+        "mixed matrix addition preserves the dense matrix shape");
+    if (mixedAddition.isArray()) {
+        for (std::size_t index = 0; index < mixedAddition.asArray().size(); ++index) {
+            const auto value = mixedAddition.asArray().element(index);
+            const std::size_t cap = index == 1 ? 30 : index == 3 ? 8 : 20;
+            tests.expect(value.isDecimalApproximation()
+                    && value.asDecimalApproximation().hasRigorousEnclosure()
+                    && numeric::precisionDigits(value.asDecimalApproximation()) <= cap,
+                "mixed matrix addition computes each leaf with its own input precision");
+        }
+    }
+    for (const std::string_view expression : {
+            "cross[N[{1/3,2/3,4/3},20],{sqrt[2],Pi,E}]",
+            "outer[{N[1/3,20],N[sqrt[2],20]},{Pi,N[E,8]}]",
+            "{N[sqrt[2],20],Pi}+{sqrt[3],N[E,8]}",
+            "sqrt[3]*{N[sqrt[2],20],N[Pi,8]}",
+            "{N[sqrt[2],20],N[Pi,8]}/sqrt[3]"}) {
+        const auto value = session.evaluate(expression);
+        tests.expect(value.isArray(), "mixed vector arithmetic returns a dense Array");
+        if (value.isArray())
+            for (std::size_t index = 0; index < value.asArray().size(); ++index)
+                tests.expect(value.asArray().element(index).isDecimalApproximation(),
+                    "mixed vector arithmetic materializes numerical components without outer N");
+    }
+    tests.expectEqual(eval(session, "dimensions[madd[zeros[0,3],zeros[0,3]]]+{0,0}"),
+        std::string{"{0, 3}"},
+        "numerical matrix composition retains a known empty axis");
+    const auto cancelledCross = session.evaluate(
+        "cross[N[{1,2,3},20],N[{1,2,3},20]]");
+    if (cancelledCross.isArray())
+        for (std::size_t index = 0; index < cancelledCross.asArray().size(); ++index) {
+            const auto value = cancelledCross.asArray().element(index);
+            tests.expect(value.isDecimalApproximation()
+                    && value.asDecimalApproximation().certifiedEnclosureIsPoint()
+                    && !value.asDecimalApproximation().informationEnclosureIsPoint()
+                    && numeric::precisionDigits(value.asDecimalApproximation()) == 0,
+                "cancelled approximate cross products keep finite uncertainty instead of proving an exact zero");
+        }
     tests.expectEqual(eval(session, "dot[{{1,2},{3,4}},{{5,6},{7,8}}]"),
         std::string{"{{19, 22}, {43, 50}}"},
         "Linear algebra: matrix multiplication is exact through dot");
@@ -497,6 +545,106 @@ void runLinearAlgebraTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "matrixRank[N[{{Pi,2Pi},{1,2}},12]]"),
         std::string{"matrixRank[{{3.14159265359, 6.28318530718}, {1.0, 2.0}}]"},
         "Linear algebra: approximate matrixRank does not invent a rank-deficiency threshold");
+    {
+        kernel::KernelSession bounded;
+        auto limits = bounded.evaluationLimits();
+        limits.maxCertifiedRefinements = 100;
+        bounded.setEvaluationLimits(limits);
+        tests.expectEqual(eval(bounded, "matrixRank[N[{{2,1},{1,3}},8]]"),
+            std::string{"2"}, "Linear algebra: a finite input box proves full rank without recovering exact truth");
+        tests.expectEqual(eval(bounded, "rref[N[{{2,1},{1,3}},8]]"),
+            std::string{"{{1.0, 0.0}, {0.0, 1.0}}"},
+            "Linear algebra: proven pivot normalization preserves exact eliminated columns");
+        tests.expectEqual(eval(bounded, "dimensions[nullSpace[N[{{2,1},{1,3}},8]]]"),
+            std::string{"{0, 2}"}, "Linear algebra: finite full rank connects to an empty null space with its shape");
+        tests.expectEqual(eval(bounded, "matrixRank[{{N[0,8],1},{N[2,8],3}}]"),
+            std::string{"2"}, "Linear algebra: an uncertain leading zero uses another information-proven pivot");
+        tests.expectEqual(eval(bounded, "at[luDecomposition[{{N[0,8],1},{N[2,8],3}}],0]"),
+            std::string{"{{0, 1}, {1, 0}}"},
+            "Linear algebra: finite LU uses a certified row permutation rather than the displayed zero");
+        for (const std::string_view f : {"luDecomposition", "qrDecomposition"}) {
+            const auto value = bounded.evaluate(std::string{f} + "[N[{{2,1},{1,3}},8]]");
+            tests.expect(value.isArray() && bounded.diagnostics().empty(),
+                "Linear algebra: finite LU and QR infer precision in ordinary evaluation");
+            bool capped = value.isArray();
+            if (value.isArray()) {
+                for (std::size_t i = 0; i < value.asArray().size(); ++i) {
+                    const auto item = value.asArray().element(i);
+                    if (item.isDecimalApproximation())
+                        capped = capped && item.asDecimalApproximation().hasRigorousEnclosure()
+                            && numeric::requestedDigitCap(item.asDecimalApproximation()) <= 8;
+                }
+            }
+            tests.expect(capped, "Linear algebra: finite decomposition factors retain rigorous input-limited quality");
+            bool structural = value.isArray();
+            if (value.isArray()) {
+                const auto& packed = value.asArray();
+                if (f == "luDecomposition") {
+                    for (std::size_t i = 0; i < 4; ++i)
+                        structural = structural && packed.element(i).isNumber();
+                    structural = structural && packed.element(4).isNumber()
+                        && packed.element(5).isNumber() && packed.element(7).isNumber()
+                        && packed.element(10).isNumber();
+                }
+                else {
+                    structural = structural && packed.element(6).isNumber()
+                        && packed.element(6).asNumber().isZero();
+                }
+            }
+            tests.expect(structural,
+                "Linear algebra: information-proven structural ones and zeros remain exact for later composition");
+        }
+        tests.expect(bounded.evaluate("qrDecomposition[{{N[0,8],1},{N[2,8],3}}]").isCall(),
+            "Linear algebra: QR retains an input box whose Householder phase crosses zero");
+        const std::string ambiguous = "{{N[1,5],N[1,5]},{N[1,5],N[1+1/10^10,5]}}";
+        for (const std::string_view f : {"luDecomposition", "inverse", "rref", "matrixRank", "nullSpace"}) {
+            tests.expect(bounded.evaluate(std::string{f} + "[" + ambiguous + "]").isCall()
+                    && bounded.lastEvaluationUsage().certifiedRefinements < 100,
+                "Linear algebra: ambiguous finite pivots stay held without futile guard refinement");
+        }
+
+        // 独立した区間の復元でPA=LUとQ*R=Aの両方を確認する。表示桁ではなく，
+        // 各因子の情報区間を使う。
+        const auto input = bounded.evaluate("N[{{2,1},{1,3}},8]");
+        approximation::CertifiedEvaluator certified{bounded.builtinRegistry(),
+            bounded.mathRegistry(), bounded.angleSemantics()};
+        const auto information = [&](const expression::Expr& e) {
+            return *approximation::encloseComplexExpression(e, 128, certified,
+                approximation::CertifiedEvaluator::EnclosureKind::Information);
+        };
+        for (const bool lu : {true, false}) {
+            const auto factors = bounded.evaluate(lu
+                ? "luDecomposition[N[{{2,1},{1,3}},8]]"
+                : "qrDecomposition[N[{{2,1},{1,3}},8]]");
+            bool reconstructed = factors.isArray();
+            if (factors.isArray()) {
+                const auto& a = factors.asArray();
+                for (std::size_t row = 0; row < 2; ++row) {
+                    for (std::size_t col = 0; col < 2; ++col) {
+                        auto sum = approximation::ComplexInterval::fromReal(
+                            approximation::RealInterval::fromRational(Rational{}, 128));
+                        for (std::size_t k = 0; k < 2; ++k)
+                            sum = approximation::add(sum, approximation::multiply(
+                                information(a.element((lu ? 4 : 0) + row * 2 + k)),
+                                information(a.element((lu ? 8 : 4) + k * 2 + col)), 128), 128);
+                        const auto original = information(input.asArray().element(row * 2 + col));
+                        reconstructed = reconstructed && sum.real().lower() <= original.real().lower()
+                            && sum.real().upper() >= original.real().upper()
+                            && sum.imaginary().containsZero();
+                    }
+                }
+            }
+            tests.expect(reconstructed,
+                "Linear algebra: finite LU and QR information enclosures reconstruct the complete source box");
+        }
+        const auto verified = expression::Expr{numeric::DecimalApproximation::fromRealSignificant(
+            numeric::RealNumber{Rational{BigInt{2}}}, 8).asVerifiedApproximation()};
+        const expression::Expr verifiedMatrix = expression::Expr::array({1, 1}, {verified});
+        tests.expect(!linear_algebra::approximateMatrixRank(std::span{&verifiedMatrix, 1},
+                bounded.builtinRegistry(), bounded.mathRegistry(), bounded.angleSemantics(),
+                approximation::ApproximationContext{8}),
+            "Linear algebra: residual-verified values cannot supply a certified pivot enclosure");
+    }
     const std::string finiteNearSingular =
         "{{N[1,5],N[1,5]},{N[1,5],N[1+1/10^10,5]}}";
     tests.expectEqual(eval(session, "matrixRank[" + finiteNearSingular + "]"),
@@ -543,8 +691,21 @@ void runLinearAlgebraTests(TestRunner& tests) {
         "Linear algebra: numerical reduced SVD reconstructs a wide matrix");
     tests.expectEqual(eval(session,
         "N[dot[at[svd[{{1,I},{0,1}}],0],dot[at[svd[{{1,I},{0,1}}],1],conjugateTranspose[at[svd[{{1,I},{0,1}}],2]]]],8]"),
-        std::string{"{{1.0, 1.0I}, {0.0I, 1.0}}"},
-        "Linear algebra: complex numerical SVD reconstructs A with V Hermitian-transposed");
+        std::string{"{{1.0, 0.0+1.0I}, {0.0+0.0I, 1.0+0.0I}}"},
+        "Linear algebra: complex numerical SVD reconstruction retains its uncertain zero components");
+    {
+        const auto reconstructed = session.evaluate(
+            "N[dot[at[svd[{{1,2},{3,4},{5,6}}],0],dot[at[svd[{{1,2},{3,4},{5,6}}],1],transpose[at[svd[{{1,2},{3,4},{5,6}}],2]]]],8]");
+        bool verified = reconstructed.isArray();
+        if (reconstructed.isArray())
+            for (std::size_t i = 0; i < reconstructed.asArray().size(); ++i) {
+                const auto e = reconstructed.asArray().element(i);
+                verified = verified && e.isDecimalApproximation()
+                    && !e.asDecimalApproximation().hasRigorousEnclosure();
+            }
+        tests.expect(verified,
+            "Linear algebra: dot must not promote residual-verified SVD factors to rigorous enclosures");
+    }
     tests.expectEqual(eval(session, "conditionNumber[{{3,0},{0,4}}]"),
         std::string{"4/3"},
         "Linear algebra: conditionNumber preserves exact diagonal singular values");

@@ -36,12 +36,11 @@ struct SeriesData final {
     SeriesData data,
     const evaluation::BuiltinRegistry& builtins);
 
-// SeriesData: truncated Taylor/Laurent/Puiseux series arithmetic。
-// 四則・整数冪に加え，exp/log/sin/cos/sinh/cosh，principal sqrt / exact有理冪，
-// erf/Si/Ei/Ciの局所展開をTPSA係数漸化式・primitive compositionで扱う。
-// logはprincipal branch上で展開中心の正則性を証明できる場合だけ展開し，
-// 非整数冪もprincipal branch上の正則性を証明できる場合だけ展開する。
-// direct trigはsession angle modeと明示Rad/Deg/Gradを同じ意味論で扱う。
+// SeriesDataは打切ったTaylor・Laurent・Puiseux級数の演算を扱う。四則と整数冪に加え，
+// exp/log/sin/cos/sinh/cosh，主値平方根と厳密な有理数冪，
+// erf/Si/Ei/Ciの局所展開をTPSAの係数漸化式と原始函数の合成で扱う。logと非整数冪は，
+// 主値の分岐で展開中心の正則性を証明できる場合だけ展開する。
+// 三角函数はセッションの角度モードと明示的なRad/Deg/Gradを同じ意味で扱う。
 [[nodiscard]] std::optional<expression::Expr> seriesExpression(
     const expression::Expr& expression,
     const expression::Symbol& variable,
@@ -75,6 +74,12 @@ struct SeriesData final {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const mathematics::AssumptionSet& assumptions = {});
+
+// Taylor級数専用の密なベクトル。零始まりの添字kに局所変数t^kの係数を置く。
+// Laurent・Puiseux・非零の対数層では，指数を消さずnulloptを返す。
+[[nodiscard]] std::optional<expression::Expr> seriesCoefficients(const SeriesData& series);
+// 全保持層を，{局所指数，対数の冪，係数}の疎な行として返す。
+[[nodiscard]] expression::Expr seriesTerms(const SeriesData& series);
 
 [[nodiscard]] expression::Expr normalSeriesExpression(
     const SeriesData& series,

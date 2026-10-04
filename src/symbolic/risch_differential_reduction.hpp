@@ -47,8 +47,7 @@ struct DifferentialPolynomialClassification final {
 };
 
 struct DifferentialNormalReduction final {
-    // numerator/f^originalPower = sum D(B_i/f^power_i)
-    //                               + squareFreeNumerator/f。
+    // 簡約の恒等式：numerator/f^originalPower=sum D(B_i/f^power_i)+squareFreeNumerator/f。
     std::vector<std::pair<DifferentialPolynomial, std::size_t>> rationalTerms;
     DifferentialPolynomial squareFreeNumerator;
     std::size_t steps = 0;

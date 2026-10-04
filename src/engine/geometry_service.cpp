@@ -466,9 +466,8 @@ void writeGeometryValue(
         {std::move(numerator), std::move(denominator)});
 }
 
-// PlotAnalysis has already split each proven step boundary into continuous intervals.
-// Evaluate step subexpressions at a point inside one interval before taking its endpoint
-// limit: substituting the boundary itself would turn floor[x] at 0 into 0 on BOTH sides.
+// PlotAnalysisは証明された段差の境界で連続区間へ分割済みである。端点の極限を取る前に，
+// 各区間の内部で段差式を評価する。境界自体を代入すると，零でのfloor[x]が左右とも零になってしまう。
 [[nodiscard]] std::optional<Expr> freezeStepsOnInterval(
     const Expr& expression, const expression::Symbol& variable,
     const Expr& interior, kernel::KernelSession& kernel) {
@@ -781,9 +780,8 @@ void appendVisiblePoint(
     return kernel.parseExpression(finiteDoubleSource(value));
 }
 
-// Feature queries are deliberately bounded to the visible plot.  A singleton is an
-// isolated *domain* point only if no other interval approaches the same abscissa;
-// this excludes ordinary jump endpoints such as floor[x].
+// 特徴点の問合せは表示範囲に限定する。同じ横座標へ近づく別の区間がない場合だけ，
+// 一点の集合を定義域の孤立点とする。floor[x]などの通常の跳躍端点は除外する。
 [[nodiscard]] std::vector<geometry::GeometryValue> formulaFeaturePoints(
     kernel::KernelSession& kernel,
     std::string_view source,
@@ -834,9 +832,8 @@ void appendVisiblePoint(
                                 && other.kind == plot::PlotLandmarkKind::VerticalAsymptote
                                 && other.confidence == plot::PlotLandmarkConfidence::Proven;
                         })) {
-                    // Composite expressions such as 1/x+100 may retain a proven
-                    // undefined cut without a dedicated Pole landmark. Prove at
-                    // least one divergent one-sided limit before adding its line.
+                    // 1/x+100などの複合式は，専用のPole特徴点がなくても未定義な境界を保持する場合が
+                    // ある。線を追加する前に，少なくとも片側の極限の発散を証明する。
                     for (const auto direction : {
                             symbolic::LimitDirection::Left, symbolic::LimitDirection::Right}) {
                         try {
@@ -887,8 +884,8 @@ void appendVisiblePoint(
                     {x, integerExpression(0)}, {x, integerExpression(1)}});
             }
             else {
-                // A finite value at an undefined abscissa is not automatically a
-                // hole: require matching proven one-sided limits, and reject poles.
+                // 未定義の横座標で有限値が得られただけでは穴としない。
+                // 証明された左右極限の一致を要求し，極は除外する。
                 if (std::any_of(analysis.landmarks.begin(), analysis.landmarks.end(),
                         [&](const plot::PlotLandmark& other) {
                             return other.position == landmark.position
@@ -934,8 +931,8 @@ void appendVisiblePoint(
         }
         if (operation == GeometryQueryOperation::FormulaAsymptote
             && points.size() < maximumCandidates) {
-            // A line y=m*x+b is an asymptote only when BOTH limits exist as finite
-            // real values.  A finite-window fit would misclassify e.g. sin[x].
+            // y=m*x+bを漸近線とするには，両方の極限が有限な実数として存在する必要がある。
+            // 有限の表示範囲への近似ではsin[x]などを誤判定する。
             const auto finiteLimit = [&](const Expr& target, const Expr& destination)
                 -> std::optional<Expr> {
                 try {
@@ -1012,13 +1009,13 @@ void appendVisiblePoint(
         incomplete = analysis.domain.coverage != plot::PlotDomainCoverage::Complete
             || analysis.samplingSafety != plot::PlotSamplingSafety::Safe;
         if (incomplete)
-            return points; // A partial step decomposition cannot prove an entire side is continuous.
+            return points; // 部分的な段差の分解では，片側全体の連続性を証明できない。
         for (const auto& landmark : analysis.landmarks) {
             if (cancellation.cancellationRequested())
                 break;
-            // Composite step expressions are marked Candidate by PlotAnalysis:
-            // multiplying by zero may erase the jump.  The two computed limits
-            // below, rather than the landmark confidence, decide whether it exists.
+            // 複合した段差式はPlotAnalysisでCandidateとされる。
+            // 零との積で跳躍が消える場合があるため，特徴点の確度ではなく，
+            // 以下の二つの極限で跳躍の有無を決める。
             if (landmark.kind != plot::PlotLandmarkKind::JumpDiscontinuity)
                 continue;
             const Expr x = kernel.evaluate(formatting::formatExpr(landmark.position));
@@ -1063,12 +1060,12 @@ void appendVisiblePoint(
             const auto left = sideLimit(true);
             const auto right = sideLimit(false);
             if (!left || !right)
-                continue; // A viewport endpoint alone cannot establish a two-sided jump.
+                continue; // 表示範囲の端点だけでは両側の跳躍を確定できない。
             const auto difference = kernel.evaluate(formatting::formatExpr(
                 exactSubtract(*left, *right, kernel.builtinRegistry())));
             const auto separation = approximateReal(difference, kernel);
             if (!separation || *separation == 0.0)
-                continue; // Tangential integer crossings can be split without a jump.
+                continue; // 整数を接するように通過する点は，跳躍なしでも分割される場合がある。
             const auto appendLimit = [&](const Expr& y) {
                 if (points.size() >= maximumCandidates) {
                     incomplete = true;
@@ -1089,7 +1086,7 @@ void appendVisiblePoint(
             };
             appendLimit(*left);
             appendLimit(*right);
-            // sign[x] is defined at the boundary at a third ordinate. Preserve it.
+            // sign[x]は境界で左右とは異なる第三の縦座標を持つため，その値を維持する。
             Expr atPoint = symbolic::substituteSymbol(expression, variable, x);
             try {
                 atPoint = kernel.evaluate(formatting::formatExpr(atPoint));
@@ -1138,8 +1135,8 @@ void appendVisiblePoint(
         return points;
     }
 
-    // A rational quadratic has exactly one stationary point; its coordinates
-    // can be retained as rational expressions without any sampled refinement.
+    // 有理係数の二次式には停留点がちょうど一つあり，
+    // 標本点の精密化を行わず座標を有理式のまま保てる。
     const auto polynomial = symbolic::toExpressionPolynomial(
         expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
         kernel.angleSemantics(), {.maximumDegree = 2, .maximumTerms = 16});
@@ -1161,9 +1158,8 @@ void appendVisiblePoint(
         }
     }
 
-    // For low-degree rational polynomials, solving f'(x)=0 gives exact
-    // stationary abscissae.  The first nonzero higher derivative determines
-    // whether each root is a strict extremum or a stationary inflection.
+    // 低次数の有理係数多項式では，f'(x)=0を解いて停留点の厳密な横座標を得る。
+    // 最初の非零の高階導函数で，狭義の極値か停留変曲点かを判定する。
     const auto exactPolynomial = symbolic::toExpressionPolynomial(
         expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
         kernel.angleSemantics(), {.maximumDegree = 4, .maximumTerms = 24});
@@ -1242,8 +1238,8 @@ void appendVisiblePoint(
         }
     }
 
-    // Affine sin/cos and their positive integer powers have exact periodic
-    // extrema.  Even powers also have minima at the trigonometric zeros.
+    // 一次引数のsin/cosとその正整数冪は，厳密に周期的な極値を持つ。
+    // 偶数冪では三角函数の零点も極小点となる。
     {
         const auto& builtins = kernel.builtinRegistry();
         const Expr* base = &expression;
@@ -1340,8 +1336,8 @@ void appendVisiblePoint(
         }
     }
 
-    // Normal interactive plots skip extremum anchors.  Recompute them only for
-    // this explicit query; force sampling even for exact quadratic Bezier curves.
+    // 通常の対話的な描画では極値アンカーを省略する。この明示的な問合せでだけ再計算し，
+    // 厳密な二次Bezier曲線でも標本点を生成する。
     plot::PlotPipelineOptions options;
     options.forceSampledGeometry = true;
     options.preserveCurveIntersections = false;
@@ -1367,9 +1363,8 @@ void appendVisiblePoint(
     std::vector<double> acceptedX;
     for (const auto& segment : result.output->curves.front().segments) {
         const auto& samples = segment.samples;
-        // A closed endpoint of the true domain can be a one-sided local
-        // extremum (sqrt[x] at x=0).  Ignore viewport edges and partitions
-        // that touch another domain interval (for example, floor[x]).
+        // 実際の定義域の閉端点は，sqrt[x]のx=0のように片側の局所極値となる場合がある。
+        // 表示範囲の端や，floor[x]のように別の定義域区間に接する分割点は除く。
         const auto endpointExtremum = [&](bool lower) {
             if (samples.size() < 2)
                 return;
@@ -1410,8 +1405,8 @@ void appendVisiblePoint(
             if (!sample.finite()
                 || !plot::hasPlotPointTag(sample.tags, plot::PlotPointTag::LocalExtremum))
                 continue;
-            // The refined anchor sits between its original coarse neighbors.
-            // Require a strict turn to reject stationary inflections and plateaus.
+            // 精密化したアンカーは元の粗い隣接点の間にある。停留変曲点や平坦部を除くため，
+            // 傾きの向きの厳密な反転を要求する。
             const auto& left = samples[index - 1];
             const auto& right = samples[index + 1];
             if (!left.finite() || !right.finite())
@@ -2464,14 +2459,14 @@ void materializeLinearFunctionSolutions(
         }
         if (const auto* parallel = std::get_if<LinearParallelConstraint>(&constraint)) {
             if (parallel->direction.vertical)
-                return result; // vertical result cannot be represented as f(x)
+                return result; // 垂直な結果はf(x)として表せない。
             addEquation(exactSubtract(
                 slopeExpression, parallel->direction.slope, builtins));
             continue;
         }
         if (const auto* perpendicular = std::get_if<LinearPerpendicularConstraint>(&constraint)) {
             if (perpendicular->direction.vertical) {
-                addEquation(slopeExpression); // y=const
+                addEquation(slopeExpression); // 水平線：y=const。
             }
             else {
                 addEquation(exactAdd(
@@ -3054,7 +3049,7 @@ struct ExactCircleSystemResult final {
 // 同一の二次Functionへ異なる2点で接する場合だけ，一般Groebner系を一変数Kへ
 // 縮約する。返した候補は後段の共通validatorへ必ず通し，この関数自身は
 // support circle除外・dedup等の意味論を持たない。
-//
+
 // f(x)=a(x-s)^2+v とすると，二重接触円の中心は必ず (s,v+K) にあり，
 //   q^2 = K/a - 1/(2a^2),   r^2 = K/a - 1/(4a^2)
 // で接点は x=s±q。第三拘束はKだけの多項式へ変換できる。
@@ -4102,12 +4097,10 @@ Frame GeometryService::query(
                 || operation == GeometryQueryOperation::FormulaDiscontinuity
                 || operation == GeometryQueryOperation::FormulaAsymptote) {
                 if (incomplete)
-                    responseFlags |= 0x0008; // exact points, incomplete domain coverage
+                    responseFlags |= 0x0008; // 点は厳密だが，定義域の網羅は不完全である。
             }
             else if (approximate) {
-                responseFlags |= 0x0001; // bounded numeric refinement
-                // Finite sampling cannot prove there are no further extrema,
-                // even when the exact domain decomposition is complete.
+                responseFlags |= 0x0001; // 計算量を制限した数値的な精密化。厳密な定義域の分割が完全でも，有限の標本点からは他の極値がないことを証明できない。
                 responseFlags |= 0x0002;
             }
         }
@@ -4643,7 +4636,7 @@ Frame GeometryService::query(
                     return !numericCircleCandidateSideConditions(*loweredSystem, candidate, kernel_);
                 });
 
-                responseFlags |= 0x0001; // numeric preview
+                responseFlags |= 0x0001; // 数値によるプレビュー。
                 if (!numeric.complete)
                     responseFlags |= 0x0002;
                 if (numeric.degenerateFamilies)

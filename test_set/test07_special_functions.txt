@@ -1,11 +1,11 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test9_special_func.txt
-# ============================================================================
+# 旧ファイル：test9_special_func.txt。
+#
+#
 # @session
-# mmCal V1.5 special functions
+# mmCal V1.5の特殊函数。
 
 gamma[1]=>1
 gamma[5]=>24
@@ -32,7 +32,7 @@ risingfact[5,3]=>210
 gamma[0]=>DomainError
 beta[-1,2]=>DomainError
 
-# Fresnel integrals
+# Fresnel積分。
 fresnelc[0]==>0
 fresnels[0]==>0
 D[fresnelc[x],x]==>cos[Pi x^2/2 Rad]
@@ -40,14 +40,14 @@ D[fresnels[x],x]==>sin[Pi x^2/2 Rad]
 N[fresnelc[1],20]=>0.77989340037682282947
 N[fresnels[1],20]=>0.43825914739035476608
 
-# Confluent hypergeometric 1F1
+# 合流型超幾何函数1F1。
 hypergeometric1F1[0,3,2]==>1
 hypergeometric1F1[-2,3,2]==>0
 hypergeometric1F1[2,2,1]==>E
 D[hypergeometric1F1[1/6,7/6,x],x]==>hypergeometric1F1[7/6, 13/6, x]/7
 N[hypergeometric1F1[1/6,7/6,1],20]=>1.19206880798188830082
 
-# Gauss hypergeometric 2F1 / incomplete elliptic integrals
+# Gaussの超幾何函数2F1と不完全楕円積分。
 hypergeometric2F1[-2,1,3,1/2]==>17/24
 hypergeometric2F1[0,2,3,x]==>1
 D[hypergeometric2F1[1/2,1/3,5/4,x],x]==>2hypergeometric2F1[3/2, 4/3, 9/4, x]/15
@@ -62,7 +62,7 @@ N[ellipticF[1/2,1/3],20]=>0.50684775626543110920
 N[ellipticE[1/2,1/3],20]=>0.49331536201475850521
 N[ellipticPi[1/5,1/2,1/3],20]=>0.51520338216141386085
 
-# Exponential / sine / cosine / logarithmic integrals and polylogarithm
+# 指数・正弦・余弦・対数の積分函数と多重対数函数。
 Si[0]==>0
 Si[-1]==>-Si[1]
 polylog[0,x]==>x/(1-x)
@@ -84,7 +84,7 @@ N[li[2],20]=>1.04516378011749278484
 li[0]=>0
 N[polylog[2,1/2],20]=>0.58224052646501250590
 
-# Certified complex special-function evaluation
+# 複素特殊函数の保証付き評価。
 N[erf[1+I],20]=>1.3161512816979476449+0.19045346923783468628I
 N[Ei[1+I],20]=>1.7646259855638540684+2.3877698515105224193I
 N[Si[1+I],20]=>1.1042226582355817396+0.88245380500791774338I
@@ -104,7 +104,7 @@ N[fresnelc[7+I],20]=>10840706.412719365363+79376633.864722432483I
 N[fresnels[7+I],20]=>-79376633.364722432495+10840705.912719365365I
 N[hypergeometric1F1[1/2,5/4,1+I],20]=>1.2988692086674201067+0.72862412303674683434I
 
-# Zeta / digamma / trigamma / regularized incomplete Beta
+# Zeta，digamma，trigamma，正規化不完全Beta。
 zeta[0]==>-1/2
 zeta[-2]==>0
 zeta[2]==>Pi^2/6
@@ -126,7 +126,7 @@ ibeta[2,3,1/2]==>11/16
 N[ibeta[1/3,2/3,1/4],20]==>0.53302858123542523627
 ibeta[1,1,2]=>DomainError
 
-# Certified backend work-boundary regression
+# 保証付き計算基盤の計算量の境界の回帰検査。
 N[hypergeometric1F1[1/2,5/4,160],20]=>34978276269386186023000000000000000000000000000000000000000000000000
 N[hypergeometric1F1[1/2,5/4,161],20]=>94636147547763363460000000000000000000000000000000000000000000000000.0
 N[hypergeometric2F1[1/2,1/3,5/4,9/10],20]=>1.2540597304760187485
@@ -165,14 +165,14 @@ N[zeta[1/2+I],20]=>0.14393642707718906032-0.72209974353167308913I
 N[zeta[-3+I],20]=>0.014382512185224971007+0.010349659644311743514I
 N[ibeta[N[1/3,8],N[2/3,8],1/4],8]=>0.53302858
 
-# ============================================================================
-# Additional exact/complex special-function regressions
-# ============================================================================
+# 厳密値と複素数の特殊函数の追加回帰検査。
+#
+#
 # @session
-# Terminating hypergeometric series are exact polynomials independent of real/complex z dispatch.
+# 打切り超幾何級数は，zの実数・複素数の処理の振分けに依存しない厳密な多項式である。
 hypergeometric1F1[0,0,2+I]==>hypergeometric1F1[0, 0, 2+I]
 hypergeometric1F1[-1,3,2+I]==>1/3-I/3
 hypergeometric2F1[-1,2,3,2+I]==>-1/3-2I/3
 
-# Exact points on the 2F1 principal cut use the established principal convention.
+# 2F1の主値の分岐切断上の厳密な点には，既存の主値規約を使う。
 N[hypergeometric2F1[1/2,1/3,5/4,2],20]=>1.0930912348251107981-0.47781127033220940796I

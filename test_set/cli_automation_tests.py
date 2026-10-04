@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box contract tests for mmCal --eval/--batch automation modes."""
+"""mmCalの--eval/--batch自動実行モードの入出力契約を，外部から検査する。"""
 
 from __future__ import print_function
 

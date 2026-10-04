@@ -313,7 +313,7 @@ struct Failure final {
 }
 
 [[nodiscard]] GeneratedExpr generateFourierVector(std::mt19937_64& rng) {
-    // semantic fuzzerは1 caseをboundedに保つ。11/12点級のexact non-power-of-two FFTは
+    // 意味の検査用ファザーは一回の検査の計算量を制限する。11/12点級の2の冪でない長さの厳密なFFTは
     // cyclotomic式のfullSimplifyが秒単位になることがあり，専用FFT回帰/benchmarkで扱う。
     const std::size_t length = randomBetween(rng, 1, 10);
     std::string source = "{";

@@ -562,8 +562,8 @@ void refinePair(
         || phaseAssessment.needsRefinement
         || needsForcedRefinement(left, right, refinementSpan, context);
     if (!needsRefinement && context.directFresnel) {
-        // phi(x)/(2Pi)=x^2/4. Keep adjacent vertices within 1/8 turn
-        // independently of the vanishing Fresnel amplitude at large |x|.
+        // phi(x)/(2Pi)=x^2/4を使い，大きい|x|でFresnelの振幅が小さくなっても，
+        // 隣接する頂点を1/8周以内に保つ。
         const auto square = [](const BigFloat& value) {
             const auto exact = value.toRational();
             return exact * exact;
@@ -587,8 +587,8 @@ void refinePair(
         return;
     }
     if (!needsRefinement && context.directFresnel && leftView && rightView) {
-        // The phase bound already protects the oscillation. A midpoint whose
-        // deviation is far below the line tolerance need not be a vertex.
+        // 位相の上界で振動は既に保護されている。線の許容誤差より偏差が十分小さい中点は，
+        // 頂点にする必要がない。
         const auto middleView = context.transform.map(middle.x, middle.y);
         if (middleView && pointSegmentDistance(*middleView, *leftView, *rightView)
             <= context.options.chordToleranceMm * 0.15)
@@ -990,9 +990,8 @@ void refineLocalExtrema(
         CurveSample2D center = samples[candidate.centerIndex];
         CurveSample2D right = samples[candidate.centerIndex + 1];
 
-        // A certified phase stationary point already fixes the extremum parameter.
-        // Searching for the maximum of rounded ordinates would spend many expensive
-        // Fresnel evaluations and can even move away from the true stationary point.
+        // 保証された位相の停留点から，極値のパラメータは既に定まる。丸めた縦座標の最大値を探すと，
+        // 高価なFresnel評価を繰り返すうえ，真の停留点から離れる場合もある。
         if (hasPlotPointTag(center.tags, PlotPointTag::LocalExtremum)) {
             ++statistics.localExtrema;
             continue;
@@ -1103,9 +1102,8 @@ void insertFresnelStationarySamples(
     AdaptiveSamplingStatistics& statistics) {
     if (seeds.size() < 2)
         return;
-    // C'(x)=cos(Pi*x^2/2) and S'(x)=sin(Pi*x^2/2): exact extrema
-    // have x^2=2k+1 and x^2=2k respectively. The finite cap is a
-    // resource policy, not a claim that further stationary points do not exist.
+    // C'(x)=cos(Pi*x^2/2)，S'(x)=sin(Pi*x^2/2)より，厳密な極値はそれぞれx^2=2k+1，x^2=2kにある。
+    // 有限の上限は資源管理の方針であり，それ以降に停留点が存在しないという主張ではない。
     const auto maximumMagnitude = std::max(absolute(seeds.front().parameter),
         absolute(seeds.back().parameter));
     const auto squaredLimit = maximumMagnitude.toRational()

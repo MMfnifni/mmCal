@@ -1,11 +1,14 @@
 #include "risch_differential_equation.hpp"
 
 #include "numeric/big_int.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "numeric/rational.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -91,6 +94,22 @@ public:
 
     [[nodiscard]] std::size_t operations() const noexcept {
         return operations_;
+    }
+
+    [[nodiscard]] bool checkCoefficient(const RationalPolynomial& value) {
+        if (!consume())
+            return false;
+        if (value.degree() > options_.maximumRdeDegree) {
+            fail(RischFailure::DegreeLimit);
+            return false;
+        }
+        for (const Rational& coefficient : value.coefficients())
+            if (coefficient.numerator().bitLength() > options_.maximumIntermediateBits
+                || coefficient.denominator().bitLength() > options_.maximumIntermediateBits) {
+                fail(RischFailure::IntermediateBitLimit);
+                return false;
+            }
+        return true;
     }
 
 private:
@@ -258,10 +277,141 @@ struct PolynomialDivision final {
     return scalePolynomial(value, *inverse, budget);
 }
 
+using CoefficientRingPolynomial = std::vector<RationalPolynomial>;
+
+void primitiveCoefficientPart(CoefficientRingPolynomial& value, PrimitiveBudget& budget) {
+    while (value.size() > 1 && value.back().isZero())
+        value.pop_back();
+    RationalPolynomial content;
+    for (const RationalPolynomial& coefficient : value) {
+        if (coefficient.isZero())
+            continue;
+        content = content.isZero() ? monicRationalPolynomialExact(coefficient)
+            : gcdRationalPolynomialsMonic(content, coefficient);
+        if (!budget.checkCoefficient(content))
+            return;
+        if (content.degree() == 0)
+            break;
+    }
+    if (content.isZero())
+        return;
+    if (content.degree() != 0)
+        for (RationalPolynomial& coefficient : value) {
+            auto divided = divideRationalPolynomialsExactly(coefficient, content);
+            if (!divided) {
+                budget.fail(RischFailure::ExactDivisionFailed);
+                return;
+            }
+            coefficient = std::move(*divided);
+        }
+    BigInt commonDenominator{1};
+    for (const RationalPolynomial& coefficient : value)
+        for (const Rational& scalar : coefficient.coefficients())
+            commonDenominator = numeric::lcm(commonDenominator, scalar.denominator());
+    BigInt integerContent;
+    for (const RationalPolynomial& coefficient : value)
+        for (const Rational& scalar : coefficient.coefficients())
+            integerContent = numeric::gcd(integerContent,
+                (scalar.numerator() * (commonDenominator / scalar.denominator())).abs());
+    if (!integerContent.isZero()) {
+        const Rational scale{commonDenominator, integerContent};
+        for (RationalPolynomial& coefficient : value) {
+            coefficient = scaleRationalPolynomialExact(coefficient, scale);
+            if (!budget.checkCoefficient(coefficient))
+                return;
+        }
+    }
+}
+
+[[nodiscard]] CoefficientRingPolynomial clearCoefficientDenominators(
+    const DifferentialPolynomial& value, PrimitiveBudget& budget) {
+    RationalPolynomial commonDenominator{{one()}};
+    for (const RationalFunction& coefficient : value.coefficients()) {
+        const RationalPolynomial common = gcdRationalPolynomialsMonic(
+            commonDenominator, coefficient.denominator);
+        const auto quotient = divideRationalPolynomialsExactly(commonDenominator, common);
+        if (!quotient) {
+            budget.fail(RischFailure::ExactDivisionFailed);
+            return {};
+        }
+        commonDenominator = multiplyRationalPolynomialsExact(*quotient, coefficient.denominator);
+        if (!budget.checkCoefficient(commonDenominator))
+            return {};
+    }
+    CoefficientRingPolynomial result;
+    for (const RationalFunction& coefficient : value.coefficients()) {
+        const auto quotient = divideRationalPolynomialsExactly(commonDenominator, coefficient.denominator);
+        if (!quotient) {
+            budget.fail(RischFailure::ExactDivisionFailed);
+            return {};
+        }
+        result.push_back(multiplyRationalPolynomialsExact(coefficient.numerator, *quotient));
+        if (!budget.checkCoefficient(result.back()))
+            return {};
+    }
+    primitiveCoefficientPart(result, budget);
+    return result;
+}
+
+[[nodiscard]] DifferentialPolynomial fractionFreeGcd(
+    const DifferentialPolynomial& lhs, const DifferentialPolynomial& rhs,
+    PrimitiveBudget& budget) {
+    // Q[x][t]上の原始擬剰余を使い，通常の係数体での長除算で生じる大きなQ(x)の分母を避ける。
+    auto first = clearCoefficientDenominators(lhs, budget);
+    auto second = clearCoefficientDenominators(rhs, budget);
+    if (budget.failure() != RischFailure::None)
+        return {};
+    const auto zeroPolynomial = [](const CoefficientRingPolynomial& value) {
+        return value.size() == 1 && value.front().isZero();
+    };
+    while (!zeroPolynomial(second) && budget.failure() == RischFailure::None) {
+        while (!zeroPolynomial(first) && first.size() >= second.size()
+            && budget.failure() == RischFailure::None) {
+            const std::size_t shift = first.size() - second.size();
+            const RationalPolynomial common = gcdRationalPolynomialsMonic(first.back(), second.back());
+            const auto leftScale = divideRationalPolynomialsExactly(second.back(), common);
+            const auto rightScale = divideRationalPolynomialsExactly(first.back(), common);
+            if (!leftScale || !rightScale) {
+                budget.fail(RischFailure::ExactDivisionFailed);
+                return {};
+            }
+            for (RationalPolynomial& coefficient : first) {
+                coefficient = multiplyRationalPolynomialsExact(coefficient, *leftScale);
+                if (!budget.checkCoefficient(coefficient))
+                    return {};
+            }
+            for (std::size_t i = 0; i < second.size(); ++i) {
+                first[i + shift] = subtractRationalPolynomialsExact(first[i + shift],
+                    multiplyRationalPolynomialsExact(second[i], *rightScale));
+                if (!budget.checkCoefficient(first[i + shift]))
+                    return {};
+            }
+            primitiveCoefficientPart(first, budget);
+        }
+        std::swap(first, second);
+    }
+    if (budget.failure() != RischFailure::None)
+        return {};
+    std::vector<RationalFunction> coefficients;
+    for (const RationalPolynomial& coefficient : first)
+        coefficients.push_back(canonicalizeRationalFunction({coefficient, first.back()}));
+    DifferentialPolynomial result{std::move(coefficients)};
+    budget.check(result);
+    return result;
+}
+
 [[nodiscard]] DifferentialPolynomial gcdPolynomial(
     DifferentialPolynomial lhs,
     DifferentialPolynomial rhs,
     PrimitiveBudget& budget) {
+    if (lhs.isZero())
+        return monicPolynomial(rhs, budget);
+    if (rhs.isZero())
+        return monicPolynomial(lhs, budget);
+    if (lhs.degree() == 0 || rhs.degree() == 0)
+        return onePolynomial();
+    if (std::max(lhs.degree(), rhs.degree()) >= 3)
+        return fractionFreeGcd(lhs, rhs, budget);
     while (!rhs.isZero() && budget.failure() == RischFailure::None) {
         PolynomialDivision division = dividePolynomials(lhs, rhs, budget);
         if (!division.exact)
@@ -342,15 +492,17 @@ struct ExtendedGcd final {
 [[nodiscard]] DifferentialPolynomial totalDerivative(
     const DifferentialPolynomial& value,
     const RationalFunction& differentialCoefficient,
-    PrimitiveBudget& budget) {
+    PrimitiveBudget& budget,
+    DifferentialExtensionKind kind = DifferentialExtensionKind::Primitive) {
     std::vector<RationalFunction> coefficients(value.coefficients().size());
     for (std::size_t i = 0; i <= value.degree(); ++i) {
         coefficients[i] = addRationalFunctionsExact(
             coefficients[i],
             differentiateRationalFunctionExact(value.coefficient(i)));
         if (i != 0)
-            coefficients[i - 1] = addRationalFunctionsExact(
-                coefficients[i - 1],
+            coefficients[kind == DifferentialExtensionKind::Primitive ? i - 1 : i]
+                = addRationalFunctionsExact(
+                coefficients[kind == DifferentialExtensionKind::Primitive ? i - 1 : i],
                 multiplyRationalFunctionsExact(
                     constantFunction(Rational{BigInt::fromUnsigned(i)}),
                     multiplyRationalFunctionsExact(
@@ -561,11 +713,12 @@ squareFreeDecomposition(
 [[nodiscard]] DifferentialRationalFunction derivativeFunction(
     const DifferentialRationalFunction& value,
     const RationalFunction& differentialCoefficient,
-    PrimitiveBudget& budget) {
+    PrimitiveBudget& budget,
+    DifferentialExtensionKind kind = DifferentialExtensionKind::Primitive) {
     const DifferentialPolynomial numeratorDerivative = totalDerivative(
-        value.numerator, differentialCoefficient, budget);
+        value.numerator, differentialCoefficient, budget, kind);
     const DifferentialPolynomial denominatorDerivative = totalDerivative(
-        value.denominator, differentialCoefficient, budget);
+        value.denominator, differentialCoefficient, budget, kind);
     return {
         subtractPolynomials(
             multiplyPolynomials(
@@ -587,15 +740,236 @@ squareFreeDecomposition(
         multiplyPolynomials(rhs.numerator, lhs.denominator, budget));
 }
 
+[[nodiscard]] DifferentialPolynomial composePolynomial(
+    const RationalPolynomial& value,
+    const DifferentialPolynomial& argument,
+    PrimitiveBudget& budget) {
+    DifferentialPolynomial result;
+    for (std::size_t i = value.coefficients().size(); i != 0; --i)
+        result = addPolynomials(multiplyPolynomials(result, argument, budget),
+            constantPolynomial(constantFunction(value.coefficient(i - 1))), budget);
+    return result;
+}
+
+[[nodiscard]] bool extractConstantFieldResidue(
+    const DifferentialPolynomial& numerator,
+    const DifferentialPolynomial& denominator,
+    const RationalFunction& differentialCoefficient,
+    ExponentialRationalReduction& result,
+    PrimitiveBudget& budget) {
+    const auto constantDenominator = constantCoefficientPolynomial(denominator);
+    const auto inverse = divideRationalFunctionsExact(oneFunction(), differentialCoefficient);
+    if (!constantDenominator || !inverse)
+        return false;
+    const auto constantNumerator = constantCoefficientPolynomial(
+        scalePolynomial(numerator, *inverse, budget));
+    if (!constantNumerator)
+        return false;
+    result.constantFieldIntegrals.push_back({canonicalizeRationalFunction({
+        *constantNumerator, multiplyRationalPolynomialsExact(*constantDenominator,
+            RationalPolynomial{{Rational{}, one()}})}),
+        DifferentialPolynomial{{RationalFunction{}, oneFunction()}}});
+    return true;
+}
+
+[[nodiscard]] bool extractShiftedQuadraticResidue(
+    const DifferentialPolynomial& numerator,
+    const DifferentialPolynomial& denominator,
+    const RationalFunction& differentialCoefficient,
+    ExponentialRationalReduction& result,
+    DifferentialPolynomial& polynomialIntegrand,
+    PrimitiveBudget& budget) {
+    if (denominator.degree() != 2 || numerator.degree() > 1)
+        return false;
+    const RationalFunction& b = denominator.coefficient(1);
+    const RationalFunction& c = denominator.coefficient(0);
+    const auto discriminant = constantValue(subtractRationalFunctionsExact(
+        multiplyRationalFunctionsExact(constantFunction(Rational{BigInt{4}}), c),
+        multiplyRationalFunctionsExact(b, b)));
+    if (!discriminant || discriminant->isZero())
+        return false;
+    const DifferentialPolynomial argument{{
+        multiplyRationalFunctionsExact(b, constantFunction(Rational{BigInt{1}, BigInt{2}})),
+        oneFunction()}};
+    const DifferentialPolynomial du = totalDerivative(argument,
+        differentialCoefficient, budget, DifferentialExtensionKind::Exponential);
+    const PolynomialDivision logarithmic = dividePolynomials(totalDerivative(denominator,
+        differentialCoefficient, budget, DifferentialExtensionKind::Exponential),
+        denominator, budget);
+    if (!logarithmic.exact)
+        return false;
+    const auto& dl = logarithmic.remainder;
+    const RationalFunction determinant = subtractRationalFunctionsExact(
+        multiplyRationalFunctionsExact(dl.coefficient(0), du.coefficient(1)),
+        multiplyRationalFunctionsExact(dl.coefficient(1), du.coefficient(0)));
+    const auto logCoefficient = divideRationalFunctionsExact(
+        subtractRationalFunctionsExact(
+            multiplyRationalFunctionsExact(numerator.coefficient(0), du.coefficient(1)),
+            multiplyRationalFunctionsExact(numerator.coefficient(1), du.coefficient(0))),
+        determinant);
+    const auto chainCoefficient = divideRationalFunctionsExact(
+        subtractRationalFunctionsExact(
+            multiplyRationalFunctionsExact(dl.coefficient(0), numerator.coefficient(1)),
+            multiplyRationalFunctionsExact(dl.coefficient(1), numerator.coefficient(0))),
+        determinant);
+    const auto logConstant = logCoefficient ? constantValue(*logCoefficient) : std::nullopt;
+    const auto chainConstant = chainCoefficient ? constantValue(*chainCoefficient) : std::nullopt;
+    if (!logConstant || !chainConstant)
+        return false;
+    if (!logConstant->isZero()) {
+        result.logarithmicPart.push_back({*logConstant, denominator});
+        polynomialIntegrand = subtractPolynomials(polynomialIntegrand,
+            scalePolynomial(logarithmic.quotient, constantFunction(*logConstant), budget), budget);
+    }
+    if (!chainConstant->isZero())
+        result.constantFieldIntegrals.push_back({RationalFunction{
+            RationalPolynomial{{*chainConstant}},
+            RationalPolynomial{{*discriminant / Rational{BigInt{4}}, Rational{}, one()}}},
+            argument});
+    return true;
+}
+
+[[nodiscard]] std::optional<RationalPolynomial> specializePolynomial(
+    const DifferentialPolynomial& value, const Rational& point,
+    PrimitiveBudget& budget) {
+    std::vector<Rational> coefficients;
+    for (const RationalFunction& coefficient : value.coefficients()) {
+        if (!budget.consume())
+            return std::nullopt;
+        const Rational denominator = symbolic::evaluatePolynomial(coefficient.denominator, point);
+        if (denominator.isZero())
+            return std::nullopt;
+        coefficients.push_back(symbolic::evaluatePolynomial(coefficient.numerator, point) / denominator);
+    }
+    return RationalPolynomial{std::move(coefficients)};
+}
+
+// 特殊化は有理留数の候補を提案するだけである。受け入れる全因子を，
+// 標本値ではなくQ(x)[t]上の最大公約数で後から証明する。
+[[nodiscard]] std::vector<Rational> rationalResidueCandidates(
+    const DifferentialPolynomial& numerator,
+    const DifferentialPolynomial& denominator,
+    const RationalFunction& differentialCoefficient,
+    const RischOptions& options,
+    PrimitiveBudget& budget) {
+    if (denominator.degree() <= 1 || denominator.degree() > options.maximumLrtDegree)
+        return {};
+    const auto differential = totalDerivative(denominator, differentialCoefficient,
+        budget, DifferentialExtensionKind::Exponential);
+    constexpr std::array<std::int64_t, 7> points{0, 1, -1, 2, -2, 3, -3};
+    for (const std::int64_t point : points) {
+        const Rational sample{BigInt{point}};
+        const auto q = specializePolynomial(denominator, sample, budget);
+        const auto a = specializePolynomial(numerator, sample, budget);
+        const auto dq = specializePolynomial(differential, sample, budget);
+        if (budget.failure() != RischFailure::None)
+            return {};
+        if (!q || !a || !dq || q->degree() != denominator.degree()
+            || gcdRationalPolynomialsMonic(*q,
+                differentiateRationalPolynomialExact(*q)).degree() != 0)
+            continue;
+        const ExtendedGcd inverse = extendedGcd(
+            differentialPolynomial(*dq), differentialPolynomial(*q), budget);
+        if (budget.failure() != RischFailure::None)
+            return {};
+        if (inverse.gcd.degree() != 0)
+            continue;
+        const auto transformed = constantCoefficientPolynomial(remainderPolynomial(
+            multiplyPolynomials(multiplyPolynomials(differentialPolynomial(*a),
+                inverse.lhsCoefficient, budget),
+                differentialPolynomial(differentiateRationalPolynomialExact(*q)), budget),
+            differentialPolynomial(*q), budget));
+        if (!transformed || budget.failure() != RischFailure::None)
+            return {};
+        const auto lrt = lazardRiobooTrager(RationalFunction{*transformed, *q}, options);
+        if (!lrt || !lrt.value->exactVerified)
+            return {};
+        RationalPolynomialFactorOptions factorOptions;
+        factorOptions.maximumFiniteFieldDegree = options.maximumLrtDegree;
+        factorOptions.maximumKroneckerDegree = std::min<std::size_t>(16, options.maximumLrtDegree);
+        factorOptions.maximumCombinations = 32768;
+        const auto factors = factorRationalPolynomialOverQ(
+            lrt.value->residueResultant, factorOptions);
+        std::vector<Rational> result;
+        for (const RationalPolynomial& factor : factors.factors)
+            if (factor.degree() == 1) {
+                const Rational residue = -factor.coefficient(0) / factor.coefficient(1);
+                if (!residue.isZero()
+                    && std::find(result.begin(), result.end(), residue) == result.end())
+                    result.push_back(residue);
+            }
+        return result;
+    }
+    return {};
+}
+
+[[nodiscard]] DifferentialRationalFunction extractRationalLogResidues(
+    DifferentialRationalFunction remaining,
+    const RationalFunction& differentialCoefficient,
+    ExponentialRationalReduction& result,
+    const RischOptions& options,
+    PrimitiveBudget& budget) {
+    const auto candidates = rationalResidueCandidates(remaining.numerator,
+        remaining.denominator, differentialCoefficient, options, budget);
+    for (const Rational& candidate : candidates) {
+        const DifferentialPolynomial differential = totalDerivative(remaining.denominator,
+            differentialCoefficient, budget, DifferentialExtensionKind::Exponential);
+        const DifferentialPolynomial factor = gcdPolynomial(remaining.denominator,
+            subtractPolynomials(remaining.numerator,
+                scalePolynomial(differential, constantFunction(candidate), budget), budget), budget);
+        if (budget.failure() != RischFailure::None)
+            break;
+        if (factor.degree() == 0)
+            continue;
+        result.logarithmicPart.push_back({candidate, factor});
+        remaining = normalizedFunction(addFunctions(remaining, {
+            scalePolynomial(totalDerivative(factor, differentialCoefficient,
+                budget, DifferentialExtensionKind::Exponential),
+                constantFunction(-candidate), budget), factor}, budget), budget);
+    }
+    return remaining;
+}
+
+void reduceExponentialResidue(
+    const DifferentialPolynomial& numerator,
+    const DifferentialPolynomial& denominator,
+    const RationalFunction& differentialCoefficient,
+    ExponentialRationalReduction& result,
+    DifferentialPolynomial& polynomialIntegrand,
+    const RischOptions& options,
+    PrimitiveBudget& budget) {
+    if (extractConstantFieldResidue(numerator, denominator, differentialCoefficient,
+            result, budget)
+        || extractShiftedQuadraticResidue(numerator, denominator, differentialCoefficient,
+            result, polynomialIntegrand, budget))
+        return;
+    const auto remaining = extractRationalLogResidues({numerator, denominator},
+        differentialCoefficient, result, options, budget);
+    const auto divided = dividePolynomials(remaining.numerator, remaining.denominator, budget);
+    if (!divided.exact)
+        return;
+    polynomialIntegrand = addPolynomials(polynomialIntegrand, divided.quotient, budget);
+    if (divided.remainder.isZero())
+        return;
+    if (!extractConstantFieldResidue(divided.remainder, remaining.denominator,
+            differentialCoefficient, result, budget)
+        && !extractShiftedQuadraticResidue(divided.remainder, remaining.denominator,
+            differentialCoefficient, result, polynomialIntegrand, budget))
+        result.residualPart.push_back({divided.remainder, remaining.denominator});
+}
+
 [[nodiscard]] bool verifyReduction(
     const DifferentialRationalFunction& input,
     const RationalFunction& differentialCoefficient,
     const PrimitiveRationalReduction& reduction,
-    const RischOptions& options) {
+    const RischOptions& options,
+    DifferentialExtensionKind kind = DifferentialExtensionKind::Primitive,
+    std::span<const ExponentialLaurentTerm> laurentPart = {},
+    std::span<const ExponentialConstantFieldIntegral> constantFieldIntegrals = {}) {
     PrimitiveBudget budget{options};
     DifferentialRationalFunction reconstructed{
         totalDerivative(
-            reduction.polynomialPart, differentialCoefficient, budget),
+            reduction.polynomialPart, differentialCoefficient, budget, kind),
         onePolynomial()};
     reconstructed = addFunctions(
         reconstructed,
@@ -606,11 +980,11 @@ squareFreeDecomposition(
     for (const DifferentialRationalFunction& term : reduction.rationalPart)
         reconstructed = addFunctions(
             reconstructed,
-            derivativeFunction(term, differentialCoefficient, budget),
+            derivativeFunction(term, differentialCoefficient, budget, kind),
             budget);
     for (const PrimitiveLogarithmicTerm& term : reduction.logarithmicPart) {
         DifferentialPolynomial numerator = totalDerivative(
-            term.argument, differentialCoefficient, budget);
+            term.argument, differentialCoefficient, budget, kind);
         numerator = scalePolynomial(
             numerator, constantFunction(term.coefficient), budget);
         reconstructed = addFunctions(
@@ -619,6 +993,35 @@ squareFreeDecomposition(
                 std::move(numerator), term.argument},
             budget);
     }
+    for (const ExponentialLaurentTerm& term : laurentPart) {
+        if (term.exponent > static_cast<std::int64_t>(options.maximumHermiteDegree)
+            || term.exponent < -static_cast<std::int64_t>(options.maximumHermiteDegree))
+            return false;
+        const RationalFunction coefficient = addRationalFunctionsExact(
+            differentiateRationalFunctionExact(term.coefficient),
+            multiplyRationalFunctionsExact(
+                constantFunction(Rational{BigInt{term.exponent}}),
+                multiplyRationalFunctionsExact(
+                    differentialCoefficient, term.coefficient)));
+        std::vector<RationalFunction> numerator(1, coefficient);
+        std::vector<RationalFunction> denominator(1, oneFunction());
+        if (term.exponent >= 0)
+            numerator.insert(numerator.begin(),
+                static_cast<std::size_t>(term.exponent), RationalFunction{});
+        else
+            denominator.insert(denominator.begin(),
+                static_cast<std::size_t>(-term.exponent), RationalFunction{});
+        reconstructed = addFunctions(reconstructed, {
+            DifferentialPolynomial{std::move(numerator)},
+            DifferentialPolynomial{std::move(denominator)}}, budget);
+    }
+    for (const ExponentialConstantFieldIntegral& term : constantFieldIntegrals) {
+        reconstructed = addFunctions(reconstructed, {
+            multiplyPolynomials(
+                totalDerivative(term.argument, differentialCoefficient, budget, kind),
+                composePolynomial(term.integrand.numerator, term.argument, budget), budget),
+            composePolynomial(term.integrand.denominator, term.argument, budget)}, budget);
+    }
     for (const DifferentialRationalFunction& term : reduction.residualPart)
         reconstructed = addFunctions(reconstructed, term, budget);
     return budget.failure() == RischFailure::None
@@ -626,17 +1029,20 @@ squareFreeDecomposition(
         && budget.failure() == RischFailure::None;
 }
 
-} // namespace
-
-RischStageResult<PrimitiveRationalReduction>
-reducePrimitiveRationalFunction(
+RischStageResult<ExponentialRationalReduction>
+reduceRationalExtension(
     const DifferentialRationalFunction& input,
     const RationalFunction& differentialCoefficient,
-    const RischOptions& options) {
+    const RischOptions& options,
+    DifferentialExtensionKind kind) {
     if (input.denominator.isZero()
         || differentialCoefficient.denominator.isZero())
         return {std::nullopt, RischFailure::ZeroDenominator};
     PrimitiveBudget budget{options};
+    if (!budget.check(input.numerator) || !budget.check(input.denominator)
+        || !functionWithinBudget(differentialCoefficient, options))
+        return {std::nullopt, budget.failure() == RischFailure::None
+            ? RischFailure::IntermediateBitLimit : budget.failure()};
     DifferentialRationalFunction normalized = normalizedFunction(input, budget);
     if (budget.failure() != RischFailure::None)
         return {std::nullopt, budget.failure()};
@@ -650,12 +1056,32 @@ reducePrimitiveRationalFunction(
     const DifferentialPolynomial properNumerator =
         std::move(polynomialDivision.remainder);
 
-    PrimitiveRationalReduction result;
+    ExponentialRationalReduction result;
     if (!properNumerator.isZero()) {
         auto factors = squareFreeDecomposition(
             normalized.denominator, budget);
         if (!factors)
             return {std::nullopt, budget.failure()};
+        if (kind == DifferentialExtensionKind::Exponential) {
+            // tは微分特殊因子である。Yunの重複度ブロックにx依存の通常因子が混在していても，
+            // 分離する。
+            std::vector<SquareFreeFactor> separated;
+            for (SquareFreeFactor& entry : *factors) {
+                if (entry.factor.degree() != 0
+                    && entry.factor.coefficient(0).numerator.isZero()) {
+                    separated.push_back({
+                        DifferentialPolynomial{{RationalFunction{}, oneFunction()}},
+                        entry.multiplicity});
+                    std::vector<RationalFunction> coefficients(
+                        entry.factor.coefficients().begin() + 1,
+                        entry.factor.coefficients().end());
+                    entry.factor = DifferentialPolynomial{std::move(coefficients)};
+                }
+                if (!isOnePolynomial(entry.factor))
+                    separated.push_back(std::move(entry));
+            }
+            *factors = std::move(separated);
+        }
         for (const SquareFreeFactor& entry : *factors) {
             DifferentialPolynomial blockDenominator = powerPolynomial(
                 entry.factor, entry.multiplicity, budget);
@@ -676,8 +1102,20 @@ reducePrimitiveRationalFunction(
                     properNumerator, inverse.lhsCoefficient, budget),
                 blockDenominator, budget);
 
+            if (kind == DifferentialExtensionKind::Exponential
+                && entry.factor.degree() == 1
+                && entry.factor.coefficient(0).numerator.isZero()) {
+                for (std::size_t i = 0; i <= blockNumerator.degree(); ++i)
+                    if (!blockNumerator.coefficient(i).numerator.isZero())
+                        result.laurentPart.push_back({
+                            static_cast<std::int64_t>(i)
+                                - static_cast<std::int64_t>(entry.multiplicity),
+                            blockNumerator.coefficient(i)});
+                continue;
+            }
+
             const DifferentialDerivation derivation{
-                DifferentialExtensionKind::Primitive,
+                kind,
                 differentialCoefficient};
             const auto classification = classifyDifferentialPolynomial(
                 entry.factor, derivation, options);
@@ -710,15 +1148,28 @@ reducePrimitiveRationalFunction(
                 polynomialIntegrand, squareFreeDivision.quotient, budget);
             if (squareFreeDivision.remainder.isZero())
                 continue;
-            DifferentialPolynomial logarithmicNumerator = remainderPolynomial(
-                totalDerivative(
-                    entry.factor, differentialCoefficient, budget),
+            const PolynomialDivision logarithmicDivision = dividePolynomials(
+                totalDerivative(entry.factor, differentialCoefficient, budget, kind),
                 entry.factor, budget);
+            if (!logarithmicDivision.exact)
+                return {std::nullopt, budget.failure()};
             const auto multiplier = constantMultiple(
-                squareFreeDivision.remainder, logarithmicNumerator);
-            if (multiplier)
+                squareFreeDivision.remainder, logarithmicDivision.remainder);
+            if (multiplier) {
                 result.logarithmicPart.push_back({
                     *multiplier, entry.factor});
+                // 指数拡大ではDq/qに多項式部分がある。真分数の留数を照合するだけでなく，
+                // その部分も差し引く。
+                polynomialIntegrand = subtractPolynomials(
+                    polynomialIntegrand,
+                    scalePolynomial(logarithmicDivision.quotient,
+                        constantFunction(*multiplier), budget), budget);
+            }
+            else if (kind == DifferentialExtensionKind::Exponential) {
+                reduceExponentialResidue(squareFreeDivision.remainder,
+                    entry.factor, differentialCoefficient, result,
+                    polynomialIntegrand, options, budget);
+            }
             else
                 result.residualPart.push_back({
                     std::move(squareFreeDivision.remainder),
@@ -728,19 +1179,69 @@ reducePrimitiveRationalFunction(
 
     if (budget.failure() != RischFailure::None)
         return {std::nullopt, budget.failure()};
-    auto polynomial = reducePrimitivePolynomial(
-        polynomialIntegrand, differentialCoefficient, options);
-    if (!polynomial)
-        return {std::nullopt, polynomial.failure};
-    result.polynomialPart = std::move(polynomial.value->polynomialPart);
-    result.lowerFieldRemainder =
-        std::move(polynomial.value->lowerFieldRemainder);
-    result.steps += polynomial.value->steps + budget.operations();
+    if (kind == DifferentialExtensionKind::Primitive) {
+        auto polynomial = reducePrimitivePolynomial(
+            polynomialIntegrand, differentialCoefficient, options);
+        if (!polynomial)
+            return {std::nullopt, polynomial.failure};
+        result.polynomialPart = std::move(polynomial.value->polynomialPart);
+        result.lowerFieldRemainder = std::move(polynomial.value->lowerFieldRemainder);
+        result.steps += polynomial.value->steps;
+    }
+    else {
+        for (std::size_t i = 0; i <= polynomialIntegrand.degree(); ++i)
+            if (!polynomialIntegrand.coefficient(i).numerator.isZero())
+                result.laurentPart.push_back({static_cast<std::int64_t>(i),
+                    polynomialIntegrand.coefficient(i)});
+        auto laurent = reduceExponentialLaurentPolynomial(
+            result.laurentPart, differentialCoefficient, options);
+        if (!laurent)
+            return {std::nullopt, laurent.failure};
+        result.laurentPart = std::move(laurent.value->laurentPart);
+        result.lowerFieldRemainder = std::move(laurent.value->lowerFieldRemainder);
+        result.steps += laurent.value->steps;
+    }
+    result.steps += budget.operations();
     result.exactVerified = verifyReduction(
-        input, differentialCoefficient, result, options);
+        input, differentialCoefficient, result, options, kind,
+        result.laurentPart, result.constantFieldIntegrals);
     if (!result.exactVerified)
         return {std::nullopt, RischFailure::CertificateFailed};
     return {std::move(result), RischFailure::None};
+}
+
+} // namespace
+
+RischStageResult<PrimitiveRationalReduction>
+reducePrimitiveRationalFunction(
+    const DifferentialRationalFunction& input,
+    const RationalFunction& differentialCoefficient,
+    const RischOptions& options) {
+    auto result = reduceRationalExtension(
+        input, differentialCoefficient, options, DifferentialExtensionKind::Primitive);
+    if (!result)
+        return {std::nullopt, result.failure};
+    return {std::move(static_cast<PrimitiveRationalReduction&>(*result.value)),
+        RischFailure::None};
+}
+
+RischStageResult<ExponentialRationalReduction>
+reduceExponentialRationalFunction(
+    const DifferentialRationalFunction& input,
+    const RationalFunction& differentialCoefficient,
+    const RischOptions& options) {
+    return reduceRationalExtension(
+        input, differentialCoefficient, options, DifferentialExtensionKind::Exponential);
+}
+
+bool verifyExponentialRationalReduction(
+    const DifferentialRationalFunction& input,
+    const RationalFunction& differentialCoefficient,
+    const ExponentialRationalReduction& reduction,
+    const RischOptions& options) {
+    return verifyReduction(input, differentialCoefficient, reduction, options,
+        DifferentialExtensionKind::Exponential, reduction.laurentPart,
+        reduction.constantFieldIntegrals);
 }
 
 bool verifyPrimitiveRationalReduction(

@@ -39,6 +39,12 @@ namespace mmcal::symbolic {
     const AlgebraicNumber& algebraic,
     const evaluation::BuiltinRegistry& builtins);
 
+// Rootとexact Rationalのみからなる小さい実数四則式を，一つのQ(theta)で
+// 最後まで計算し，最終結果だけをRootへ変換する。適用不能ならnullopt。
+[[nodiscard]] std::optional<expression::Expr> evaluateRealAlgebraicFieldTree(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins);
+
 // Exprとして保持されているexact代数数を，可能な範囲でAlgebraicNumberへ持ち上げる。
 // root[...]の内部cacheだけでなく，Rational/complex Rational，sqrt/cbrt，Phi，および
 // それらからなるboundedな四則演算・小整数冪を同じexact algebraic arithmeticへ接続する。

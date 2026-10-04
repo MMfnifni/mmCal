@@ -3,8 +3,10 @@
 
 #include "certification_error.hpp"
 #include "evaluation/evaluation_budget.hpp"
+#include "expression/array_utils.hpp"
 
 #include "numeric/complex_decimal_approximation.hpp"
+#include "numeric/approximation_quality.hpp"
 #include "numeric/decimal_approximation.hpp"
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/real_number.hpp"
@@ -12,9 +14,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace mmcal::approximation {
@@ -95,8 +99,20 @@ namespace {
 }
 
 [[nodiscard]] bool containsVerifiedApproximation(
-    std::span<const expression::Expr> values) noexcept {
-    return std::any_of(values.begin(), values.end(), isVerifiedApproximation);
+    std::span<const expression::Expr> values) {
+    std::vector<const expression::Expr*> pending;
+    for (const auto& value : values)
+        pending.push_back(&value);
+    while (!pending.empty()) {
+        const expression::Expr& value = *pending.back();
+        pending.pop_back();
+        if (isVerifiedApproximation(value))
+            return true;
+        if (value.isCall())
+            for (const auto& argument : value.asCall().arguments)
+                pending.push_back(&argument);
+    }
+    return false;
 }
 
 [[nodiscard]] expression::Expr markVerified(expression::Expr value) {
@@ -247,25 +263,8 @@ namespace {
     const numeric::DecimalApproximation& displayed,
     const RealInterval& information,
     std::size_t cap) {
-    const numeric::Rational lowerError = absRational(
-        displayed.displayedValue() - information.lower().toRational());
-    const numeric::Rational upperError = absRational(
-        displayed.displayedValue() - information.upper().toRational());
-    const numeric::Rational error = maximum(lowerError, upperError);
-    if (error.isZero())
-        return cap;
-
-    const numeric::Rational lower = information.lower().toRational();
-    const numeric::Rational upper = information.upper().toRational();
-    if (lower <= numeric::Rational{} && upper >= numeric::Rational{})
-        return 0;
-
-    const numeric::Rational minimumMagnitude = lower > numeric::Rational{}
-        ? lower
-        : -upper;
-    if (minimumMagnitude.isZero())
-        return 0;
-    return guaranteedDigits(error / minimumMagnitude, cap);
+    return numeric::precisionDigitsForBounds(displayed.displayedValue(),
+        information.lower().toRational(), information.upper().toRational(), cap);
 }
 
 [[nodiscard]] std::size_t informationPrecisionCap(
@@ -684,6 +683,206 @@ std::optional<expression::Expr> evaluateApproximateExpression(
         context->setGuardDigits(nextGuardDigits(context->guardDigits()));
     }
     return std::nullopt;
+}
+
+std::optional<expression::Expr> evaluateApproximateArithmetic(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (!expression.isCall())
+        return std::nullopt;
+    const auto& call = expression.asCall();
+    const auto* definition = builtins.find(call.head);
+    if (!definition)
+        return std::nullopt;
+    const auto id = definition->id;
+    if (id == evaluation::BuiltinId::Negate && call.arguments.size() == 1)
+        return negateApproximateScalar(call.arguments.front());
+    if (id != evaluation::BuiltinId::Add && id != evaluation::BuiltinId::Subtract
+        && id != evaluation::BuiltinId::Multiply && id != evaluation::BuiltinId::Divide)
+        return std::nullopt;
+    if ((id == evaluation::BuiltinId::Subtract || id == evaluation::BuiltinId::Divide)
+        && call.arguments.size() != 2)
+        return std::nullopt;
+    auto context = inferredApproximationContext(call.arguments);
+    if (!context)
+        return std::nullopt;
+
+    const bool verified = containsVerifiedApproximation(call.arguments);
+    CertifiedEvaluator evaluator{builtins, mathematics, angles};
+    for (std::size_t attempt = 0; attempt < 12; ++attempt) {
+        evaluation::consumeEvaluationBudget(
+            evaluation::EvaluationResource::CertifiedRefinement);
+        try {
+            const std::size_t bits = context->workingBinaryBits();
+            const auto combine = [&](evaluation::BuiltinId operation,
+                                     const CertifiedValue& lhs, const CertifiedValue& rhs) {
+                switch (operation) {
+                case evaluation::BuiltinId::Add: return addValues(lhs, rhs, bits);
+                case evaluation::BuiltinId::Subtract: return subtractValues(lhs, rhs, bits);
+                case evaluation::BuiltinId::Multiply: return multiplyValues(lhs, rhs, bits);
+                default: return divideValues(lhs, rhs, bits);
+                }
+            };
+            std::function<std::optional<CertifiedValue>(const expression::Expr&, bool, std::size_t)>
+                encloseOperand;
+            encloseOperand = [&](const expression::Expr& operand, bool information, std::size_t depth)
+                -> std::optional<CertifiedValue> {
+                // 既存certified scalar backendと同じ再帰上限を守る。
+                if (depth > 48)
+                    return std::nullopt;
+                if (const auto stored = storedNumericInterval(operand, bits, information))
+                    return stored;
+                // Verified値を含まない部分式は既存certified backendへ委ねる。
+                const std::array<expression::Expr,1> operands{operand};
+                if (!containsVerifiedApproximation(operands))
+                    return evaluator.enclose(operand, bits, information
+                        ? CertifiedEvaluator::EnclosureKind::Information
+                        : CertifiedEvaluator::EnclosureKind::Certified);
+                // Verifiedの四則式だけは保存済み区間を伝播する。非線形の
+                // certified consumerへVerified値を渡して保証へ昇格しない。
+                if (!operand.isCall())
+                    return std::nullopt;
+                const auto& nested = operand.asCall();
+                const auto* nestedDefinition = builtins.find(nested.head);
+                if (!nestedDefinition)
+                    return std::nullopt;
+                const auto operation = nestedDefinition->id;
+                if (operation == evaluation::BuiltinId::Negate && nested.arguments.size() == 1) {
+                    const auto value = encloseOperand(nested.arguments.front(), information, depth + 1);
+                    if (!value)
+                        return std::nullopt;
+                    return value->isReal() ? CertifiedValue{negate(value->asReal())}
+                        : normalizeComplex(negate(value->asComplex()));
+                }
+                if (operation != evaluation::BuiltinId::Add
+                    && operation != evaluation::BuiltinId::Subtract
+                    && operation != evaluation::BuiltinId::Multiply
+                    && operation != evaluation::BuiltinId::Divide)
+                    return std::nullopt;
+                if ((operation == evaluation::BuiltinId::Subtract
+                        || operation == evaluation::BuiltinId::Divide)
+                    && nested.arguments.size() != 2)
+                    return std::nullopt;
+                std::optional<CertifiedValue> result;
+                for (const auto& argument : nested.arguments) {
+                    const auto value = encloseOperand(argument, information, depth + 1);
+                    if (!value)
+                        return std::nullopt;
+                    result = result ? combine(operation, *result, *value) : *value;
+                }
+                return result;
+            };
+            std::optional<CertifiedValue> truth;
+            std::optional<CertifiedValue> information;
+            for (const auto& operand : call.arguments) {
+                const auto info = encloseOperand(operand, true, 0);
+                const auto value = encloseOperand(operand, false, 0);
+                if (!info || !value)
+                    return std::nullopt;
+                truth = truth ? combine(id, *truth, *value) : *value;
+                information = information ? combine(id, *information, *info) : *info;
+            }
+            if (!truth || !information)
+                return std::nullopt;
+            if (auto result = finalizeApproximateOperation(
+                    *truth, *information, context->decimalDigits())) {
+                if (verified)
+                    *result = markVerified(std::move(*result));
+                return result;
+            }
+        }
+        catch (const PrecisionInsufficient& exception) {
+            if (!exception.refinable())
+                return std::nullopt;
+        }
+        catch (const CertifiedBackendUnsupported&) {
+            return std::nullopt;
+        }
+        catch (const std::domain_error&) {
+            return std::nullopt;
+        }
+        context->setGuardDigits(nextGuardDigits(context->guardDigits()));
+    }
+    return std::nullopt;
+}
+
+expression::Expr materializeApproximateArithmetic(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const std::array<expression::Expr,1> expressions{expression};
+    if (!inferredApproximationContext(expressions))
+        return expression;
+    struct Frame final { expression::Expr value; bool childrenDone = false; };
+    std::vector<Frame> stack{{expression}};
+    std::unordered_map<const void*, expression::Expr> completed;
+    while (!stack.empty()) {
+        Frame frame = std::move(stack.back());
+        stack.pop_back();
+        if (completed.contains(frame.value.identity()))
+            continue;
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (!frame.childrenDone) {
+            if (const auto numeric = evaluateApproximateArithmetic(
+                    frame.value, builtins, mathematics, angles)) {
+                completed.emplace(frame.value.identity(), *numeric);
+                continue;
+            }
+            if (frame.value.isCall()) {
+                const auto* definition = builtins.find(frame.value.asCall().head);
+                if (definition && definition->argumentEvaluation
+                        != evaluation::ArgumentEvaluation::All) {
+                    completed.emplace(frame.value.identity(), frame.value);
+                    continue;
+                }
+            }
+            if (!frame.value.isCall() && !frame.value.isArray() && !frame.value.isList()) {
+                completed.emplace(frame.value.identity(), frame.value);
+                continue;
+            }
+            stack.push_back(Frame{frame.value, true});
+            const auto enqueue = [&](const auto& elements) {
+                for (auto iterator = elements.rbegin(); iterator != elements.rend(); ++iterator)
+                    if (!completed.contains(iterator->identity()))
+                        stack.push_back(Frame{*iterator});
+            };
+            if (frame.value.isCall()) enqueue(frame.value.asCall().arguments);
+            else if (frame.value.isList()) enqueue(frame.value.asList().elements);
+            else enqueue(frame.value.asArray().storedExpressions());
+            continue;
+        }
+        expression::Expr result = frame.value;
+        if (frame.value.isCall() || frame.value.isList()) {
+            const auto& elements = frame.value.isCall()
+                ? frame.value.asCall().arguments : frame.value.asList().elements;
+            std::vector<expression::Expr> transformed;
+            transformed.reserve(elements.size());
+            for (const auto& element : elements)
+                transformed.push_back(completed.at(element.identity()));
+            result = frame.value.isCall()
+                ? expression::Expr::rebuildCall(frame.value.asCall(), std::move(transformed))
+                : expression::braceValue(std::move(transformed));
+            if (result.isCall())
+                if (const auto numeric = evaluateApproximateArithmetic(
+                        result, builtins, mathematics, angles))
+                    result = *numeric;
+        }
+        else {
+            const auto& array = frame.value.asArray();
+            std::vector<std::size_t> indices;
+            std::vector<expression::Expr> transformed;
+            for (const auto& entry : array.expressionEntries()) {
+                indices.push_back(entry.index);
+                transformed.push_back(completed.at(entry.expression.identity()));
+            }
+            result = expression::Expr::array(array.replacedExpressions(indices, std::move(transformed)));
+        }
+        completed.emplace(frame.value.identity(), std::move(result));
+    }
+    return completed.at(expression.identity());
 }
 
 std::optional<expression::Expr> addApproximateScalars(

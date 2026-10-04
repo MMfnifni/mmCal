@@ -1919,6 +1919,8 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
     case BuiltinId::Exp: {
         if (call.arguments.size() != 1)
             return std::nullopt;
+        if (const auto exact = expression::exact::realRational(call.arguments[0]))
+            return CertifiedValue{encloseExp(*exact, precisionBits).interval};
         const auto value = encloseArgument(0);
         if (!value)
             return std::nullopt;
@@ -1952,6 +1954,9 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
         };
 
         if (call.arguments.size() == 1) {
+            if (const auto exact = expression::exact::realRational(call.arguments[0]);
+                    exact && *exact > rational(0))
+                return CertifiedValue{encloseLogPositive(*exact, precisionBits).interval};
             const auto value = encloseArgument(0);
             if (!value)
                 return std::nullopt;
@@ -2011,7 +2016,18 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
             return std::nullopt;
 
         const Expr& argument = call.arguments.front();
+        const auto realAngle = splitAngleOperand(argument, builtins_, angleSemantics_);
+        const auto exactRadians = realAngle && realAngle->unit == AngleUnit::Radian
+            ? expression::exact::realRational(realAngle->value) : std::nullopt;
         const auto evaluateRealTrig = [&](const RealInterval& radians) -> CertifiedValue {
+            const auto sineAt = [&] {
+                return exactRadians ? encloseSinRadian(*exactRadians, precisionBits)
+                    : encloseSinRadianInterval(radians, precisionBits);
+            };
+            const auto cosineAt = [&] {
+                return exactRadians ? encloseCosRadian(*exactRadians, precisionBits)
+                    : encloseCosRadianInterval(radians, precisionBits);
+            };
             /*
             旧実装ではsinだけを求める場合でもsin/cosを両方certified評価していた。
             巨大radian reductionではPi評価まで二重になるため、必要な函数だけ遅延生成する。
@@ -2020,34 +2036,34 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
             switch (definition->id) {
             case BuiltinId::Sin:
                 return CertifiedValue{
-                    encloseSinRadianInterval(radians, precisionBits).interval};
+                    sineAt().interval};
             case BuiltinId::Cos:
                 return CertifiedValue{
-                    encloseCosRadianInterval(radians, precisionBits).interval};
+                    cosineAt().interval};
             case BuiltinId::Tan: {
-                const CertifiedTrigEnclosure sine = encloseSinRadianInterval(radians, precisionBits);
-                const CertifiedTrigEnclosure cosine = encloseCosRadianInterval(radians, precisionBits);
+                const CertifiedTrigEnclosure sine = sineAt();
+                const CertifiedTrigEnclosure cosine = cosineAt();
                 if (cosine.interval.containsZero())
                     throw PrecisionInsufficient{"Tangent denominator cannot yet be proven nonzero"};
                 return CertifiedValue{approximation::divide(
                     sine.interval, cosine.interval, precisionBits)};
             }
             case BuiltinId::Cot: {
-                const CertifiedTrigEnclosure sine = encloseSinRadianInterval(radians, precisionBits);
-                const CertifiedTrigEnclosure cosine = encloseCosRadianInterval(radians, precisionBits);
+                const CertifiedTrigEnclosure sine = sineAt();
+                const CertifiedTrigEnclosure cosine = cosineAt();
                 if (sine.interval.containsZero())
                     throw PrecisionInsufficient{"Cotangent denominator cannot yet be proven nonzero"};
                 return CertifiedValue{approximation::divide(
                     cosine.interval, sine.interval, precisionBits)};
             }
             case BuiltinId::Sec: {
-                const CertifiedTrigEnclosure cosine = encloseCosRadianInterval(radians, precisionBits);
+                const CertifiedTrigEnclosure cosine = cosineAt();
                 return reciprocalValue(
                     CertifiedValue{cosine.interval}, precisionBits,
                     "Secant denominator cannot yet be proven nonzero");
             }
             case BuiltinId::Csc: {
-                const CertifiedTrigEnclosure sine = encloseSinRadianInterval(radians, precisionBits);
+                const CertifiedTrigEnclosure sine = sineAt();
                 return reciprocalValue(
                     CertifiedValue{sine.interval}, precisionBits,
                     "Cosecant denominator cannot yet be proven nonzero");
@@ -2090,6 +2106,16 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
         const auto angleOperand = splitAngleOperand(argument, builtins_, angleSemantics_);
         if (!angleOperand)
             return std::nullopt;
+        if (angleOperand->unit == AngleUnit::Radian && angleOperand->value.isNumber()
+            && angleOperand->value.asNumber().isComplex()
+            && (definition->id == BuiltinId::Sin || definition->id == BuiltinId::Cos)) {
+            // 有理数座標を使えるのは厳密なNumberだけである。
+            // 近似値は保証区間と情報区間の全体を使って処理する。
+            const auto& exact = angleOperand->value.asNumber().asComplex();
+            return normalizeCertifiedComplex(definition->id == BuiltinId::Sin
+                ? encloseComplexSinRadian(exact.real.toRational(), exact.imaginary.toRational(), precisionBits)
+                : encloseComplexCosRadian(exact.real.toRational(), exact.imaginary.toRational(), precisionBits));
+        }
         const auto scalar = encloseBound(angleOperand->value, precisionBits, bindings, enclosureKind, recursionDepth + 1);
         if (!scalar)
             return std::nullopt;
@@ -2099,10 +2125,12 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
         if (radians.isReal())
             return evaluateRealTrig(radians.asReal());
 
-        const ComplexInterval sine = encloseComplexSinRadian(
-            radians.asComplex(), precisionBits);
-        const ComplexInterval cosine = encloseComplexCosRadian(
-            radians.asComplex(), precisionBits);
+        if (definition->id == BuiltinId::Sin)
+            return normalizeCertifiedComplex(encloseComplexSinRadian(radians.asComplex(), precisionBits));
+        if (definition->id == BuiltinId::Cos)
+            return normalizeCertifiedComplex(encloseComplexCosRadian(radians.asComplex(), precisionBits));
+        const ComplexInterval sine = encloseComplexSinRadian(radians.asComplex(), precisionBits);
+        const ComplexInterval cosine = encloseComplexCosRadian(radians.asComplex(), precisionBits);
         switch (definition->id) {
         case BuiltinId::Sin:
             return normalizeCertifiedComplex(sine);
@@ -2152,8 +2180,11 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
                 const RealInterval& real = input->asReal();
                 const Rational lower = real.lower().toRational();
                 const Rational upper = real.upper().toRational();
-                if (definition->id == BuiltinId::Atan)
-                    return CertifiedValue{encloseAtan(real, precisionBits).interval};
+                if (definition->id == BuiltinId::Atan) {
+                    const auto exact = expression::exact::realRational(call.arguments[0]);
+                    return CertifiedValue{exact ? encloseAtan(*exact, precisionBits).interval
+                        : encloseAtan(real, precisionBits).interval};
+                }
 
                 const bool insideUnitInterval = lower >= rational(-1) && upper <= rational(1);
                 const bool outsideUnitInterval = upper < rational(-1) || lower > rational(1);
@@ -2220,8 +2251,9 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
             return std::nullopt;
 
         if (input->isReal()) {
-            const RealInterval sinhValue = encloseSinhReal(input->asReal(), precisionBits);
-            const RealInterval coshValue = encloseCoshReal(input->asReal(), precisionBits);
+            const auto exact = expression::exact::realRational(call.arguments[0]);
+            const auto [sinhValue, coshValue] = exact ? encloseSinhCoshReal(*exact, precisionBits)
+                : encloseSinhCoshReal(input->asReal(), precisionBits);
             switch (definition->id) {
             case BuiltinId::Sinh:
                 return CertifiedValue{sinhValue};
@@ -2458,6 +2490,9 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
     case BuiltinId::Limit:
     case BuiltinId::Series:
     case BuiltinId::SeriesCoefficient:
+    case BuiltinId::SeriesCoefficients:
+    case BuiltinId::SeriesTerms:
+    case BuiltinId::SolutionValues:
     case BuiltinId::Residue:
     case BuiltinId::MinimalPolynomial:
     case BuiltinId::SeriesData:

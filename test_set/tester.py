@@ -1,5 +1,5 @@
-# mmCal black-box test runner.
-# Python 3.7+ / Windows and POSIX compatible.
+# mmCalの外部検査用の実行器。
+# Python 3.7以降を使用し，WindowsとPOSIXに対応する。
 
 from __future__ import print_function
 
@@ -30,9 +30,9 @@ PUBLIC_ERROR_TYPES = tuple(name for name in ERROR_TYPES if name != "InternalErro
 class RunnerProtocolError(RuntimeError):
     pass
 
-# Current protocol is ``In[n]>`` / ``Out[n]>``.  Older black-box targets used
-# ``In [n]>`` in some builds, so accept optional whitespace around the index.
-# This keeps the runner useful across the historical test targets as requested.
+# 現在の通信形式はIn[n]>とOut[n]>である。従来の外部検査では，
+# 一部のビルドがIn [n]>を使ったため，添字の前後の空白を許容する。
+# これにより，従来の検査対象にも同じ実行器を使用できる。
 PROMPT_RE = re.compile(r"(?:^|\n)In\s*\[\s*\d+\s*\]>[ \t]*")
 OUT_RE = re.compile(r"(?:^|\n)Out\s*\[\s*\d+\s*\]>[ \t]*([^\n]*)")
 
@@ -97,14 +97,14 @@ def find_executable(explicit=None):
 
 
 def parse_test_sessions(path, text):
-    """Parse one physical test file into isolated mmCal sessions.
+    """一つの物理的なテストファイルを，独立したmmCalセッションへ分割する。# @session [ARGS...]で新しいmmCalプロセスを起動する。関連する回帰群を一つのファイルにまとめても，定義，角度モード，履歴，診断を以前のファイル境界の外へ漏らさない。従来の# @argsも引き続き対応し，現在のセッションの起動引数を最初の検査より前に指定する。
 
-    ``# @session [ARGS...]`` starts a fresh mmCal process.  This allows related
-    regression groups to live in one file without leaking definitions, angle
-    mode, history, or diagnostics across the former file boundaries.
+    
+    
+    
 
-    Legacy ``# @args ...`` remains supported.  It sets the startup arguments
-    for the current session and must appear before that session's first case.
+    
+    
     """
     sessions = []
     startup_args = []
@@ -161,7 +161,7 @@ def parse_test_sessions(path, text):
 
 
 def parse_test_text(path, text):
-    """Backward-compatible single-session parser helper."""
+    """後方互換の単一セッション用解析補助。"""
     sessions = parse_test_sessions(path, text)
     if not sessions:
         return [], []
@@ -197,8 +197,8 @@ def run_session(executable, startup_args, cases, timeout):
     stderr = process.stderr.replace("\r\n", "\n").replace("\r", "\n")
     parts = PROMPT_RE.split(stdout)
 
-    # banner is parts[0]. For N inputs the REPL normally emits N+1 prompts,
-    # because it prints the next prompt before observing EOF.
+    # parts[0]は起動表示である。N個の入力に対して通常はN+1個のプロンプトを出す。
+    # これは，EOFを検出する前に次のプロンプトを表示するためである。
     if len(parts) < len(cases) + 1:
         preview = stdout[:1200]
         if len(stdout) > len(preview):
@@ -270,7 +270,7 @@ def parse_complex(text):
     if s == "-I":
         return 0.0, -1.0
 
-    # Pure imaginary with explicit magnitude.
+    # 絶対値を明示した純虚数。
     m = re.match(r"^([+-]?)(\d+(?:\.\d*)?|\.\d+|\d+/\d+)(?:[eE]([+-]?\d+))?I$", s)
     if m:
         sign = -1.0 if m.group(1) == "-" else 1.0
@@ -279,7 +279,7 @@ def parse_complex(text):
             mag_text += "e" + m.group(3)
         return 0.0, sign * parse_real(mag_text)
 
-    # Split real and imaginary at the last sign not belonging to an exponent.
+    # 指数に属さない最後の符号で，実部と虚部を分ける。
     split_at = None
     for index in range(1, len(s) - 1):
         if s[index] in "+-" and s[index - 1] not in "eE":

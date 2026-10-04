@@ -129,7 +129,7 @@ void testArithmetic(TestRunner& tests) {
 
 void testComparison(TestRunner& tests) {
     const auto a = BigFloat::fromDyadic(BigInt{3}, -1, 16);   // 1.5
-    const auto b = BigFloat::fromDyadic(BigInt{6}, -2, 16);   // same value, normalized differently at input
+    const auto b = BigFloat::fromDyadic(BigInt{6}, -2, 16);   // 入力時の正規化が異なる同じ値。
     const auto c = BigFloat::fromDyadic(BigInt{7}, -2, 16);   // 1.75
     const auto negative = -a;
 

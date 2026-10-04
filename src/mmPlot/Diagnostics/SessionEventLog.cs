@@ -111,7 +111,8 @@ internal sealed class SessionEventLog : IDisposable
         }
         catch
         {
-            // Logging must never break the plotting session.  The in-memory copy remains usable.
+            // ログ記録の失敗で描画セッションを壊してはならない。
+            // メモリ内の写しは引き続き使用できる。
             try { _writer.Dispose(); } catch { }
             _writer = null;
         }

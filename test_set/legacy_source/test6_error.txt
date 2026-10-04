@@ -151,7 +151,7 @@ fin_total_payment(0.05,10)=>Error
 fin_pmt(0.05,10)=>Error
 fin_pv(0.05,10)=>Error
 fin_fv(0.05,10)=>Error
-#fin_irr(-100,50)=>Error
+# 無効化した例：fin_irr(-100,50)=>Error。
 fin_irr()=>Error
 fin_rate(10,100)=>Error
 fin_rate(10,100,1000)=>Error
@@ -242,26 +242,26 @@ mold_flowrate(1,0)=>Error
 # 先に仕様固定してから投入推奨
 # ========================================
 
-# area / volume should likely reject negative geometry
-# area_circle(-1)=>Error
-# area_triangle(-3,4)=>Error
-# area_trapezoid(3,5,-2)=>Error
-# vol_cylinder(2,-3)=>Error
-# vol_cone(2,-3)=>Error
-# vol_sphere(-2)=>Error
-# vol_prism(0,0,1,0,1,1,0,1,-2)=>Error
+# 面積と体積では負の幾何量を拒否するべき候補。
+# 無効化した例：area_circle(-1)=>Error。
+# 無効化した例：area_triangle(-3,4)=>Error。
+# 無効化した例：area_trapezoid(3,5,-2)=>Error。
+# 無効化した例：vol_cylinder(2,-3)=>Error。
+# 無効化した例：vol_cone(2,-3)=>Error。
+# 無効化した例：vol_sphere(-2)=>Error。
+# 無効化した例：vol_prism(0,0,1,0,1,1,0,1,-2)=>Error。
 
-# mold functions should likely guard zero / negative denominators
-# mold_gate_velocity(1,0)=>Error
-# mold_shear_gate(1,1,0)=>Error
-# mold_shear_runner(1,0)=>Error
-# mold_pressure_loss_runner(1,1,1,0)=>Error
-# mold_pin_stress(1,0,1)=>Error
-# mold_pin_stress(1,1,0)=>Error
-# mold_plate_deflection(1,1,1,0,1)=>Error
-# mold_plate_deflection(1,1,1,1,0)=>Error
+# 金型の函数で，零または負の分母を拒否するべき候補。
+# 無効化した例：mold_gate_velocity(1,0)=>Error。
+# 無効化した例：mold_shear_gate(1,1,0)=>Error。
+# 無効化した例：mold_shear_runner(1,0)=>Error。
+# 無効化した例：mold_pressure_loss_runner(1,1,1,0)=>Error。
+# 無効化した例：mold_pin_stress(1,0,1)=>Error。
+# 無効化した例：mold_pin_stress(1,1,0)=>Error。
+# 無効化した例：mold_plate_deflection(1,1,1,0,1)=>Error。
+# 無効化した例：mold_plate_deflection(1,1,1,1,0)=>Error。
 
-# if you want a deterministic random sanity block, use only degenerate cases
-# rand(5,5)=>5
-# randint(5,5)=>5
-# randn(1,0)=>1
+# 乱数の健全性を決定的に検査する場合は，退化した場合だけを使う。
+# 無効化した例：rand(5,5)=>5。
+# 無効化した例：randint(5,5)=>5。
+# 無効化した例：randn(1,0)=>1。

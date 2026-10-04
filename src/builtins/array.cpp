@@ -4,9 +4,12 @@
 #include "builtins/array_helpers.hpp"
 #include "error/error_message.hpp"
 #include "expression/array_utils.hpp"
+#include "evaluation/builtin_registry.hpp"
+#include "evaluation/evaluation_budget.hpp"
 #include "solver/solution_set.hpp"
 #include "symbolic/cases.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -44,6 +47,77 @@ using expression::Expr;
 }
 
 } // namespace
+
+Expr evaluateSolutionValues(
+    std::span<const Expr> arguments,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!arguments.front().isSolutionSet())
+        detail::arrayTypeError("solutionValues expects a SolutionSet from solve");
+    const auto& solutions = arguments.front().asSolutionSet();
+    std::vector<expression::Symbol> selectors;
+    bool matrix = false;
+    if (arguments.size() == 1) {
+        for (const auto& variable : solutions.variables())
+            selectors.push_back(variable.symbol);
+        matrix = selectors.size() != 1;
+    }
+    else if (arguments[1].isSymbol())
+        selectors.push_back(arguments[1].asSymbol());
+    else if (arguments[1].isArray() && arguments[1].asArray().rank() == 1) {
+        matrix = true;
+        for (std::size_t i = 0; i < arguments[1].asArray().size(); ++i) {
+            const Expr& selector = arguments[1].asArray().element(i);
+            if (!selector.isSymbol())
+                detail::arrayTypeError("solutionValues selectors must be solver symbols");
+            selectors.push_back(selector.asSymbol());
+        }
+    }
+    else
+        detail::arrayTypeError("solutionValues expects a solver symbol or a vector of symbols");
+    if (selectors.empty())
+        detail::arrayTypeError("solutionValues requires at least one solver variable");
+    for (std::size_t i = 0; i < selectors.size(); ++i) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (std::none_of(solutions.variables().begin(), solutions.variables().end(),
+                [&](const auto& variable) { return variable.symbol.sameIdentity(selectors[i]); }))
+            error::throwCalcError(error::CalcErrorType::Domain,
+                "solutionValues selector is not a solver variable");
+        for (std::size_t j = 0; j < i; ++j)
+            if (selectors[i].sameIdentity(selectors[j]))
+                detail::arrayTypeError("solutionValues selectors must be distinct");
+    }
+    const auto held = [&] {
+        return Expr::call(builtins.symbol(evaluation::BuiltinId::SolutionValues),
+            std::vector<Expr>{arguments.begin(), arguments.end()});
+    };
+    if ((solutions.kind() != solver::SolutionSetKind::Finite
+            && solutions.kind() != solver::SolutionSetKind::Empty)
+        || !solutions.conditions().empty())
+        return held();
+    for (const auto& branch : solutions.branches())
+        if (!branch.unconditional() || !branch.freeVariables.empty())
+            return held();
+
+    const std::vector<std::size_t> shape = matrix
+        ? std::vector<std::size_t>{solutions.branches().size(), selectors.size()}
+        : std::vector<std::size_t>{solutions.branches().size()};
+    const std::size_t count = expression::arrayElementCount(shape);
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::DenseArrayElement, count);
+    std::vector<Expr> values;
+    values.reserve(count);
+    for (const auto& branch : solutions.branches()) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        for (const auto& selector : selectors) {
+            const auto binding = std::find_if(branch.bindings.begin(), branch.bindings.end(),
+                [&](const auto& value) { return value.variable.sameIdentity(selector); });
+            if (binding == branch.bindings.end())
+                return held();
+            values.push_back(binding->value);
+        }
+    }
+    // 各解の枝を1行とし，重複度を同じ観測値の繰返しへ展開しない。
+    return Expr::array(shape, std::move(values));
+}
 
 Expr evaluateDimensions(std::span<const Expr> arguments) {
     const Expr& value = arguments.front();

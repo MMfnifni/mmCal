@@ -2,22 +2,19 @@
 
 ## Unreleased(v1.6.1)
 
-- 代数体演算の候補次数16での固定停止を撤廃した。24次までの証明済みprimitive-element構築に加え，高次は有限体resultantをHadamard上界付きCRTでexactに復元し，実根は包含区間とSturm根数で同定する。Eisensteinによる既約性証明で，低次数のmodular検査が不決定な13次二項式等の不要な因子探索も避ける。合成時に証明した元operandのfield座標は後続演算で再利用する。高次の可約多項式の完全なminimal-polynomial reductionと費用上限を超える演算は引き続き未評価を保持する。`:help root` / `:help minimalPolynomial`を更新した。
-- 記号係数の密な線形方程式系について，従来の4変数上限を撤廃した。独立blockを分離し，記号pivot除算を使わない係数漸化式または展開を保留した行列式で一意解を構成する。行列式が零の条件では未解決を保持する。`:help`の特殊函数説明を現行の複素・有限精度対応に合わせた。
-- 複素`hypergeometric2F1` / `polylog`の級数で，複素区間の逐次冪乗に伴う幅の増大を抑えた。`erf` / `erfc`は実数級数の区間計算と複素右半平面の保証付き漸近・収束積分経路を拡張し，小さいtailの精度も保持する。
-- PDFの数値tokenを指数表記なしで出力し，極小座標を含むPDFの互換性を修正した。
-- `sin` / `cos`高次冪のexact recurrenceを平坦な和として構築し，direct積分とcanonical formatterにあった256→257の性能崖を解消した。
-- `nintegrate`を単一global Newton–Cotes上界からcertified adaptive subdivisionへ変更した。`[-1,1]`中心写像，正規化した導函数tower，16次中心Taylor則により，Gaussianの`[-1,1]`，`[-5,5]`，`[-10,10]`を局所誤差上界から直接保証する。係数付き二次指数函数ではexactな反復微分漸化式を再利用し，汎用高階因数分解の反復を避ける。
-- 符号付き整数冪，principal平方根の冪・積，exactな`Phi`恒等式，`abs` / `sign`のexact代数的順序について，boundedかつbranch-safeな簡約を拡張した。`fullSimplify`は証明可能な二次根号のdenestと二項exact根号分母の有理化も行い，記号的またはbranchを証明できない形は保持する。
-- exact Bernoulli数の遅延生成と精度依存Stirling次数によりgeneric Gammaの高精度計画を再設計し，旧500→600桁境界を越えて1000桁級のcertified enclosureまで保持する。
-- resource上限で保持した`expand`と，backend／証明上限で保持した`isprime`，`nextprime`，`prevprime`，`factorint`，`totient`へ明示的なheld-result Warningを追加した。
-- `minimalPolynomial`，`seriesCoefficient`，`residue`，`characteristicPolynomial`を追加した。CLIには`-v` / `--version`も追加した。
-- 一般exact Rational行列の`eigenvalues` / `eigenvectors` / `eigensystem`を拡張し，代数的固有値を含むexact結果を扱えるようにした。対角化可能な重根にも対応し，defective matrixは未評価を保持する。
-- `cases` / `SolutionSet`を`at` / `toNormal`へ接続し，条件を保持したままbranch選択・通常式化・後段の記号計算へ再利用できるようにした。
-- 有限記号`sum` / `prod`を拡張し，対応可能なhypergeometric和のGosper求和，symbolic factorial，積の因子・整数冪への分配に対応した。
-- `factorint`をBigIntへ拡張し，返値を`{{prime, exponent}, ...}`へ変更した。`factorint[50!]`のような評価済み巨大整数も通常の因数分解経路で扱う。
-- `solve`の主値逆函数処理を改善し，Real変数に対しても正当な複素主値を保持するようにした。逆三角函数の境界はangle modeにも追従する。
-- PNGおよびLossless WebPへのExportを追加した。raster Exportでは`DPI`，`ImageSize`，`Antialiasing`，`Background`を指定できる。
+- 有限和・基本行列演算を`D`へ接続した。同じ形状の配列を返す和は成分ごとに加算し，局所束縛・空配列の形状・逆行列の特異点条件を保つ。説明コメントを日本語化し，名前空間の表記を保って空コメントを整理した。
+- 記号積分を，3段までのlog・exp拡大，対応する代数函数，指数有理式と二重対数へ拡張した。平方根とlogの複合例，収束を証明できるMellin・Euler型定積分も扱う。未評価の理由は未対応・予算超過・RDE解なし・非初等性を区別する。
+- `nintegrate`を保証付き適応分割へ拡張し，広い区間のGaussianを扱う。三角函数の高次冪積分も高速化した。
+- Gamma・digamma・trigammaの整数極での極限と相殺を修正し，配列・`table`・`N`へ接続した。展開次数不足による誤ったゼロ判定と特異点への形式代入を防ぎ，左右不一致・枝や定義域を証明できない場合はWarning付きで未評価を保持する。
+- exactな代数体演算の固定次数上限を緩和し，枝を証明できる根号簡約・有理化を拡張した。`minimalPolynomial`，`seriesCoefficient`，`residue`，`characteristicPolynomial`を追加した。
+- `solutionValues`，`seriesCoefficients`，`seriesTerms`を追加し，解・級数を配列処理へ接続した。`cases` / `SolutionSet`は`at` / `toNormal`で条件を保持して再利用できる。
+- `table` / `sum` / `prod`に有限値列iterator，`map`に階層指定・追加引数を追加した。局所変数と保持引数を微積分・極限・solveへ接続し，配列・ragged brace・空shapeの規約を統一した。`integrate` / `series` / `seriesCoefficient`と`normal`も成分単位で扱う。
+- exactと近似の混在四則・配列演算，代数数の比較・統計を拡張した。観測統計はrank-1入力へ統一し，行列の行・列・全要素は明示して渡す。入力精度と保証区分を保持する。
+- 有限精度入力を通常のLU・QRへ接続し，pivotを情報区間から保証する。exact行列の代数的固有値・対角化可能な重根と，4変数を超える記号線形系を扱う。判定不能・退化した場合は条件または未評価を保持する。
+- 高精度の初等函数，複素Fresnel・超幾何・polylog・erf/erfc，Gammaを改善した。整数・有理数引数の`sin` / `cos`は10万桁，Gammaは1000桁級へ接続し，有限精度入力の上限と相殺時の精度を保持する。
+- 有限`sum` / `prod`の超幾何項・階乗処理と，`solve`の主値逆函数を拡張した。`factorint`はBigInt入力に対応し，返値を`{{prime, exponent}, ...}`へ変更した。資源・証明上限で保持する展開・数論演算にWarningを追加した。
+- `Show`を配列・ragged List・入れ子描画から`Export`へ接続し，`ParametricPlot`と共通の描画設定を扱う。PNG・lossless WebPとraster設定を追加し，PDF互換性を改善した。CLIに`-v` / `--version`を追加した。
+- Linuxの多項式変換で一時オブジェクトを含む初期化を明示的な所有vectorへ変更し，dangling-pointer警告の原因となり得る構築を除いた。
 
 ## v1.6.0 — 2026-09-12
 

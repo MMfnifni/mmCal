@@ -544,17 +544,33 @@ private:
 [[nodiscard]] std::optional<std::vector<ComplexInterval>> encloseElements(
     const ArrayExpr& array,
     std::size_t bits,
-    const approximation::CertifiedEvaluator& certified) {
+    const approximation::CertifiedEvaluator& certified,
+    approximation::CertifiedEvaluator::EnclosureKind kind =
+        approximation::CertifiedEvaluator::EnclosureKind::Certified) {
     std::vector<ComplexInterval> values;
     values.reserve(array.size());
     for (std::size_t i = 0; i < array.size(); ++i) {
         const Expr element = array.element(i);
-        const auto value = approximation::encloseComplexExpression(element, bits, certified);
+        if ((element.isDecimalApproximation() && !element.asDecimalApproximation().hasRigorousEnclosure())
+            || (element.isComplexDecimalApproximation()
+                && (!element.asComplexDecimalApproximation().real().hasRigorousEnclosure()
+                    || !element.asComplexDecimalApproximation().imaginary().hasRigorousEnclosure())))
+            return std::nullopt;
+        const auto value = approximation::encloseComplexExpression(element, bits, certified, kind);
         if (!value)
             return std::nullopt;
         values.push_back(*value);
     }
     return values;
+}
+
+[[nodiscard]] approximation::PrecisionInsufficientKind uncertaintyKind(const ArrayExpr& array) {
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const Expr element = array.element(i);
+        if (approximation::inferredApproximationContext(std::span{&element, 1}))
+            return approximation::PrecisionInsufficientKind::InputInformation;
+    }
+    return approximation::PrecisionInsufficientKind::Refinable;
 }
 
 [[nodiscard]] RealInterval magnitudeSquared(const ComplexInterval& value, std::size_t bits) {
@@ -567,7 +583,8 @@ private:
     const IntervalMatrix& matrix,
     std::size_t firstRow,
     std::size_t column,
-    std::size_t bits) {
+    std::size_t bits,
+    approximation::PrecisionInsufficientKind kind) {
     bool uncertain = false;
     std::optional<std::size_t> bestRow;
     std::optional<numeric::BigFloat> bestLowerMagnitudeSquared;
@@ -590,18 +607,39 @@ private:
         return bestRow;
     if (uncertain)
         throw approximation::PrecisionInsufficient(
-            "LU pivot nonzero status is not certified at the current precision");
+            "LU pivot nonzero status is not certified by the input information", kind);
     return std::nullopt;
 }
 
 [[nodiscard]] std::optional<Expr> decimalPacked(
     std::vector<std::size_t> shape,
     const std::vector<ComplexInterval>& values,
+    const std::vector<ComplexInterval>& information,
     std::size_t digits) {
+    if (values.size() != information.size())
+        throw std::invalid_argument("Certified and information arrays must have the same size");
     std::vector<Expr> output;
     output.reserve(values.size());
-    for (const ComplexInterval& value : values) {
-        const auto converted = approximation::decimalExpression(value, digits);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const bool exactPoint = values[i].real().isPoint() && values[i].imaginary().isPoint()
+            && information[i].real().isPoint() && information[i].imaginary().isPoint()
+            && information[i].real().lower() == values[i].real().lower()
+            && information[i].imaginary().lower() == values[i].imaginary().lower();
+        if (exactPoint && exactZero(values[i].imaginary())) {
+            const auto real = values[i].real().lower().toRational();
+            if (real.isZero() || real == Rational{BigInt{1}}) {
+                // P，Lの対角成分，Rの消去済み成分を含め，入力情報区間全体で成立する恒等式である。
+                // 再量子化すると，後続の行列積やピボットの証明に不確定性を作ってしまう。
+                // 有限精度で与えた一や零は幅のある情報区間を持つため，この経路へ入れない。
+                output.push_back(integer(real.isZero() ? 0 : 1));
+                continue;
+            }
+        }
+        const auto converted = exactPoint
+            ? approximation::decimalExpression(values[i], digits)
+            : approximation::finalizeCertifiedApproximation(
+                approximation::CertifiedValue{values[i]},
+                approximation::CertifiedValue{information[i]}, digits);
         if (!converted)
             return std::nullopt;
         output.push_back(*converted);
@@ -613,18 +651,11 @@ private:
     std::size_t rows,
     std::size_t columns,
     const std::vector<ComplexInterval>& values,
+    const std::vector<ComplexInterval>& information,
     std::size_t digits) {
     if (values.size() != rows * columns)
         return std::nullopt;
-    std::vector<Expr> output;
-    output.reserve(values.size());
-    for (const ComplexInterval& value : values) {
-        const auto converted = approximation::decimalExpression(value, digits);
-        if (!converted)
-            return std::nullopt;
-        output.push_back(*converted);
-    }
-    return Expr::array({rows, columns}, std::move(output));
+    return decimalPacked({rows, columns}, values, information, digits);
 }
 
 template <class Operation>
@@ -640,7 +671,9 @@ template <class Operation>
             if (const auto result = operation(context))
                 return result;
         }
-        catch (const approximation::PrecisionInsufficient&) {
+        catch (const approximation::PrecisionInsufficient& exception) {
+            if (!exception.refinable())
+                return std::nullopt;
         }
         catch (const approximation::CertifiedBackendUnsupported&) {
             return std::nullopt;
@@ -692,38 +725,55 @@ void applyIntervalHouseholderLeft(
     std::size_t digits,
     const approximation::CertifiedEvaluator& certified) {
     const auto enclosed = encloseElements(source, bits, certified);
-    if (!enclosed)
+    const auto information = encloseElements(source, bits, certified,
+        approximation::CertifiedEvaluator::EnclosureKind::Information);
+    if (!enclosed || !information)
         return std::nullopt;
     const std::size_t n = source.shape[0];
     IntervalMatrix upper{n, n, *enclosed};
+    IntervalMatrix informationUpper{n, n, *information};
     IntervalMatrix lower{n, n, exactComplex(0, bits)};
+    IntervalMatrix informationLower{n, n, exactComplex(0, bits)};
     IntervalMatrix permutation{n, n, exactComplex(0, bits)};
     for (std::size_t i = 0; i < n; ++i) {
         lower(i, i) = exactComplex(1, bits);
+        informationLower(i, i) = exactComplex(1, bits);
         permutation(i, i) = exactComplex(1, bits);
     }
 
     for (std::size_t column = 0; column < n; ++column) {
-        const auto pivot = intervalPivotRow(upper, column, column, bits);
+        const auto pivot = intervalPivotRow(
+            informationUpper, column, column, bits, uncertaintyKind(source));
         if (!pivot)
             continue;
         if (*pivot != column) {
             upper.swapRows(*pivot, column);
+            informationUpper.swapRows(*pivot, column);
             permutation.swapRows(*pivot, column);
-            for (std::size_t c = 0; c < column; ++c)
+            for (std::size_t c = 0; c < column; ++c) {
                 std::swap(lower(*pivot, c), lower(column, c));
+                std::swap(informationLower(*pivot, c), informationLower(column, c));
+            }
         }
         const ComplexInterval pivotValue = upper(column, column);
+        const ComplexInterval informationPivot = informationUpper(column, column);
         for (std::size_t row = column + 1; row < n; ++row) {
-            if (exactZero(upper(row, column)))
+            if (exactZero(informationUpper(row, column)))
                 continue;
             const ComplexInterval factor = approximation::divide(
                 upper(row, column), pivotValue, bits);
+            const ComplexInterval informationFactor = approximation::divide(
+                informationUpper(row, column), informationPivot, bits);
             lower(row, column) = factor;
+            informationLower(row, column) = informationFactor;
             upper(row, column) = exactComplex(0, bits);
-            for (std::size_t c = column + 1; c < n; ++c)
+            informationUpper(row, column) = exactComplex(0, bits);
+            for (std::size_t c = column + 1; c < n; ++c) {
                 upper(row, c) = approximation::subtract(upper(row, c),
                     approximation::multiply(factor, upper(column, c), bits), bits);
+                informationUpper(row, c) = approximation::subtract(informationUpper(row, c),
+                    approximation::multiply(informationFactor, informationUpper(column, c), bits), bits);
+            }
         }
     }
 
@@ -732,23 +782,28 @@ void applyIntervalHouseholderLeft(
     output.reserve(expression::arrayElementCount(shape));
     for (const IntervalMatrix* matrix : {&permutation, &lower, &upper})
         output.insert(output.end(), matrix->values().begin(), matrix->values().end());
-    return decimalPacked({3, n, n}, output, digits);
+    std::vector<ComplexInterval> informationOutput;
+    informationOutput.reserve(output.size());
+    for (const IntervalMatrix* matrix : {&permutation, &informationLower, &informationUpper})
+        informationOutput.insert(informationOutput.end(), matrix->values().begin(), matrix->values().end());
+    return decimalPacked({3, n, n}, output, informationOutput, digits);
 }
 
-[[nodiscard]] std::optional<Expr> approximateQrAtPrecision(
-    const ArrayExpr& source,
+struct QrIntervals final {
+    IntervalMatrix q;
+    std::vector<ComplexInterval> r;
+};
+
+[[nodiscard]] QrIntervals intervalQr(
+    std::size_t rows,
+    std::size_t columns,
+    const std::vector<ComplexInterval>& values,
     std::size_t bits,
-    std::size_t digits,
-    const approximation::CertifiedEvaluator& certified,
-    std::size_t blockColumns) {
-    const auto enclosed = encloseElements(source, bits, certified);
-    if (!enclosed)
-        return std::nullopt;
-    const std::size_t rows = source.shape[0];
-    const std::size_t columns = source.shape[1];
+    std::size_t blockColumns,
+    approximation::PrecisionInsufficientKind uncertainty) {
     const std::size_t qColumns = std::min(rows, columns);
     const std::size_t reflectorSteps = rows == 0 ? 0 : std::min(columns, rows - 1);
-    IntervalMatrix r{rows, columns, *enclosed};
+    IntervalMatrix r{rows, columns, values};
     std::vector<IntervalReflector> reflectors;
     reflectors.reserve(reflectorSteps);
 
@@ -760,7 +815,7 @@ void applyIntervalHouseholderLeft(
             continue;
         if (normSq.containsZero())
             throw approximation::PrecisionInsufficient(
-                "QR column norm is not certified nonzero at the current precision");
+                "QR column norm is not certified nonzero by the input information", uncertainty);
         const RealInterval norm = approximation::encloseSqrt(normSq, bits).interval;
 
         ComplexInterval phase = exactComplex(1, bits);
@@ -769,7 +824,7 @@ void applyIntervalHouseholderLeft(
             const RealInterval x0Sq = magnitudeSquared(x0, bits);
             if (x0Sq.containsZero())
                 throw approximation::PrecisionInsufficient(
-                    "QR Householder phase is not certified at the current precision");
+                    "QR Householder phase is not certified by the input information", uncertainty);
             const RealInterval magnitude = approximation::encloseSqrt(x0Sq, bits).interval;
             phase = approximation::divide(x0, ComplexInterval::fromReal(magnitude), bits);
         }
@@ -787,11 +842,12 @@ void applyIntervalHouseholderLeft(
             vNormSq = approximation::add(vNormSq, magnitudeSquared(item, bits), bits);
         if (vNormSq.containsZero())
             throw approximation::PrecisionInsufficient(
-                "QR Householder vector norm is not certified at the current precision");
+                "QR Householder vector norm is not certified by the input information", uncertainty);
         const RealInterval betaReal = approximation::divide(
             RealInterval::fromRational(Rational{BigInt{2}}, bits), vNormSq, bits);
         IntervalReflector reflector{k, std::move(v), ComplexInterval::fromReal(betaReal)};
         applyIntervalHouseholderLeft(r, reflector, k, bits, blockColumns);
+        r(k, k) = alpha;
         for (std::size_t row = k + 1; row < rows; ++row)
             r(row, k) = exactComplex(0, bits);
         reflectors.push_back(std::move(reflector));
@@ -809,8 +865,31 @@ void applyIntervalHouseholderLeft(
         for (std::size_t column = 0; column < columns; ++column)
             reducedR.push_back(r(row, column));
 
-    const auto qExpr = decimalMatrix(rows, qColumns, q.values(), digits);
-    const auto rExpr = decimalMatrix(qColumns, columns, reducedR, digits);
+    return QrIntervals{std::move(q), std::move(reducedR)};
+}
+
+[[nodiscard]] std::optional<Expr> approximateQrAtPrecision(
+    const ArrayExpr& source,
+    std::size_t bits,
+    std::size_t digits,
+    const approximation::CertifiedEvaluator& certified,
+    std::size_t blockColumns) {
+    const auto enclosed = encloseElements(source, bits, certified);
+    const auto information = encloseElements(source, bits, certified,
+        approximation::CertifiedEvaluator::EnclosureKind::Information);
+    if (!enclosed || !information)
+        return std::nullopt;
+    const std::size_t rows = source.shape[0];
+    const std::size_t columns = source.shape[1];
+    const std::size_t qColumns = std::min(rows, columns);
+    // Householder変換の各判断を，まず情報区間全体で証明する。
+    // 狭い真値の保証区間から隠れた零や位相を復元しない。
+    const auto info = intervalQr(rows, columns, *information, bits, blockColumns,
+        uncertaintyKind(source));
+    const auto value = intervalQr(rows, columns, *enclosed, bits, blockColumns,
+        approximation::PrecisionInsufficientKind::Refinable);
+    const auto qExpr = decimalMatrix(rows, qColumns, value.q.values(), info.q.values(), digits);
+    const auto rExpr = decimalMatrix(qColumns, columns, value.r, info.r, digits);
     if (!qExpr || !rExpr)
         return std::nullopt;
     return expression::braceValue({*qExpr, *rExpr});

@@ -21,10 +21,14 @@ namespace mmcal::builtins {
     const mathematics::AngleSemantics& angles);
 [[nodiscard]] expression::Expr evaluateMin(
     std::span<const expression::Expr> arguments,
-    const evaluation::BuiltinRegistry& registry);
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
 [[nodiscard]] expression::Expr evaluateMax(
     std::span<const expression::Expr> arguments,
-    const evaluation::BuiltinRegistry& registry);
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
 [[nodiscard]] expression::Expr evaluateMean(
     std::span<const expression::Expr> arguments,
     const evaluation::BuiltinRegistry& registry,

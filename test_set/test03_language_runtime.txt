@@ -1,11 +1,11 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test0_v1_5_core.txt
-# ============================================================================
+# 旧ファイル：test0_v1_5_core.txt。
+#
+#
 # @session
-# mmCal V1.5 core / exact-first black-box regression
+# mmCal V1.5の基本と厳密値を優先する外部回帰検査。
 
 1/3=>1/3
 0.1=>1/10
@@ -13,7 +13,7 @@ sin[Pi/6]=>1/2
 cos[Pi/3]=>1/2
 E^x=>exp[x]
 
-# integration / implicit multiplication / scientific notation lexer regression
+# 積分，暗黙の乗算，科学表記の字句解析の回帰検査。
 integrate[E^x cos[x],x]=>(cos[x]+sin[x])exp[x]/2
 integrate[E^x cos[x],x]==(cos[x]+sin[x])/2exp[x]=>True
 (cos[x]+sin[x])/2exp[x]=>(cos[x]+sin[x])exp[x]/2
@@ -27,14 +27,14 @@ D[exp[x^2],x]=>2x exp[x^2]
 solve[x^2-1==0,x]=>{x==1,x==-1}
 N[Pi,20]=>3.14159265358979323846
 
-# --fix is presentation only; the exceptional result remains symbolic.
+# --fixは表示だけを変え，例外的な結果は記号式のまま保つ。
 0^I=>Indeterminate
 
-# ============================================================================
-# Former file: test10_angleMode.txt
-# ============================================================================
+# 旧ファイル：test10_angleMode.txt。
+#
+#
 # @session
-# mmCal V1.5 angle semantics
+# mmCal V1.5の角度の意味。
 
 angleMode[]=>Rad
 sin[Pi/6]=>1/2
@@ -59,16 +59,16 @@ vectorAngle[{1,0},{0,1}]=>100
 angleMode[Rad]=>Rad
 angleMode[]=>Rad
 
-# Explicit units override the session default.
+# 明示的な単位は，セッションの既定値より優先する。
 sin[30 Deg]=>1/2
 sin[100 Grad]=>1
 
-# ============================================================================
-# Former file: test14_numeric_lexer_boundaries.txt
-# ============================================================================
+# 旧ファイル：test14_numeric_lexer_boundaries.txt。
+#
+#
 # @session
-# Numeric lexer boundary regression.
-# Particularly guards the 2exp[x] / scientific-notation ambiguity.
+# 数値の字句境界の回帰検査。特に2exp[x]と科学表記の曖昧さを防ぐ。
+#
 
 0b0==>0
 0b1==>1
@@ -84,7 +84,7 @@ sin[100 Grad]=>1
 36#Z==>35
 36#10==>36
 
-# e/E is an exponent marker only if a valid exponent really follows.
+# e/Eは，有効な指数が実際に続く場合だけ指数記号となる。
 2e3==>2000
 2e-3==>1/500
 2exp[x]==>2*exp[x]
@@ -94,7 +94,7 @@ sin[100 Grad]=>1
 1e+==>SyntaxError: Exponent requires at least one digit
 1e-==>SyntaxError: Exponent requires at least one digit
 
-# Malformed literals must fail deterministically.
+# 不正なリテラルは，必ず一定の失敗結果を返す。
 1..2==>SyntaxError: Malformed number literal
 0x==>SyntaxError: Prefixed integer requires at least one digit
 0b==>SyntaxError: Prefixed integer requires at least one digit
@@ -106,11 +106,11 @@ sin[100 Grad]=>1
 1#0==>SyntaxError: Radix must be an integer from 2 through 36
 37#10==>SyntaxError: Radix must be an integer from 2 through 36
 
-# ============================================================================
-# Former file: test17_history_relative.txt
-# ============================================================================
+# 旧ファイル：test17_history_relative.txt。
+#
+#
 # @session
-# mmCal V1.5.2 relative input/output history regression
+# mmCal V1.5.2の相対的な入出力履歴の回帰検査。
 
 2+3=>5
 10*10=>100
@@ -162,11 +162,11 @@ Out[0]=>TypeError
 Pi=>Pi
 N[@,10]=>3.1415926536
 
-# ============================================================================
-# Former file: test19_iteration.txt
-# ============================================================================
+# 旧ファイル：test19_iteration.txt。
+#
+#
 # @session
-# Exact finite sequences, local iteration and explicit element-wise mapping.
+# 厳密な有限列，局所反復，明示的な成分ごとの写像。
 range[5]==>{1,2,3,4,5}
 range[0,1,1/3]==>{0,1/3,2/3,1}
 range[5,1,-2]==>{5,3,1}
@@ -182,11 +182,11 @@ table[i,{i,3}]==>{1,2,3}
 i==>99
 table[1/(i+j+1),{{i,4},{j,4}}]==>{{1/3,1/4,1/5,1/6},{1/4,1/5,1/6,1/7},{1/5,1/6,1/7,1/8},{1/6,1/7,1/8,1/9}}
 
-# ============================================================================
-# Former file: test7_vars.txt
-# ============================================================================
+# 旧ファイル：test7_vars.txt。
+#
+#
 # @session
-# mmCal V1.5 variables / user functions
+# mmCal V1.5の変数と利用者定義の函数。
 
 Clear[]=>"Cleared"
 x:=2=>2
@@ -213,7 +213,7 @@ Defs[]=>{g[y]:=x+y}
 Clear[]=>"Cleared"
 Defs[]=>{}
 
-# Own value and function definition may coexist on the same symbol.
+# 同じ記号に，値の定義と函数の定義を併存させられる。
 x:=1=>1
 x[y]:=y+1=>x[y]:=y+1
 x=>1
@@ -226,3 +226,27 @@ f[3]=>4
 
 UnDef[x,f]=>2
 Defs[]=>{}
+
+# @session
+# v1.6.1の階層的なmapと有限値列の反復子。
+map[sum,{{1,2},{3,4}},1] ==> {3, 7}
+map[sum,{{1,2},{3}},1] ==> {3, 3}
+map[sum,{1,2,3},0] ==> 6
+map[dot,{{1,2},{3,4}},1,{{1,1}}] ==> {3, 7}
+map[sum,transpose[{{1,2},{3,4}}],1] ==> {4, 6}
+map[factorint,{2,6}] ==> {{{2, 1}}, {{2, 1}, {3, 1}}}
+map[D,{x^2,x^3},{x}] ==> {2x, 3x^2}
+map[solve,{x==1,x^2==4},{x,Real}] ==> {{x == 1}, {x == 2, x == -2}}
+map[sum,reshape[{}, {2,0}],1] ==> {0, 0}
+dimensions[map[sin,reshape[{}, {0,3}]]] ==> {0, 3}
+table[v^2,{v,{1,Pi,sqrt[2]}}] ==> {1, Pi^2, 2}
+table[v,{v,range[3]}] ==> {1, 2, 3}
+table[sum[p],{p,{{1,2},{3,4}}}] ==> {3, 7}
+table[p,{p,{{1},{2,3}}}] ==> {{1}, {2, 3}}
+table[i+j,{{i,{1,3}},{j,range[i]}}] ==> {{2}, {4, 5, 6}}
+table[log[0],{i,{}}] ==> {}
+sum[i^2,{i,{1,3,5}}] ==> 35
+prod[i,{i,{2,3,5}}] ==> 30
+v:=99 ==> 99
+table[v,{v,{v,1}}] ==> {99, 1}
+v ==> 99

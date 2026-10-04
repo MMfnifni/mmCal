@@ -4,6 +4,7 @@
 #include "real_interval.hpp"
 
 #include <cstddef>
+#include <utility>
 
 namespace mmcal::approximation {
 
@@ -12,6 +13,11 @@ namespace mmcal::approximation {
     const ComplexInterval& value, std::size_t precisionBits);
 [[nodiscard]] ComplexInterval encloseComplexCosRadian(
     const ComplexInterval& value, std::size_t precisionBits);
+// 厳密な有理数座標では，短い演算項を使う級数経路を維持する。
+[[nodiscard]] ComplexInterval encloseComplexSinRadian(
+    const numeric::Rational& real, const numeric::Rational& imaginary, std::size_t precisionBits);
+[[nodiscard]] ComplexInterval encloseComplexCosRadian(
+    const numeric::Rational& real, const numeric::Rational& imaginary, std::size_t precisionBits);
 [[nodiscard]] ComplexInterval encloseComplexTanRadian(
     const ComplexInterval& value, std::size_t precisionBits);
 
@@ -32,6 +38,10 @@ namespace mmcal::approximation {
     const RealInterval& value, std::size_t precisionBits);
 
 // 双曲線函数。実数専用経路は虚部0を厳密に保つ。
+[[nodiscard]] std::pair<RealInterval, RealInterval> encloseSinhCoshReal(
+    const RealInterval& value, std::size_t precisionBits);
+[[nodiscard]] std::pair<RealInterval, RealInterval> encloseSinhCoshReal(
+    const numeric::Rational& value, std::size_t precisionBits);
 [[nodiscard]] RealInterval encloseSinhReal(
     const RealInterval& value, std::size_t precisionBits);
 [[nodiscard]] RealInterval encloseCoshReal(

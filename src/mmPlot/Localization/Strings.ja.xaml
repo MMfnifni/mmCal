@@ -1,7 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime">
-    <!-- Main menu -->
+    <!-- メインメニュー。 -->
     <sys:String x:Key="MenuFile">ファイル(_F)</sys:String>
     <sys:String x:Key="MenuNew">新規(_N)</sys:String>
     <sys:String x:Key="MenuOpen">開く(_O)...</sys:String>
@@ -62,7 +62,7 @@
     <sys:String x:Key="MenuSystemLog">システムログ(_S)...</sys:String>
     <sys:String x:Key="MenuAbout">mmPlotについて(_A)...</sys:String>
 
-    <!-- Common UI -->
+    <!-- 共通の画面項目。 -->
     <sys:String x:Key="PlotPoints">PlotPoints</sys:String>
     <sys:String x:Key="PlotPointsToolTip">相対サンプリング密度。100%がPlot backendの既定値で，GUIでは50%～1000%を指定できます。</sys:String>
     <sys:String x:Key="SamplePoint">サンプル点</sys:String>
@@ -118,7 +118,7 @@
     <sys:String x:Key="Circle">円</sys:String>
     <sys:String x:Key="StartingEngine">mmCal.Engineを起動中…</sys:String>
 
-    <!-- Export -->
+    <!-- エクスポート。 -->
     <sys:String x:Key="ExportTitle">エクスポート</sys:String>
     <sys:String x:Key="ExportRange">出力範囲</sys:String>
     <sys:String x:Key="ExportCurrentView">現在の表示範囲</sys:String>
@@ -153,13 +153,13 @@
     <sys:String x:Key="Antialias">アンチエイリアス</sys:String>
     <sys:String x:Key="ExportButton">エクスポート...</sys:String>
 
-    <!-- Color / log -->
+    <!-- 色とログ。 -->
     <sys:String x:Key="ObjectColor">オブジェクトの色</sys:String>
     <sys:String x:Key="SystemLogTitle">mmPlot システムログ</sys:String>
     <sys:String x:Key="CopyAll">すべてコピー</sys:String>
     <sys:String x:Key="Close">閉じる</sys:String>
 
-    <!-- Model labels -->
+    <!-- モデルのラベル。 -->
     <sys:String x:Key="KindPoint">点</sys:String>
     <sys:String x:Key="KindSegment">線分</sys:String>
     <sys:String x:Key="KindLine">直線</sys:String>
@@ -177,7 +177,7 @@
     <sys:String x:Key="EndPoint">終点</sys:String>
     <sys:String x:Key="GeometryReadOnly">この構築は派生オブジェクトであるか，この版では定義を編集できません。</sys:String>
 
-    <!-- Runtime status / dialogs -->
+    <!-- 実行時の状態とダイアログ。 -->
     <sys:String x:Key="UndoStatus">元に戻しました。</sys:String>
     <sys:String x:Key="RedoStatus">やり直しました。</sys:String>
     <sys:String x:Key="Untitled">無題</sys:String>
@@ -310,7 +310,7 @@
     <sys:String x:Key="ArgbValidation">#RRGGBB または #AARRGGBB を入力してください。</sys:String>
     <sys:String x:Key="SessionLogPath">セッションログ：{0}</sys:String>
 
-    <!-- Construction commands -->
+    <!-- 構成コマンド。 -->
     <sys:String x:Key="SelectBothOperands">両方のオブジェクトを選択してください。</sys:String>
     <sys:String x:Key="SelectDifferentObjects">異なる2つのオブジェクトを選択してください。</sys:String>
     <sys:String x:Key="SelectConstraint">拘束{0}を指定してください。</sys:String>

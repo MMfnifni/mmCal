@@ -2,6 +2,10 @@
 #include "comparison.hpp"
 
 #include "error/error_message.hpp"
+#include "approximation/certified_evaluator.hpp"
+#include "approximation/certification_error.hpp"
+#include "evaluation/evaluation_budget.hpp"
+#include "mathematics/value_facts.hpp"
 #include "names.hpp"
 #include "mathematics/assumption_set.hpp"
 #include "mathematics/knowledge_context.hpp"
@@ -14,6 +18,7 @@
 #include "symbolic/polynomial.hpp"
 
 #include <optional>
+#include <array>
 
 #include <compare>
 #include <string>
@@ -23,6 +28,7 @@
 namespace mmcal::builtins {
 namespace {
 
+using evaluation::BuiltinId;
 using expression::Expr;
 using expression::Symbol;
 
@@ -276,6 +282,71 @@ Expr evaluateComparison(
     error::throwCalcError(
         error::CalcErrorType::Internal,
         "Unknown comparison operator");
+}
+
+std::optional<bool> proveNumericComparison(BuiltinId id, const Expr& lhs, const Expr& rhs,
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+    const std::array<Expr, 2> values{lhs, rhs};
+    const Expr result = evaluateComparison(registry.symbol(id), values, registry, mathematics);
+    if (result.isBoolean())
+        return result.asBoolean();
+
+    if (!mathematics::inferValueFacts(lhs, registry, mathematics).isProvablyReal()
+        || !mathematics::inferValueFacts(rhs, registry, mathematics).isProvablyReal())
+        return std::nullopt;
+
+    // 厳密な超越定数にも保証された境界がある。既存の近似値にはInformationEnclosureを使い，
+    // 精密化で表示桁へ置き換えない。
+    const approximation::CertifiedEvaluator certified{registry, mathematics, angles};
+    for (std::size_t bits = 64; bits <= 1024; bits *= 2) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
+        try {
+            const auto left = certified.enclose(lhs, bits,
+                approximation::CertifiedEvaluator::EnclosureKind::Information);
+            const auto right = certified.enclose(rhs, bits,
+                approximation::CertifiedEvaluator::EnclosureKind::Information);
+            if (!left || !right || !left->isReal() || !right->isReal())
+                break;
+            const auto& l = left->asReal();
+            const auto& r = right->asReal();
+            if (id == BuiltinId::Less) {
+                if (l.upper() < r.lower()) return true;
+                if (l.lower() >= r.upper()) return false;
+            }
+            else if (id == BuiltinId::LessEqual) {
+                if (l.upper() <= r.lower()) return true;
+                if (l.lower() > r.upper()) return false;
+            }
+            else if (id == BuiltinId::Greater) {
+                if (l.lower() > r.upper()) return true;
+                if (l.upper() <= r.lower()) return false;
+            }
+            else if (id == BuiltinId::GreaterEqual) {
+                if (l.lower() >= r.upper()) return true;
+                if (l.upper() < r.lower()) return false;
+            }
+            else if (id == BuiltinId::Equal || id == BuiltinId::NotEqual) {
+                if (l.upper() < r.lower() || r.upper() < l.lower())
+                    return id == BuiltinId::NotEqual;
+                if (l.lower() == l.upper() && r.lower() == r.upper() && l.lower() == r.lower())
+                    return id == BuiltinId::Equal;
+            }
+        }
+        catch (const approximation::PrecisionInsufficient& insufficient) {
+            if (!insufficient.refinable()) break;
+        }
+        catch (const approximation::CertifiedBackendUnsupported&) {
+            break;
+        }
+        catch (const error::CalcError& failure) {
+            if (failure.type() != error::CalcErrorType::Domain) throw;
+            break;
+        }
+    }
+    return std::nullopt;
 }
 
 Expr evaluateLogicalAnd(

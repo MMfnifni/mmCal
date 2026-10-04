@@ -973,7 +973,7 @@ int PolynomialRing::compare(const Monomial& lhs, const Monomial& rhs) const {
     if (order_ == MonomialOrder::GrLex)
         return lexCompare();
 
-    // graded reverse lexicographic: total degree equalなら、後ろから最初に
+    // 次数付き逆辞書式順序。総次数が等しい場合は，後ろから最初に
     // 異なる指数が小さい側を大きいmonomialとする。
     for (auto iterator = variables_.rbegin(); iterator != variables_.rend(); ++iterator) {
         const std::size_t left = lhs.exponentOf(*iterator);
@@ -1299,10 +1299,10 @@ Expr polynomialToExpandedExpr(
         const Rational& coefficient = polynomial.coefficient(exponent);
         if (coefficient.isZero())
             continue;
-        Monomial monomial = exponent == 0
-            ? Monomial{}
-            : Monomial{{MonomialFactor{variable, exponent}}};
-        terms.push_back(PolynomialTerm{std::move(monomial), coefficient});
+        std::vector<MonomialFactor> factors;
+        if (exponent != 0)
+            factors.push_back(MonomialFactor{variable, exponent});
+        terms.push_back(PolynomialTerm{Monomial{std::move(factors)}, coefficient});
     }
     return termsToExpr(std::move(terms), builtins);
 }

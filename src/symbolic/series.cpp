@@ -3968,7 +3968,7 @@ std::optional<SeriesData> parseSeriesData(
         || *orderNumerator <= *minimumExponent)
         return std::nullopt;
     const auto expectedSize = static_cast<std::uint64_t>(
-        *orderNumerator - *minimumExponent);
+        static_cast<std::uint64_t>(*orderNumerator) - static_cast<std::uint64_t>(*minimumExponent));
     if (expectedSize != static_cast<std::uint64_t>(coefficients->size()))
         return std::nullopt;
 
@@ -4016,6 +4016,44 @@ void trimTrailingLogarithmicLayers(SeriesData& series) {
     while (!series.logarithmicCoefficients.empty()
         && coefficientLayerIsZero(series.logarithmicCoefficients.back()))
         series.logarithmicCoefficients.pop_back();
+}
+
+std::optional<Expr> seriesCoefficients(const SeriesData& series) {
+    if (series.exponentDenominator != 1 || series.minimumExponent < 0
+        || series.orderNumerator <= 0
+        || std::any_of(series.logarithmicCoefficients.begin(), series.logarithmicCoefficients.end(),
+            [](const auto& layer) { return !coefficientLayerIsZero(layer); }))
+        return std::nullopt;
+    const auto count = static_cast<std::uint64_t>(series.orderNumerator);
+    if (count > std::numeric_limits<std::size_t>::max())
+        error::throwCalcError(error::CalcErrorType::ResourceLimit, "Series coefficient array is too large");
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::DenseArrayElement,
+        static_cast<std::size_t>(count));
+    std::vector<Expr> coefficients(static_cast<std::size_t>(count), integer(0));
+    std::copy(series.coefficients.begin(), series.coefficients.end(),
+        coefficients.begin() + static_cast<std::ptrdiff_t>(series.minimumExponent));
+    return Expr::array({static_cast<std::size_t>(count)}, std::move(coefficients));
+}
+
+Expr seriesTerms(const SeriesData& series) {
+    std::vector<Expr> terms;
+    const auto appendLayer = [&](const std::vector<Expr>& layer, std::size_t logPower) {
+        for (std::size_t i = 0; i < layer.size(); ++i) {
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+            if (isZero(layer[i])) continue;
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::DenseArrayElement, 3);
+            const BigInt exponent = BigInt{series.minimumExponent}
+                + BigInt::parse(std::to_string(i));
+            terms.emplace_back(Number{numeric::Rational{exponent, BigInt{series.exponentDenominator}}});
+            terms.emplace_back(Number{BigInt::parse(std::to_string(logPower))});
+            terms.push_back(layer[i]);
+        }
+    };
+    appendLayer(series.coefficients, 0);
+    for (std::size_t k = 0; k < series.logarithmicCoefficients.size(); ++k)
+        appendLayer(series.logarithmicCoefficients[k], k + 1);
+    const std::size_t rows = terms.size() / 3;
+    return Expr::array({rows, 3}, std::move(terms));
 }
 
 Expr makeSeriesData(

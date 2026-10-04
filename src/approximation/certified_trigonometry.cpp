@@ -1,6 +1,7 @@
 // 三角函数の保証付き評価
 #include "certified_trigonometry.hpp"
 #include "certified_precision.hpp"
+#include "certified_series.hpp"
 
 #include "approximation_context.hpp"
 #include "certification_error.hpp"
@@ -89,6 +90,155 @@ using numeric::RealNumber;
         numeric::divide(value.upper(), divisorUpper, bits, RoundingMode::TowardPositive)};
 }
 
+struct TaylorSplit final {
+    BigInt p{1};
+    BigInt q{1};
+    BigInt t{};
+};
+
+[[nodiscard]] TaylorSplit splitTaylor(
+    const BigInt& numeratorSquared,
+    const BigInt& denominatorSquared,
+    std::uint64_t begin,
+    std::uint64_t end,
+    bool sine) {
+    if (begin == end)
+        return {};
+    if (end == begin + 1) {
+        evaluation::consumeEvaluationBudget(
+            evaluation::EvaluationResource::CertifiedRefinement);
+        const BigInt index = BigInt::fromUnsigned(begin) * BigInt{2};
+        const BigInt q = denominatorSquared
+            * (sine ? index : index - BigInt{1})
+            * (sine ? index + BigInt{1} : index);
+        return TaylorSplit{-numeratorSquared, q, -numeratorSquared};
+    }
+    const std::uint64_t middle = begin + (end - begin) / 2;
+    const auto left = splitTaylor(numeratorSquared, denominatorSquared, begin, middle, sine);
+    const auto right = splitTaylor(numeratorSquared, denominatorSquared, middle, end, sine);
+    return TaylorSplit{left.p * right.p, left.q * right.q,
+        left.t * right.q + left.p * right.t};
+}
+
+[[nodiscard]] CertifiedTrigEnclosure encloseSmallRationalTaylor(
+    FunctionId function,
+    const Rational& x,
+    std::size_t precisionBits,
+    bool cosineOffset = false) {
+    const bool sine = function == FunctionId::Sin;
+    std::size_t targetBits = checkedPrecisionAdd(
+        precisionBits, 24, "Trigonometric precision is too large");
+    // |x|を2の冪で抑える。階乗がこの冪を上回るため，
+    // 中程度の厳密な引数ではPiによる引数の縮小をせずに二分分割法を使える。
+    const Rational magnitude = x.numerator().isNegative() ? -x : x;
+    const auto exponent = numeric::detail::floorLog2PositiveRatio(
+        magnitude.numerator(), magnitude.denominator());
+    if ((sine || cosineOffset) && exponent < 0) {
+        const auto relativeBits = static_cast<std::size_t>(-(exponent + 1)) + 1;
+        targetBits = checkedPrecisionAdd(targetBits, relativeBits,
+            "Trigonometric relative precision is too large");
+        if (cosineOffset)
+            targetBits = checkedPrecisionAdd(targetBits, relativeBits,
+                "Trigonometric relative precision is too large");
+    }
+    const auto magnitudeBits = magnitude <= rational(1) ? std::size_t{0}
+        : checkedPrecisionAdd(static_cast<std::size_t>(exponent), 1,
+            "Trigonometric magnitude is too large");
+    const auto reductionBits = exponent >= -1 ? std::size_t{0}
+        : static_cast<std::size_t>(-(exponent + 1));
+    BigInt factorial = sine ? BigInt{6} : BigInt{2};
+    std::uint64_t terms = 1;
+    for (;;) {
+        const auto degree = static_cast<std::size_t>(2 * terms + (sine ? 1 : 0));
+        if (magnitudeBits && degree > std::numeric_limits<std::size_t>::max() / magnitudeBits)
+            throw std::overflow_error("Trigonometric Taylor bound is too large");
+        const auto target = checkedPrecisionAdd(targetBits + 1, degree * magnitudeBits,
+            "Trigonometric Taylor bound is too large");
+        if ((reductionBits && degree > target / reductionBits)
+            || factorial.bitLength() > target - degree * reductionBits)
+            break;
+        evaluation::consumeEvaluationBudget(
+            evaluation::EvaluationResource::CertifiedRefinement);
+        if (terms >= (std::numeric_limits<std::uint64_t>::max() - 3) / 2)
+            throw std::overflow_error("Trigonometric Taylor index is too large");
+        const auto next = 2 * terms + (sine ? 2 : 1);
+        factorial *= BigInt::fromUnsigned(next) * BigInt::fromUnsigned(next + 1);
+        ++terms;
+    }
+    const BigInt numeratorSquared = x.numerator() * x.numerator();
+    const BigInt denominatorSquared = x.denominator() * x.denominator();
+    const auto split = splitTaylor(numeratorSquared, denominatorSquared, 1, terms, sine);
+    const auto index = BigInt::fromUnsigned(terms) * BigInt{2};
+    const BigInt initialNumerator = sine ? x.numerator() : BigInt{1};
+    const BigInt initialDenominator = sine ? x.denominator() : BigInt{1};
+    const auto bits = checkedPrecisionAdd(
+        precisionBits, 8, "Trigonometric precision is too large");
+    // P/Qは約分する必要がない。厳密な整数を方向付きで除算し，
+    // 二分分割した分子と階乗の長い最大公約数計算を避ける。
+    const auto partial = series::integerRatio(
+        (cosineOffset ? split.t : split.q + split.t) * initialNumerator,
+        split.q * initialDenominator, bits);
+    const auto next = series::integerRatio(-split.p * numeratorSquared * initialNumerator,
+        split.q * denominatorSquared * initialDenominator
+            * (sine ? index : index - BigInt{1})
+            * (sine ? index + BigInt{1} : index), bits);
+    const auto adjacent = add(partial, next, bits);
+    return CertifiedTrigEnclosure{
+        hull(partial, adjacent).roundedOutward(precisionBits),
+        static_cast<std::size_t>(terms), precisionBits};
+}
+
+struct DyadicSinCos final {
+    RealInterval sine;
+    RealInterval cosine;
+    std::size_t termsUsed = 0;
+};
+
+[[nodiscard]] DyadicSinCos encloseDyadicSinCos(
+    const Rational& x, std::size_t precisionBits) {
+    const auto workBits = checkedPrecisionAdd(precisionBits, 32,
+        "Trigonometric bit-burst precision is too large");
+    auto sine = RealInterval::fromRational(rational(0), workBits);
+    auto cosine = RealInterval::fromRational(rational(1), workBits);
+    std::size_t terms = 0;
+    series::dyadicChunks(series::exactDyadic(x), [&](const auto&, const auto&, const auto& delta) {
+        const auto exactDelta = delta.toRational();
+        const auto magnitude = exactDelta.numerator().isNegative() ? -exactDelta : exactDelta;
+        const auto exponent = numeric::detail::floorLog2PositiveRatio(
+            magnitude.numerator(), magnitude.denominator());
+        const auto reduction = exponent >= -1 ? std::size_t{0}
+            : static_cast<std::size_t>(-(exponent + 1));
+        // sin(delta)=O(delta)，cos(delta)-1=O(delta^2)を使う。微小な補正を全相対精度で計算せず，
+        // 共通の絶対誤差に必要な相対ビット数を各厳密な増分へ割り当てる。
+        const auto available = workBits - 32;
+        const auto sineReduction = std::min(available, reduction);
+        const auto cosineReduction = reduction > available / 2 ? available : 2 * reduction;
+        const auto s = encloseSmallRationalTaylor(FunctionId::Sin, exactDelta,
+            checkedPrecisionAdd(workBits - sineReduction, 16,
+                "Trigonometric increment precision is too large"));
+        const auto c = encloseSmallRationalTaylor(FunctionId::Cos, exactDelta,
+            checkedPrecisionAdd(workBits - cosineReduction, 16,
+                "Trigonometric increment precision is too large"), true);
+        const auto nextSine = add(sine,
+            add(multiply(sine, c.interval, workBits),
+                multiply(cosine, s.interval, workBits), workBits), workBits);
+        const auto nextCosine = add(cosine,
+            subtract(multiply(cosine, c.interval, workBits),
+                multiply(sine, s.interval, workBits), workBits), workBits);
+        sine = nextSine;
+        cosine = nextCosine;
+        terms = checkedPrecisionAdd(terms, checkedPrecisionAdd(s.termsUsed, c.termsUsed,
+            "Trigonometric term count is too large"), "Trigonometric term count is too large");
+    });
+    return {sine.roundedOutward(precisionBits), cosine.roundedOutward(precisionBits), terms};
+}
+
+[[nodiscard]] CertifiedTrigEnclosure encloseDyadicTaylor(
+    FunctionId function, const Rational& x, std::size_t precisionBits) {
+    const auto pair = encloseDyadicSinCos(x, precisionBits);
+    return {function == FunctionId::Sin ? pair.sine : pair.cosine, pair.termsUsed, precisionBits};
+}
+
 [[nodiscard]] CertifiedTrigEnclosure encloseTaylorPoint(
     FunctionId function,
     const Rational& x,
@@ -98,37 +248,46 @@ using numeric::RealNumber;
     if (function != FunctionId::Sin && function != FunctionId::Cos)
         throw std::invalid_argument("Taylor trigonometric backend supports sin/cos only");
 
+    const Rational magnitude = x.numerator().isNegative() ? -x : x;
+    // 短い有理数の演算項なら，二分分割した整数の大きさを要求精度に比例させられる。
+    // 分母が巨大な二進有理数の中心は，分母のm乗を作らず，計算量を制限した区間経路で扱う。
+    if (precisionBits >= 1024 && !x.isZero() && magnitude <= rational(64)
+        && series::boundedExactOperand(x))
+        return encloseSmallRationalTaylor(function, x, precisionBits);
+    if (precisionBits >= 1024 && !x.isZero() && magnitude <= rational(64) && series::isDyadic(x))
+        return encloseDyadicTaylor(function, x, precisionBits);
+
     // -------------------------------------------------------------------------
     // なぜBigFloatでTaylorを回してもcertifiedなのか
     // -------------------------------------------------------------------------
     // 以前はTaylorの各項と部分和を巨大なRationalとして完全exactに保持していた。
     // 証明は非常に分かりやすい一方、1000桁級では分母・分子が急激に巨大化する。
     // ここでは同じ数学的証明を RealInterval + directed rounding へ移す。
-    //
+
     // 各 `term` と `sum` は単一BigFloatではなく区間である。乗算・除算・加算のたびに
     // lowerを -infinity、upperを +infinity へ丸めるので、真のTaylor項と真の部分和は常にその区間内に残る。
     // したがって途中丸めが何回起きても「真値を落とさない」。
-    //
+
     // sin:
     //   t_0 = x
     //   t_(k+1) = -t_k*x^2 / ((2k+2)(2k+3))
-    //
+
     // cos:
     //   t_0 = 1
     //   t_(k+1) = -t_k*x^2 / ((2k+1)(2k+2))
-    //
+
     // TaylorのLagrange剰余について、sin/cosの任意階導関数の絶対値は実数全体で<=1。
     // よって現在の部分和の次のexact項を T とすれば
-    //
+
     //   |remainder| <= |T|
-    //
+
     // が成立する。`nextTerm` interval はそのexact Tを必ず含むので、区間両端の絶対値の大きい方 B は必ず |T| 以上である。
     // 従って
-    //
+
     //   sum + [-B, +B]
-    //
+
     // は、BigFloat丸め誤差とTaylor打切り誤差の両方を含んだcertified enclosureになる。
-    //
+
     // 「nextTermが表示上0になった」「前回値から変わらない」といったmachine-float的な停止条件は一切使わない。
     const std::size_t workBits = checkedPrecisionAdd(
         precisionBits, 32, "Trigonometric working precision is too large");
@@ -195,14 +354,14 @@ using numeric::RealNumber;
     // Degree/Grad -> radian変換ではPiがintervalなので、入力角度も [a,b] になる。
     // 同じ不確定xをinterval Taylorへ直接何度も掛けるとdependency problemで区間が膨らむ。
     // そこで中点cだけをTaylorで評価し、入力区間半径rの影響は解析的に別途足す。
-    //
+
     //   |sin'(x)| = |cos(x)| <= 1
     //   |cos'(x)| = |sin(x)| <= 1
-    //
+
     // Mean Value Theoremより sin/cosはいずれも実数全体で1-Lipschitz:
-    //
+
     //   |f(x)-f(c)| <= |x-c|
-    //
+
     // x in [a,b], c=(a+b)/2, r=(b-a)/2 なら、f(c)のcertified intervalを
     // [-r,+r]だけ拡張すれば、単調性や象限境界を仮定せずf([a,b])を必ず包含できる。
     // 区間幅が要求精度より十分狭いなら，左端のexactなdyadicだけをTaylorで評価する。
@@ -314,24 +473,15 @@ struct ReducedRadianInterval final {
         evaluation::consumeEvaluationBudget(
             evaluation::EvaluationResource::CertifiedRefinement);
         const CertifiedConstantResult pi = enclosePi(reductionBits);
-        const Rational piLower = pi.interval.lower().toRational();
-        const Rational piUpper = pi.interval.upper().toRational();
-        const Rational twiceArgument = argument * rational(2);
-
-        Rational quotientLower;
-        Rational quotientUpper;
-        if (argument.numerator().isNegative()) {
-            quotientLower = twiceArgument / piLower;
-            quotientUpper = twiceArgument / piUpper;
-        }
-        else {
-            quotientLower = twiceArgument / piUpper;
-            quotientUpper = twiceArgument / piLower;
-        }
-
+        const RealInterval x = RealInterval::fromRational(argument, reductionBits);
+        // 外向きの除算で，全精度のPiと厳密な入力の最大公約数を求めずに同じ最近整数を証明する。
+        // 引数の縮小を受け入れる前に，丸めた商の両端点から同じ象限が定まることを確認する。
+        const RealInterval quotient = divide(multiply(x,
+            RealInterval::fromRational(rational(2), reductionBits), reductionBits),
+            pi.interval, reductionBits);
         const Rational half = rational(1, 2);
-        const BigInt lowerNearest = numeric::floorToInteger(quotientLower + half);
-        const BigInt upperNearest = numeric::floorToInteger(quotientUpper + half);
+        const BigInt lowerNearest = numeric::floorToInteger(quotient.lower().toRational() + half);
+        const BigInt upperNearest = numeric::floorToInteger(quotient.upper().toRational() + half);
         if (lowerNearest != upperNearest) {
             const std::size_t growth = std::max<std::size_t>(32, reductionBits / 2);
             reductionBits = checkedPrecisionAdd(
@@ -340,7 +490,6 @@ struct ReducedRadianInterval final {
         }
 
         const BigInt k = lowerNearest;
-        const RealInterval x = RealInterval::fromRational(argument, reductionBits);
         const RealInterval halfPi = multiply(
             pi.interval,
             RealInterval::fromRational(half, reductionBits),
@@ -378,22 +527,13 @@ struct ReducedRadianInterval final {
         reductionBits, magnitudeBits, "Trigonometric reduction precision is too large");
 
     const CertifiedConstantResult pi = enclosePi(reductionBits);
-    const Rational piLower = pi.interval.lower().toRational();
-    const Rational piUpper = pi.interval.upper().toRational();
-    const Rational twiceLower = lower * rational(2);
-    const Rational twiceUpper = upper * rational(2);
-
-    // Pi>0なので、x<0側だけ分母の大小による向きが反転する。
-    const Rational quotientLower = lower.numerator().isNegative()
-        ? twiceLower / piLower
-        : twiceLower / piUpper;
-    const Rational quotientUpper = upper.numerator().isNegative()
-        ? twiceUpper / piUpper
-        : twiceUpper / piLower;
-
+    const RealInterval x = argument.roundedOutward(reductionBits);
+    const RealInterval quotient = divide(multiply(x,
+        RealInterval::fromRational(rational(2), reductionBits), reductionBits),
+        pi.interval, reductionBits);
     const Rational half = rational(1, 2);
-    const BigInt lowerNearest = numeric::floorToInteger(quotientLower + half);
-    const BigInt upperNearest = numeric::floorToInteger(quotientUpper + half);
+    const BigInt lowerNearest = numeric::floorToInteger(quotient.lower().toRational() + half);
+    const BigInt upperNearest = numeric::floorToInteger(quotient.upper().toRational() + half);
     if (lowerNearest != upperNearest) {
         // 入力区間自体がPi/4境界を跨ぐ可能性がある。ここで勝手に象限を選ばず、
         // callerにworking precisionを上げて元式の区間を狭めてもらう。
@@ -402,7 +542,6 @@ struct ReducedRadianInterval final {
     }
 
     const BigInt k = lowerNearest;
-    const RealInterval x = argument.roundedOutward(reductionBits);
     const RealInterval halfPi = multiply(
         pi.interval,
         RealInterval::fromRational(half, reductionBits),
@@ -461,10 +600,13 @@ struct ReducedRadianInterval final {
         return encloseTaylorPoint(FunctionId::Cos, argument, precisionBits);
     }
 
-    // 3/4 < Pi/4。この範囲では既にTaylorに適した大きさなので，Piの取得や
-    // 象限判定を行わずexactな入力を直接評価できる。
+    // |x|<=1では交代Taylor級数の剰余評価が安全であり，
+    // 小さい厳密な有理数を全精度のPiで縮小した中心へ変える必要がない。
     const Rational magnitude = argument.numerator().isNegative() ? -argument : argument;
-    if (magnitude <= rational(3, 4)) {
+    if (magnitude <= rational(1) || (precisionBits >= 1024
+            && magnitude <= rational(64)
+            && ((argument.numerator().abs().bitLength() <= 16
+                    && argument.denominator().bitLength() <= 16) || series::isDyadic(argument)))) {
         if (function == FunctionId::Sin || function == FunctionId::Cos)
             return encloseTaylorPoint(function, argument, precisionBits);
         const std::size_t workBits = checkedPrecisionAdd(
@@ -617,7 +759,8 @@ CertifiedTrigEnclosure encloseSinRadianInterval(
 
     const Rational lower = argument.lower().toRational();
     const Rational upper = argument.upper().toRational();
-    if (lower >= rational(-4) && upper <= rational(4))
+    if ((lower >= rational(-4) && upper <= rational(4))
+        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
         return encloseFunctionAtRadianInterval(FunctionId::Sin, argument, precisionBits);
 
     return mapReducedSinCos(
@@ -633,7 +776,8 @@ CertifiedTrigEnclosure encloseCosRadianInterval(
 
     const Rational lower = argument.lower().toRational();
     const Rational upper = argument.upper().toRational();
-    if (lower >= rational(-4) && upper <= rational(4))
+    if ((lower >= rational(-4) && upper <= rational(4))
+        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
         return encloseFunctionAtRadianInterval(FunctionId::Cos, argument, precisionBits);
 
     return mapReducedSinCos(
@@ -649,7 +793,8 @@ CertifiedTrigEnclosure encloseTanRadianInterval(
 
     const Rational lower = argument.lower().toRational();
     const Rational upper = argument.upper().toRational();
-    if (lower >= rational(-4) && upper <= rational(4))
+    if ((lower >= rational(-4) && upper <= rational(4))
+        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
         return tangentQuotient(argument, precisionBits);
 
     const ReducedRadianInterval reduced = reduceRadianInterval(argument, precisionBits);
@@ -670,6 +815,26 @@ CertifiedTrigEnclosure encloseTanRadianInterval(
 
 std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
     const RealInterval& argument, std::size_t precisionBits) {
+    if (precisionBits >= 1024) {
+        const Rational lower = argument.lower().toRational();
+        const Rational upper = argument.upper().toRational();
+        if (lower >= rational(-64) && upper <= rational(64)) {
+            const auto bits = checkedPrecisionAdd(precisionBits, 32,
+                "Trigonometric pair precision is too large");
+            const Rational center = (lower + upper) / rational(2);
+            const Rational radius = (upper - lower) / rational(2);
+            const bool small = center.numerator().abs().bitLength() <= 16
+                && center.denominator().bitLength() <= 16;
+            const auto pair = small ? DyadicSinCos{
+                encloseTaylorPoint(FunctionId::Sin, center, bits).interval,
+                encloseTaylorPoint(FunctionId::Cos, center, bits).interval, 0}
+                : encloseDyadicSinCos(center, bits);
+            const auto error = symmetricInterval(RealInterval::fromRational(radius, bits).upper());
+            return {add(pair.sine, error, bits).roundedOutward(precisionBits),
+                add(pair.cosine, error, bits).roundedOutward(precisionBits)};
+        }
+    }
+
     if (argument.isPoint()) {
         const Rational radians = argument.lower().toRational();
         const Rational magnitude = radians.numerator().isNegative() ? -radians : radians;
@@ -684,7 +849,8 @@ std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
 
     const Rational lower = argument.lower().toRational();
     const Rational upper = argument.upper().toRational();
-    if (lower >= rational(-4) && upper <= rational(4))
+    if ((lower >= rational(-4) && upper <= rational(4))
+        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
         return {encloseFunctionAtRadianInterval(FunctionId::Sin, argument, precisionBits).interval,
                 encloseFunctionAtRadianInterval(FunctionId::Cos, argument, precisionBits).interval};
 

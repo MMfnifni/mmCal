@@ -18,15 +18,15 @@
     <IntermediateOutputPath>$(BaseIntermediateOutputPath)$(Platform)\$(Configuration)\</IntermediateOutputPath>
     <PublishDir>$(RepoRoot)build\mmplot\$(Platform)\$(Configuration)\publish\</PublishDir>
 
-    <!-- Publish mode is selected by the publish profile.
-         Do not force SelfContained or single-file compression here: framework-dependent
-         and standalone single-file profiles intentionally coexist. -->
+    <!-- 公開モードは公開プロファイルで選択する。フレームワーク依存版と単一ファイルの独立版を併存させるため，ここではSelfContainedや単一ファイル圧縮を固定しない。
+         
+         -->
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
 
-    <!-- Project metadata stays under projects/mmPlot; implementation lives with the other sources. -->
+    <!-- プロジェクトの設定はprojects/mmPlotに置き，実装は他のソースと同じ場所に置く。 -->
     <MmPlotSourceRoot>$(RepoRoot)src\mmPlot</MmPlotSourceRoot>
 
-    <!-- Do not let stale files left under projects/mmPlot participate in the build after migration. -->
+    <!-- 移行後にprojects/mmPlotへ残った古いファイルをビルドに含めない。 -->
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
@@ -46,7 +46,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- External source files are linked back into the project with their source-tree hierarchy. -->
+    <!-- 外部のソースは，元のソースツリーの階層を保ってプロジェクトへリンクする。 -->
     <Compile Include="$(MmPlotSourceRoot)\**\*.cs">
       <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
     </Compile>
@@ -63,14 +63,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- mmPlot communicates with mmCal.Engine out-of-process.  It embeds the finished
-         executable; it does not reference the C++ project as a managed dependency. -->
+    <!-- mmPlotは別プロセスのmmCal.Engineと通信し，完成した実行ファイルを埋め込む。C++プロジェクトをマネージ依存関係として参照しない。
+         -->
     <EmbeddedResource Include="$(MmCalEnginePath)" LogicalName="mmPlot.Engine.mmCal.Engine.exe" />
   </ItemGroup>
 
-  <!-- A Visual Studio publish profile can ask full MSBuild to build the native engine
-       first.  dotnet publish deliberately skips this target; publish-mmPlot.cmd builds
-       the engine with Visual Studio MSBuild before invoking the .NET SDK. -->
+  <!-- Visual Studioの公開プロファイルではMSBuildにネイティブエンジンの先行ビルドを要求できる。dotnet publishはこのターゲットを省略し，publish-mmPlot.cmdがVisual Studio MSBuildでエンジンをビルドしてから.NET SDKを呼ぶ。
+       
+       -->
   <Target Name="BuildMmCalEngineForVisualStudioPublish"
           BeforeTargets="EnsureMmPlotBuildInputs"
           Condition="'$(BuildEngineBeforePublish)' == 'true' and '$(MSBuildRuntimeType)' == 'Full' and '$(DesignTimeBuild)' != 'true'">

@@ -13,10 +13,12 @@
 #include "evaluation/iterator_spec.hpp"
 #include "numeric/complex_decimal_approximation.hpp"
 #include "numeric/decimal_approximation.hpp"
+#include "numeric/approximation_quality.hpp"
 #include "numeric/integer_algorithms.hpp"
 #include "simplification/simplifier.hpp"
 #include "simplification/expression_cost.hpp"
 #include "solver/solution_set.hpp"
+#include "symbolic/algebraic_expression.hpp"
 #include "symbolic/series.hpp"
 #include "symbolic/finite_sum_product.hpp"
 #include "symbolic/substitution.hpp"
@@ -202,25 +204,28 @@ void scheduleIteratorSpecArgument(
     tasks.emplace_back(EvaluateTask{spec->element(1), origins, depth});
 }
 
-// table iteratorではvariableだけを保持し、残りのrange引数だけを通常評価する。
+// table iteratorではvariableだけを保持し，range引数または有限値列を呼出元で通常評価する。
 void scheduleTableIteratorSpecArgument(
     std::vector<EvaluationTask>& tasks,
     const expression::Expr& argument,
     const expression::OriginMap* origins,
     std::size_t depth) {
-    const expression::ArrayExpr* spec = tableIteratorArray(argument);
-    if (!spec) {
+    std::vector<expression::Expr> elements;
+    if (const auto* spec = tableIteratorArray(argument))
+        elements = spec->materialize();
+    else if (argument.isList())
+        elements = argument.asList().elements;
+    if (elements.size() < 2 || elements.size() > 4 || !elements.front().isSymbol()) {
         tasks.emplace_back(PushResultTask{argument});
         return;
     }
 
-    std::vector<std::size_t> indices;
-    indices.reserve(spec->size() - 1);
-    for (std::size_t i = 1; i < spec->size(); ++i)
-        indices.push_back(i);
-    tasks.emplace_back(BuildArrayTask{argument, indices, origins});
-    for (std::size_t i = spec->size(); i-- > 1;)
-        tasks.emplace_back(EvaluateTask{spec->element(i), origins, depth});
+    // 値列が評価後にArrayになっても，Symbolと混在するiteratorをdense Arrayへ
+    // 強制しない。braceValueが通常rangeと値列を適切な構造へ正規化する。
+    tasks.emplace_back(BuildListTask{argument, elements.size(), origins});
+    for (std::size_t i = elements.size(); i-- > 1;)
+        tasks.emplace_back(EvaluateTask{elements[i], origins, depth});
+    tasks.emplace_back(PushResultTask{elements.front()});
 }
 
 [[nodiscard]] std::optional<std::vector<expression::Expr>> tableIteratorSequence(
@@ -276,33 +281,66 @@ void scheduleTableIteratorSpecArgument(
     return true;
 }
 
-[[nodiscard]] expression::Expr mapLeafCalls(
-    const expression::Expr& container,
-    const expression::Symbol& function) {
-    if (container.isArray()) {
-        const auto& array = container.asArray();
-        std::vector<expression::Expr> mapped;
-        mapped.reserve(array.size());
-        for (std::size_t i = 0; i < array.size(); ++i)
-            mapped.push_back(expression::Expr::call(function, {array.element(i)}));
-        return expression::Expr::array(array.shape, std::move(mapped));
-    }
+[[nodiscard]] bool smallExactIterator(const TableIteratorSpec& spec) {
+    if (!exactIteratorBounds(spec) || spec.rangeArguments.empty())
+        return false;
+    const numeric::Rational one{numeric::BigInt{1}};
+    const auto start = spec.rangeArguments.size() == 1 ? one
+        : *expression::exact::realRational(spec.rangeArguments[0]);
+    const auto end = *expression::exact::realRational(
+        spec.rangeArguments[spec.rangeArguments.size() == 1 ? 0 : 1]);
+    const auto step = spec.rangeArguments.size() == 3
+        ? *expression::exact::realRational(spec.rangeArguments[2]) : one;
+    if (step.isZero())
+        return false;
+    const auto distance = (end - start) / step;
+    // 4096項を超える区間は閉形式を優先し，列の割当てを先行させない。
+    return distance.numerator().isNegative()
+        || distance.numerator() / distance.denominator() < numeric::BigInt{4096};
+}
 
-    if (container.isList()) {
-        std::vector<expression::Expr> mapped;
-        mapped.reserve(container.asList().elements.size());
-        for (const auto& element : container.asList().elements) {
-            if (element.isArray() || element.isList())
-                mapped.push_back(mapLeafCalls(element, function));
-            else
-                mapped.push_back(expression::Expr::call(function, {element}));
-        }
-        return expression::Expr::list(std::move(mapped));
-    }
+[[nodiscard]] expression::Expr finiteSumOfTable(
+    expression::Expr table, const BuiltinRegistry& registry) {
+    // 反復子の各項が配列なら外側の反復軸だけを畳む。
+    // 通常のsum[配列]が持つ全成分のスカラー集計とは区別する。
+    if (table.isList())
+        error::throwCalcError(error::CalcErrorType::Type,
+            "sum iterator requires scalar terms or rectangular arrays of one shape");
+    if (table.isArray() && table.asArray().rank() > 1 && table.asArray().shape[0] != 0)
+        return expression::Expr::call(registry.symbol(BuiltinId::Add),
+            expression::braceChildren(table));
+    return expression::Expr::call(registry.symbol(BuiltinId::Sum), {std::move(table)});
+}
 
-    error::throwCalcError(
-        error::CalcErrorType::Type,
-        "map expects an Array or brace value as its second argument");
+[[nodiscard]] expression::Expr mapCalls(
+    const expression::Expr& value, const expression::Symbol& function,
+    std::span<const expression::Expr> extraArguments,
+    std::optional<std::size_t> level, std::size_t depth,
+    std::size_t evaluationDepth) {
+    if (auto* budget = currentEvaluationBudget())
+        budget->checkDepth(evaluationDepth + depth + 1);
+    consumeEvaluationBudget(EvaluationResource::EvaluationStep);
+    const bool container = value.isArray() || value.isList();
+    if ((level && depth == *level) || (!level && !container)) {
+        consumeEvaluationBudget(EvaluationResource::GeneratedNode, 2 + extraArguments.size());
+        std::vector<expression::Expr> arguments{value};
+        arguments.insert(arguments.end(), extraArguments.begin(), extraArguments.end());
+        return expression::Expr::call(function, std::move(arguments));
+    }
+    if (!container)
+        return value; // 指定levelまで届かない短いragged枝は変更しない。
+    if (value.isArray() && value.asArray().empty()) {
+        // 空配列にはスカラーの末端成分がない。選択可能な行やブロックは最初の零次元の軸までに限られ，
+        // それ以外では後続の形状を保つ。
+        const auto& shape = value.asArray().shape;
+        const auto zeroAxis = static_cast<std::size_t>(std::find(shape.begin(), shape.end(), 0) - shape.begin());
+        if (!level || (*level > depth && *level - depth > zeroAxis)) return value;
+    }
+    auto children = expression::braceChildren(value);
+    for (auto& child : children)
+        child = mapCalls(child, function, extraArguments, level, depth + 1, evaluationDepth);
+    // 各適用結果のrank/shapeが異なっても，評価後の一般braceとして保持する。
+    return expression::Expr::list(std::move(children));
 }
 
 [[nodiscard]] std::vector<expression::Expr> takeResults(
@@ -557,8 +595,10 @@ Evaluator::Evaluator(
 expression::Expr Evaluator::evaluate(const expression::Expr& expression) {
     EvaluationBudget budget{limits_};
     EvaluationContext context{};
-    context.budget = &budget;
-    return evaluateMachine(expression, nullptr, &context);
+    context.budget = currentEvaluationBudget() ? currentEvaluationBudget() : &budget;
+    if (context_)
+        context = *context_;
+    return evaluateMachine(expression, origins_, &context);
 }
 
 expression::Expr Evaluator::evaluate(
@@ -566,7 +606,7 @@ expression::Expr Evaluator::evaluate(
     const expression::OriginMap& origins) {
     EvaluationBudget budget{limits_};
     EvaluationContext context{};
-    context.budget = &budget;
+    context.budget = currentEvaluationBudget() ? currentEvaluationBudget() : &budget;
     return evaluateMachine(expression, &origins, &context);
 }
 
@@ -607,32 +647,50 @@ void Evaluator::reseedRandomFromEntropy() {
     static_cast<void>(randomEngine_.reseedFromEntropy());
 }
 
+bool Evaluator::isMaterializationProtected(
+    const expression::Symbol& symbol) const noexcept {
+    for (auto protection = materializationProtectedSymbols_.rbegin();
+         protection != materializationProtectedSymbols_.rend(); ++protection) {
+        if (!protection->symbol.sameIdentity(symbol))
+            continue;
+        const auto bindingDepth = environment_.localBindingDepth(symbol);
+        // 内側の反復変数・仮引数は外側binderをshadowする。新しいbinder自身は
+        // そのscope深さで再保護するため，D[x^2,x]等の制御変数は置換されない。
+        return !bindingDepth || *bindingDepth <= protection->localDepth;
+    }
+    return false;
+}
+
 expression::Expr Evaluator::evaluateMachine(
     const expression::Expr& expression,
     const expression::OriginMap* origins,
     const EvaluationContext* context) {
     const std::size_t initialLocalDepth = environment_.localDepth();
     EvaluationBudgetScope budgetScope{context ? context->budget : nullptr};
+    const EvaluationContext* previousContext = context_;
+    const expression::OriginMap* previousOrigins = origins_;
+    const std::size_t previousResolvingSize = resolvingSymbols_.size();
+    const std::size_t previousFunctionSize = activeUserFunctions_.size();
+    const std::size_t previousApproximationSize = approximationContexts_.size();
+    const std::size_t previousDepth = activeEvaluationDepth_;
     context_ = context;
     origins_ = origins;
-    resolvingSymbols_.clear();
-    activeUserFunctions_.clear();
-    approximationContexts_.clear();
 
     std::vector<EvaluationTask> tasks;
     std::vector<expression::Expr> results;
     tasks.reserve(64);
     results.reserve(64);
-    tasks.emplace_back(EvaluateTask{expression, origins, 1});
+    tasks.emplace_back(EvaluateTask{expression, origins, previousDepth + 1});
 
     auto cleanup = [&] {
         while (environment_.localDepth() > initialLocalDepth)
             environment_.popScope();
-        resolvingSymbols_.clear();
-        activeUserFunctions_.clear();
-        approximationContexts_.clear();
-        origins_ = nullptr;
-        context_ = nullptr;
+        resolvingSymbols_.resize(previousResolvingSize);
+        activeUserFunctions_.resize(previousFunctionSize);
+        approximationContexts_.resize(previousApproximationSize);
+        activeEvaluationDepth_ = previousDepth;
+        origins_ = previousOrigins;
+        context_ = previousContext;
     };
 
     try {
@@ -646,6 +704,7 @@ expression::Expr Evaluator::evaluateMachine(
             try {
                 std::visit(Overloaded{
                     [&](const EvaluateTask& current) {
+                        activeEvaluationDepth_ = current.depth;
                         if (EvaluationBudget* budget = currentEvaluationBudget())
                             budget->checkDepth(current.depth);
 
@@ -669,9 +728,7 @@ expression::Expr Evaluator::evaluateMachine(
 
                         case expression::ExprKind::Symbol: {
                             const expression::Symbol symbol = current.expression.asSymbol();
-                            if (std::find(materializationProtectedSymbols_.begin(),
-                                    materializationProtectedSymbols_.end(), symbol)
-                                != materializationProtectedSymbols_.end()) {
+                            if (isMaterializationProtected(symbol)) {
                                 results.push_back(current.expression);
                                 return;
                             }
@@ -680,6 +737,13 @@ expression::Expr Evaluator::evaluateMachine(
                                 // 未束縛SymbolはCASの自由記号として保持する。
                                 // simplify / D / integrate / solve等のsymbolic evaluationはこの意味論を共有する。
                                 results.push_back(current.expression);
+                                return;
+                            }
+
+                            // iterator値と函数実引数は呼出元で既に評価したsnapshotである。
+                            // 現在の仮引数scopeで再評価すると f[x,y] の実引数 y が捕捉される。
+                            if (environment_.containsLocal(symbol)) {
+                                results.push_back(*binding);
                                 return;
                             }
 
@@ -737,6 +801,23 @@ expression::Expr Evaluator::evaluateMachine(
                                     error::throwCalcError(
                                         error::CalcErrorType::Type,
                                         arityMessage(*definition));
+
+                                // リテラルRootからなる実代数式は，同一体の座標で最後まで計算する。
+                                // 入力が対象外なら従来の逐次評価へ戻る。
+                                if (current.depth == 1
+                                    && (definition->id == BuiltinId::Add
+                                        || definition->id == BuiltinId::Subtract
+                                        || definition->id == BuiltinId::Multiply)
+                                    && (!currentEvaluationBudget()
+                                        || currentEvaluationBudget()->limits().maxDepth >= 16)) {
+                                    checkExpressionBigIntegerBits(current.expression);
+                                    if (auto combined = symbolic::evaluateRealAlgebraicFieldTree(
+                                            current.expression, registry_)) {
+                                        consumeGeneratedExpression(*combined);
+                                        results.push_back(std::move(*combined));
+                                        return;
+                                    }
+                                }
 
                                 // Ifだけは条件結果を見てから片側の枝だけを積む。
                                 if (definition->id == BuiltinId::If) {
@@ -817,6 +898,12 @@ expression::Expr Evaluator::evaluateMachine(
                                 });
 
                                 for (std::size_t index = call.arguments.size(); index-- > 0;) {
+                                    // 追加引数は適用先のHold規則で評価する。特にD/solveの
+                                    // 制御変数をmap自身がsession値へ変換してはならない。
+                                    if (definition->id == BuiltinId::Map && index >= 2) {
+                                        tasks.emplace_back(PushResultTask{call.arguments[index]});
+                                        continue;
+                                    }
                                     if (finiteAggregateIterator) {
                                         if (index == 0) {
                                             tasks.emplace_back(PushResultTask{call.arguments[index]});
@@ -938,8 +1025,45 @@ expression::Expr Evaluator::evaluateMachine(
                                 error::throwCalcError(
                                     error::CalcErrorType::Type,
                                     "map first argument must be a function symbol");
-                            expression::Expr mapped = mapLeafCalls(
-                                arguments[1], arguments[0].asSymbol());
+                            if (!arguments[1].isArray() && !arguments[1].isList())
+                                error::throwCalcError(error::CalcErrorType::Type,
+                                    "map expects an Array or brace value as its second argument");
+                            std::optional<std::size_t> level;
+                            std::vector<expression::Expr> extraArguments;
+                            if (arguments.size() >= 3) {
+                                expression::Expr spec = arguments[2];
+                                if (!spec.isArray() && !spec.isList())
+                                    spec = evaluate(spec);
+                                if (arguments.size() == 3 && (spec.isArray() || spec.isList())) {
+                                    extraArguments = expression::braceChildren(spec);
+                                }
+                                else {
+                                    if (!spec.isNumber() || !spec.asNumber().isReal()
+                                        || !spec.asNumber().asReal().isInteger())
+                                        error::throwCalcError(error::CalcErrorType::Type,
+                                            "map level must be an exact integer; use -1 for scalar leaves");
+                                    const auto& integer = spec.asNumber().asReal().asInteger();
+                                    if (integer != numeric::BigInt{-1}) {
+                                        const auto parsed = numeric::tryToUint64(integer);
+                                        if (!parsed || *parsed > std::numeric_limits<std::size_t>::max())
+                                            error::throwCalcError(error::CalcErrorType::Domain,
+                                                "map level must be -1 or a nonnegative machine-size integer");
+                                        level = static_cast<std::size_t>(*parsed);
+                                    }
+                                    if (arguments.size() == 4) {
+                                        expression::Expr extras = arguments[3];
+                                        if (!extras.isArray() && !extras.isList())
+                                            extras = evaluate(extras);
+                                        if (!extras.isArray() && !extras.isList())
+                                            error::throwCalcError(error::CalcErrorType::Type,
+                                                "map extra arguments must be a brace value");
+                                        extraArguments = expression::braceChildren(extras);
+                                    }
+                                }
+                            }
+                            expression::Expr mapped = mapCalls(
+                                arguments[1], arguments[0].asSymbol(), extraArguments,
+                                level, 0, current.depth);
                             tasks.emplace_back(EvaluateTask{
                                 std::move(mapped), current.origins, current.depth + 1});
                             return;
@@ -964,15 +1088,36 @@ expression::Expr Evaluator::evaluateMachine(
                             if (!spec)
                                 error::throwCalcError(
                                     error::CalcErrorType::Type,
-                                    "sum/prod iterator must be {symbol,end}, {symbol,lower,upper}, {symbol,lower,upper,step}, or a brace value of such iterators");
+                                    "sum/prod iterator must be {symbol,end}, {symbol,lower,upper}, {symbol,lower,upper,step}, {symbol,{values...}}, or a brace value of such iterators");
+
+                            if (spec->values) {
+                                // 値列のsum/prodもtableと同じ局所binderを使い，空列のidentityと
+                                // scalar aggregateの既存規則へ戻す。値列をsymbolic boundへ渡さない。
+                                auto table = expression::Expr::call(registry_.symbol(BuiltinId::Table),
+                                    {arguments[0], arguments[1]});
+                                tasks.emplace_back(EvaluateTask{
+                                    current.definition->id == BuiltinId::Sum
+                                        ? finiteSumOfTable(evaluate(table), registry_)
+                                        : expression::Expr::call(call.head, {std::move(table)}),
+                                    current.origins, current.depth + 1});
+                                return;
+                            }
+
+                            if (current.definition->id == BuiltinId::Sum
+                                && preferExplicitFiniteSums_ && smallExactIterator(*spec)) {
+                                auto table = expression::Expr::call(
+                                    registry_.symbol(BuiltinId::Table), {arguments[0], arguments[1]});
+                                tasks.emplace_back(EvaluateTask{
+                                    finiteSumOfTable(evaluate(table), registry_),
+                                    current.origins, current.depth + 1});
+                                return;
+                            }
 
                             // binder変数だけを現在のsession定義から保護し，その他の係数・user symbolは
                             // 通常どおりmaterializeしてからsymbolic kernelへ渡す。
                             const std::size_t previousProtectedSize = materializationProtectedSymbols_.size();
-                            if (std::find(materializationProtectedSymbols_.begin(),
-                                    materializationProtectedSymbols_.end(), spec->variable)
-                                == materializationProtectedSymbols_.end())
-                                materializationProtectedSymbols_.push_back(spec->variable);
+                            materializationProtectedSymbols_.push_back(
+                                HeldSymbolProtection{spec->variable, environment_.localDepth()});
                             std::optional<expression::Expr> materializedBody;
                             try {
                                 materializedBody = evaluate(
@@ -1004,6 +1149,16 @@ expression::Expr Evaluator::evaluateMachine(
                                     current.definition->id == BuiltinId::Sum ? "sum" : "prod");
                                 constexpr std::size_t maximumExplicitTerms = 4096;
                                 if (values.size() <= maximumExplicitTerms) {
+                                    if (current.definition->id == BuiltinId::Sum) {
+                                        auto table = expression::Expr::call(registry_.symbol(BuiltinId::Table),
+                                            {arguments[0], expression::braceValue({
+                                                expression::Expr{spec->variable},
+                                                expression::braceValue(std::move(values))})});
+                                        tasks.emplace_back(EvaluateTask{
+                                            finiteSumOfTable(evaluate(table), registry_),
+                                            current.origins, current.depth + 1});
+                                        return;
+                                    }
                                     std::vector<expression::Expr> terms;
                                     terms.reserve(values.size());
                                     for (const expression::Expr& value : values)
@@ -1042,9 +1197,10 @@ expression::Expr Evaluator::evaluateMachine(
                             if (!spec)
                                 error::throwCalcError(
                                     error::CalcErrorType::Type,
-                                    "table iterator must be {symbol, end}, {symbol, lower, upper}, {symbol, lower, upper, step}, or a brace value of such iterators");
-                            std::vector<expression::Expr> values = builtins::exactRangeValues(
-                                spec->rangeArguments, "table");
+                                    "table iterator must be {symbol, end}, {symbol, lower, upper}, {symbol, lower, upper, step}, {symbol, {values...}}, or a brace value of such iterators");
+                            std::vector<expression::Expr> values = spec->values
+                                ? expression::braceChildren(*spec->values)
+                                : builtins::exactRangeValues(spec->rangeArguments, "table");
                             tasks.emplace_back(BuildTableTask{values.size()});
                             for (std::size_t i = values.size(); i-- > 0;) {
                                 tasks.emplace_back(EndLocalScopeTask{});
@@ -1108,6 +1264,12 @@ expression::Expr Evaluator::evaluateMachine(
                             && current.definition->id != BuiltinId::Collect
                             && current.definition->id != BuiltinId::Solve;
                         if (pureForPostSimplification) {
+                            // N内では要求精度付きの最終化が式全体を扱う。
+                            // 通常評価ではscalar／Array／Listの完成した成分式を
+                            // 一度だけ丸め，中間演算で入力情報を削らない。
+                            if (!currentApproximationContext())
+                                dispatched = approximation::materializeApproximateArithmetic(
+                                    dispatched, registry_, mathematics_, angleSemantics_);
                             simplification::SimplificationContext simplificationContext{
                                 registry_, mathematics_, angleSemantics_};
                             simplificationContext.predefinedSymbols = &symbolRegistry_;
@@ -1411,7 +1573,8 @@ expression::Expr Evaluator::evaluateMachine(
                 exception.setSourceLabel("Defined at");
 
             for (auto iterator = activeUserFunctions_.rbegin();
-                iterator != activeUserFunctions_.rend(); ++iterator) {
+                iterator != activeUserFunctions_.rend()
+                    - static_cast<std::ptrdiff_t>(previousFunctionSize); ++iterator) {
                 if (iterator->callOrigin)
                     exception.addTrace("Called from", *iterator->callOrigin);
             }
@@ -1793,7 +1956,7 @@ expression::Expr Evaluator::finalizeNumericalApproximation(
             elements.reserve(array.size());
             for (std::size_t i = 0; i < array.size(); ++i)
                 elements.push_back(approximate(array.element(i), allowWarning, false));
-            return expression::Expr::array(array.shape, std::move(elements));
+            return expression::rebuildEvaluatedArray(array.shape, std::move(elements));
         }
         if (current.isList()) {
             const auto& list = current.asList();
@@ -1989,8 +2152,21 @@ expression::Expr Evaluator::finalizeNumericalApproximation(
                     return current;
                 }
                 if (const auto decimal = approximation::finalizeCertifiedApproximation(
-                        *enclosed, *information, precisionDigits))
-                    return *decimal;
+                        *enclosed, *information, precisionDigits)) {
+                    // 大きい項の相殺により，厳密な式の区間が一時的に零をまたぐことがある。
+                    // 零中心の表示だけでは不十分なので，要求された絶対精度に達するまで精密化する。
+                    // 有限精度の入力情報は精密化できない。
+                    const bool inaccurateZero = !finitePrecisionInput && (
+                        (decimal->isDecimalApproximation()
+                            && decimal->asDecimalApproximation().displayedValue().isZero()
+                            && numeric::accuracyDigits(decimal->asDecimalApproximation()) < precisionDigits)
+                        || (decimal->isComplexDecimalApproximation()
+                            && decimal->asComplexDecimalApproximation().real().displayedValue().isZero()
+                            && decimal->asComplexDecimalApproximation().imaginary().displayedValue().isZero()
+                            && numeric::accuracyDigits(decimal->asComplexDecimalApproximation()) < precisionDigits));
+                    if (!inaccurateZero) return *decimal;
+                    lastPrecisionFailure = "cancellation leaves insufficient absolute accuracy near zero";
+                }
             }
             catch (const approximation::CertifiedBackendUnsupported& exception) {
                 if (allowWarning)

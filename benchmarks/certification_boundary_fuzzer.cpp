@@ -149,7 +149,7 @@ struct Failure final {
 
 [[nodiscard]] constexpr std::array<ProbeTemplate, 59> probeTemplates() {
     return {{
-        // Principal branch cuts: exact side/cut points remain evaluable, finite side ambiguity does not.
+        // 主値の分岐切断上と両側の厳密な点は評価できるが，有限精度で側が不明な場合は評価しない。
         {"elementary-branch", "log-exact-upper-side", "N[log[-1+I/10^{k}],{p}]", BoundaryOutcome::Value},
         {"elementary-branch", "log-cut-ambiguity", "N[log[-1+I*N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"elementary-branch", "sqrt-cut-ambiguity", "N[sqrt[-1+I*N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
@@ -170,7 +170,7 @@ struct Failure final {
         {"inverse-branch", "asin-safe-side", "N[asin[2+I/10^{k}],{p}]", BoundaryOutcome::Value},
         {"inverse-branch", "acosh-safe-side", "N[acosh[1/2+I/10^{k}],{p}]", BoundaryOutcome::Value},
 
-        // Exact singularities are domain errors; finite information merely containing them is precision-insufficient.
+        // 厳密な特異点は定義域エラーとし，有限精度の情報が特異点を含むだけなら精度不足とする。
         {"special-pole", "gamma-exact-pole", "gamma[0]", BoundaryOutcome::DomainError},
         {"special-pole", "gamma-finite-pole", "N[gamma[N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"special-pole", "digamma-exact-pole", "digamma[0]", BoundaryOutcome::DomainError},
@@ -186,12 +186,12 @@ struct Failure final {
         {"special-pole", "li-exact-singularity", "li[1]", BoundaryOutcome::DomainError},
         {"special-pole", "li-finite-singularity", "N[li[N[1,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
 
-        // Parameter poles/domain boundaries.
+        // パラメータの極と定義域の境界。
         {"parameter-boundary", "1F1-denominator-pole", "N[hypergeometric1F1[1,N[0,{q}],2],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"parameter-boundary", "2F1-denominator-pole", "N[hypergeometric2F1[1,2,N[0,{q}],2],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"parameter-boundary", "ibeta-positive-domain-boundary", "N[ibeta[N[0,{q}],1,1/2],{p}]", BoundaryOutcome::PrecisionInsufficient},
 
-        // Branch/backend classification must happen before bounded-work fallback.
+        // 計算量制限による代替処理に進む前に，分岐と計算基盤の種類を判定する。
         {"special-branch", "2F1-cut-ambiguity", "N[hypergeometric2F1[1/2,1/3,5/4,2+I*N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"special-branch", "li-cut-ambiguity", "N[li[-2+I*N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
         {"special-branch", "polylog-cut-ambiguity", "N[polylog[2,2+I*N[0,{q}]],{p}]", BoundaryOutcome::PrecisionInsufficient},
@@ -200,7 +200,7 @@ struct Failure final {
         {"backend-extension", "Ei-positive-axis-finite-imaginary", "N[Ei[1000+I*N[0,{q}]],{p}]", BoundaryOutcome::Value},
         {"backend-extension", "Ci-pure-imaginary-finite-input", "N[Ci[I*N[513,{q}]],{p}]", BoundaryOutcome::Value},
 
-        // Existing mathematical values for which the current certified backend is intentionally unavailable.
+        // 数学的には存在するが，現在の保証付き計算基盤では未対応の値。
         {"backend-extension", "lambert-nonreal-branch", "N[lambertw[2,1],{p}]", BoundaryOutcome::Value},
         {"backend-extension", "lambert-principal-branchpoint-upper", "N[lambertw[-1/E+I/10^{k}],{p}]", BoundaryOutcome::Value},
         {"backend-extension", "lambert-principal-branchpoint-lower", "N[lambertw[-1/E-I/10^{k}],{p}]", BoundaryOutcome::Value},
@@ -224,7 +224,7 @@ struct Failure final {
 [[nodiscard]] constexpr std::array<MetamorphicTemplate, 36> metamorphicTemplates() {
     using Relation = MetamorphicRelation;
     return {{
-        // Increasing the outer requested precision must never recover information hidden by the inner N.
+        // 外側の要求精度を上げても，内側のNで失われた情報を復元してはならない。
         {"N-provenance", "nested-N-pi-no-gain",
             "N[Pi,{lo}]", "N[N[Pi,{lo}],{hi}]", BoundaryOutcome::Value, Relation::SameValue},
         {"N-provenance", "nested-N-rational-no-gain",
@@ -234,7 +234,7 @@ struct Failure final {
         {"N-provenance", "nested-N-complex-no-gain",
             "N[1+I/3,{lo}]", "N[N[1+I/3,{lo}],{hi}]", BoundaryOutcome::Value, Relation::SameValue},
 
-        // Reducing display precision may discard information, but may not make the InformationEnclosure narrower.
+        // 表示精度を下げる際に情報を捨てても，InformationEnclosureを狭めてはならない。
         {"N-provenance", "nested-N-pi-degrades-only",
             "N[Pi,{hi}]", "N[N[Pi,{hi}],{lo}]", BoundaryOutcome::Value, Relation::InformationDoesNotNarrow},
         {"N-provenance", "nested-N-log-degrades-only",
@@ -242,7 +242,7 @@ struct Failure final {
         {"N-provenance", "nested-N-complex-degrades-only",
             "N[1+I/3,{hi}]", "N[N[1+I/3,{hi}],{lo}]", BoundaryOutcome::Value, Relation::InformationDoesNotNarrow},
 
-        // Exact identities must not requantize or otherwise rewrite finite-precision provenance.
+        // 厳密な恒等変形でも，有限精度の由来を再量子化または書き換えてはならない。
         {"N-provenance", "exact-zero-addition-preserves-value",
             "N[Pi,{q}]", "N[Pi,{q}]+0", BoundaryOutcome::Value, Relation::SameValue},
         {"N-provenance", "exact-one-multiplication-preserves-value",
@@ -250,7 +250,7 @@ struct Failure final {
         {"N-provenance", "double-negation-preserves-value",
             "N[1+I/3,{q}]", "-(-N[1+I/3,{q}])", BoundaryOutcome::Value, Relation::SameValue},
 
-        // Persistent finite-information ambiguity must survive harmless rewrites and outer N refinement.
+        // 有限情報に残る不確定性は，同値変形や外側のNによる精度の引き上げ後も維持する。
         {"ambiguity-stability", "log-cut-survives-outer-N",
             "N[log[-1+I*N[0,{lo}]],{hi}]",
             "N[log[-1+I*N[N[0,{lo}],{hi}]],{hi}]",
@@ -288,7 +288,7 @@ struct Failure final {
             "N[ellipticF[1/2+I*N[N[0,{lo}],{hi}],1/3],{hi}]",
             BoundaryOutcome::PrecisionInsufficient, Relation::StablePrecisionInsufficient},
 
-        // Linear algebra must not recover a hidden exact zero from a nested finite-precision leaf.
+        // 線形代数でも，入れ子の有限精度成分から隠れた厳密な零を復元してはならない。
         {"linear-algebra-provenance", "rank-finite-zero-stays-undetermined",
             "matrixRank[{{N[1,{lo}],0},{0,N[0,{lo}]}}]",
             "matrixRank[{{N[1,{lo}],0},{0,N[N[0,{lo}],{hi}]}}]",
@@ -310,8 +310,8 @@ struct Failure final {
             "inverse[{{N[1,{lo}],0},{0,N[N[0,{lo}],{hi}]}}]",
             BoundaryOutcome::Unevaluated, Relation::SameOutcome},
 
-        // f[N[x,p]] may lose information relative to N[f[x],p], but its InformationEnclosure
-        // must still contain the exact-route certified truth.
+        // f[N[x,p]]はN[f[x],p]より情報を失う場合があるが，
+        // InformationEnclosureには厳密経路で保証した真値を含める。
         {"function-provenance", "sqrt-finite-route-contains-exact-route",
             "sqrt[N[2,{q}]]", "N[sqrt[2],{q}]",
             BoundaryOutcome::Value, Relation::InformationContainsExactRoute},
@@ -331,7 +331,7 @@ struct Failure final {
             "zeta[N[2,{q}]]", "N[zeta[2],{q}]",
             BoundaryOutcome::Value, Relation::InformationContainsExactRoute},
 
-        // Nested N on array leaves and numerical-calculus points must be semantically inert.
+        // 配列の成分や数値微積分の評価点でNを重ねても，意味は変えない。
         {"array-provenance", "fft-nested-N-preserves-output",
             "fft[{N[1,{lo}],N[-1+1/10^{k},{lo}]}]",
             "fft[{N[N[1,{lo}],{hi}],N[N[-1+1/10^{k},{lo}],{hi}]}]",
@@ -353,7 +353,7 @@ struct Failure final {
             "det[{{N[N[1,{lo}],{hi}],0},{0,N[N[0,{lo}],{hi}]}}]",
             BoundaryOutcome::Value, Relation::SameValue},
 
-        // An existing finite parameter remains a finite parameter after outer N; it must not become exact.
+        // 有限精度のパラメータは外側のNを通しても有限精度のままとし，厳密値に変えない。
         {"backend-provenance", "polylog-finite-order-stays-unsupported",
             "N[polylog[N[2,{lo}],1/2],{hi}]",
             "N[polylog[N[N[2,{lo}],{hi}],1/2],{hi}]",

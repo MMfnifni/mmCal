@@ -2,7 +2,7 @@
 
 このディレクトリは，mmCal の public CLI を介して exact arithmetic，symbolic evaluation，certified numerical evaluation，calculus，special functions，matrix/statistics，definedness/error semantics を横断確認するブラックボックステスト集合である。
 
-テストファイルは10本へ整理しており，v1.6.1時点では合計2559ケースである。certified numerical audit，performance/capability監査，微積分・仮定推論，exact FFT等で見つかった回帰を継続して追加する。
+テストファイルは10本へ整理しており，v1.6.1時点では合計2762ケースである。certified numerical audit，performance/capability監査，微積分・仮定推論，exact FFT等で見つかった回帰を継続して追加する。
 
 ## 実行方法
 
@@ -29,15 +29,15 @@ py cli_automation_tests.py --exe "..\..\build\x64\Release\mmCal.exe"
 | `test00_legacy_scalar.txt` | 旧fixed表示，syntax，実数，複素数 | 425 |
 | `test01_legacy_numeric.txt` | statistics，matrix/linear algebra | 353 |
 | `test02_legacy_errors.txt` | 旧error/exception回帰 | 165 |
-| `test03_language_runtime.txt` | core syntax，angle mode，numeric lexer，history，iteration，variables | 161 |
+| `test03_language_runtime.txt` | core syntax，angle mode，numeric lexer，history，iteration，variables | 182 |
 | `test04_exact_arithmetic_algebra.txt` | BigInt/Rational，exact complex/algebraic，number theory，number fields，cyclotomic FFT | 270 |
 | `test05_approximation_certification.txt` | `N`，Precision/Accuracy，explain，InformationEnclosure，branch/backend audit | 171 |
-| `test06_calculus_solver.txt` | symbolic/numerical calculus，Solve，Lambert W，Series / toNormal，Plot/Rule/記号和積 | 467 |
+| `test06_calculus_solver.txt` | symbolic/numerical calculus，Solve，Lambert W，Series / toNormal，Plot/Rule/記号和積 | 509 |
 | `test07_special_functions.txt` | gamma系，hypergeometric，elliptic，polylog等 | 142 |
 | `test08_boundary_errors.txt` | 詳細なdomain/boundary/error message contract | 86 |
-| `test09_semantics_audit.txt` | semantic coherence，definedness-preserving simplification，横断audit | 319 |
+| `test09_semantics_audit.txt` | semantic coherence，definedness-preserving simplification，横断audit | 459 |
 
-合計は2559ケースである。v1.6.1のLinux Release（LTO off）検証では2559 / 2559 PASSを確認した。
+合計は2762ケースである。v1.6.1のLinux Release（GCC，LTO off）検証では2762 / 2762 PASSを確認した。内部回帰5526 / 5526，CLI automation 22 / 22も通過した。
 
 ## `# @session` と隔離性
 
@@ -91,6 +91,12 @@ expression =>> expected
 - resource／backend上限で保持された`expand` / `isprime`のcanonical値
 
 branch ambiguityそのものの `N::precision` / `N::unsupported` 分類は，public CLIの文字列表現だけでなく内部diagnostic codeを検査する必要があるため，C++ unit testと `mmCal.Benchmarks --certification-boundaries` が主たるoracleである。black-box testでは値・保持式・precision metadataとして安定して観測できるものを固定する。
+
+## shape・全体健全性監査
+
+`test09_semantics_audit.txt`に空配列・可変長返値の横断ケースを追加した。brace literal / `table` / `map`の結果一致，最長共通次元，空次元を保持する`D` / `N` / `integrate` / Series，副作用の実行回数，iterator復元，巨大な空shapeの予算・表示，`toNormal`の保存後安定性を確認する。内部回帰では，深さ4までの全90個の空shapeに対して表示再入力と5種類の変換を検査し，高rankの空metadataも再入力可能であることを確認する。
+
+全体検査では既存のランダム算術・数値460ケース，文法生成式512ケース（最大深さ8），数値保証境界128ケース（seed `20261003`）も通過した。Engine実行ファイルではhandshake，shape正規化，error後復元，終了を含む8応答を検査した。旧boundary期待値の負の微分次数は，現行実装のnumeric domain違反に合わせて`DomainError`とする。型・構造が不正な微分指定の`TypeError`検査は維持する。
 
 ## 性能監査
 

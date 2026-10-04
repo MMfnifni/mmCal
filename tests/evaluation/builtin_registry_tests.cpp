@@ -166,7 +166,7 @@ void runBuiltinRegistryTests(TestRunner& tests) {
 
     SymbolTable table;
     BuiltinRegistry registry = BuiltinRegistry::defaults(table);
-    tests.expectEqual(registry.size(), std::size_t{289},
+    tests.expectEqual(registry.size(), std::size_t{292},
         "BuiltinRegistry: registers all current builtins");
     tests.expect(registry.contains(builtins::names::sqrt),
         "BuiltinRegistry: contains sqrt");
@@ -248,7 +248,8 @@ void runBuiltinRegistryTests(TestRunner& tests) {
     const BuiltinDefinition* map = registry.find(builtins::names::map);
     tests.expect(map && map->sourceCallable
         && map->argumentEvaluation == ArgumentEvaluation::HoldFirst
-        && map->acceptsArity(2),
+        && map->acceptsArity(2) && map->acceptsArity(3) && map->acceptsArity(4)
+        && !map->acceptsArity(1) && !map->acceptsArity(5),
         "BuiltinRegistry: map holds its function symbol while evaluating the container");
     const BuiltinDefinition* range = registry.find(builtins::names::range);
     tests.expect(range && range->sourceCallable
@@ -262,7 +263,7 @@ void runBuiltinRegistryTests(TestRunner& tests) {
         "BuiltinRegistry: table holds the body and binds its iterator specification");
 
     const auto sourceFunctions = registry.sourceFunctionNames();
-    tests.expectEqual(sourceFunctions.size(), std::size_t{269},
+    tests.expectEqual(sourceFunctions.size(), std::size_t{272},
         "BuiltinRegistry: exports the documented source-callable name count");
     tests.expect(sourceFunctions.contains("explain")
         && sourceFunctions.contains("sqrt") && sourceFunctions.contains("sin")
@@ -286,6 +287,8 @@ void runBuiltinRegistryTests(TestRunner& tests) {
         && sourceFunctions.contains("simplify") && sourceFunctions.contains("fullSimplify")
         && sourceFunctions.contains("expand") && sourceFunctions.contains("factor")
         && sourceFunctions.contains("collect") && sourceFunctions.contains("solve")
+        && sourceFunctions.contains("solutionValues") && sourceFunctions.contains("seriesCoefficients")
+        && sourceFunctions.contains("seriesTerms")
         && sourceFunctions.contains("D") && sourceFunctions.contains("floor")
         && sourceFunctions.contains("ceil") && sourceFunctions.contains("trunc")
         && sourceFunctions.contains("round") && sourceFunctions.contains("frac")

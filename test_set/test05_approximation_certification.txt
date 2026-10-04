@@ -1,12 +1,12 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test13_exact_approximation.txt
-# ============================================================================
+# 旧ファイル：test13_exact_approximation.txt。
+#
+#
 # @session
-# Exact/certified approximation boundary regression.
-# N creates an approximation object; source exactness must remain separate.
+# 厳密値と保証付き近似の境界の回帰検査。Nは近似オブジェクトを作り，入力の厳密性とは区別する。
+#
 
 N[1/3,1]==>0.3
 N[1/3,2]==>0.33
@@ -37,16 +37,16 @@ rationalize[N[Pi,20],1/1000]==>201/64
 rationalize[N[1/3,20],0]==>33333333333333333333/100000000000000000000
 rationalize[0.1]==>1/10
 
-# N is recursive over arrays and exact finite decimals are not zero-padded.
+# Nは配列を再帰的に扱い，厳密な有限小数に余分な零を補わない。
 N[{1/3,1/2,2},5]==>{0.33333,0.50,2}
 N[{sqrt[2],Pi},10]==>{1.414213562,3.141592654}
 
-# N propagates precision into FFT; approximate operands select the same certified backend.
+# Nの精度をFFTへ伝え，近似の演算項も同じ保証付き計算基盤を選ぶ。
 N[fft[{1,2,3}],12]==>{6.0,-1.50+0.866025403784I,-1.50-0.866025403784I}
 fft[N[{1,2,3,4},12]]==>{10.0,-2.0+2.0I,-2.0,-2.0-2.0I}
 
-# Certified approximations remain numerical values after N. Exact Number operands mix as point intervals,
-# and output digits may decrease when enclosure propagation reduces the available absolute accuracy.
+# 保証付き近似はNの後も数値として扱う。厳密なNumberの演算項は一点の区間として混在させ，包含区間の伝播で得られる絶対精度が下がれば出力桁数も減らす。
+#
 N[N[Pi,20],100]==>3.1415926535897932385
 N[Pi,20]+1/3==>3.4749259869231265718
 N[226375608064910089/72057594037927936,1000]-N[905502432259640355/288230376151711744,1000]==>0.00000000000000000346944695195361418882384896278381347656250
@@ -57,13 +57,13 @@ precision[(N[226375608064910089/72057594037927936,1000]-N[905502432259640355/288
 N[Pi+I,20]*N[E-I,20]==>9.5397342226735670655-0.42331082513074800310I
 1/N[0,20]==>1/0.0
 
-# N precision is scale-relative significant decimal precision; :fix owns fixed fractional presentation.
+# Nの精度は値の大きさに対する十進の有効桁数であり，小数部を固定する表示は:fixで管理する。
 N[Pi*10^20,20]==>314159265358979323850.0
 precision[N[Pi*10^20,20]]==>19
 accuracy[N[Pi/10^20,20]]==>39
 precision[N[Pi/10^100,50]]==>49
 
-# Approximation values are first-class certified scalar inputs. Near zero, absolute Accuracy may remain even when relative Precision is zero.
+# 近似値を保証付きスカラー入力として直接扱う。零の近傍では相対Precisionが零でも，絶対Accuracyが残る場合がある。
 sin[N[Pi,20]]==>0.0
 accuracy[sin[N[Pi,20]]]==>19
 precision[sin[N[Pi,20]]]==>0
@@ -74,12 +74,12 @@ exp[N[1+I,20]]==>1.468693939915885157+2.287355287178842391I
 sqrt[N[-2,20]]==>1.4142135623730950488I
 log[N[-2,20]]==>0.69314718055994530942+3.1415926535897932385I
 
-# Undefined operations on infinite values produce Indeterminate.
+# 無限値に対する未定義の演算はIndeterminateを返す。
 Infinity-Infinity==>Indeterminate
 Infinity/Infinity==>Indeterminate
 0*Infinity==>Indeterminate
 
-# Discrete decisions use InformationEnclosure only; hidden guard digits cannot leak through booleans/min/max.
+# 離散的な判断にはInformationEnclosureだけを使い，真偽値やmin/maxから隠れた余剰桁を漏らさない。
 N[Pi,20]>3==>True
 N[Pi,2]>3.1==>3.1 > 31/10
 min[N[Pi,20],3]==>3
@@ -89,11 +89,11 @@ N[Pi,20]==3==>False
 N[Pi,2]==3.1==>3.1 == 31/10
 N[Pi,2]!=3.1==>3.1 != 31/10
 
-# ============================================================================
-# Former file: test18_explain.txt
-# ============================================================================
+# 旧ファイル：test18_explain.txt。
+#
+#
 # @session
-# explain: lightweight evaluated-value introspection
+# explainによる，評価済みの値の軽量な情報確認。
 explain[1/3]==>{{"Kind", "Number"}, {"Domain", "Rational"}, {"Exactness", "Exact"}, {"Zero", False}, {"Sign", "Positive"}, {"NumeratorBitLength", 1}, {"DenominatorBitLength", 2}}
 explain[{{1,2},{3,4}}]==>{{"Kind", "Array"}, {"Domain", "Integer"}, {"Exactness", "Exact"}, {"ArrayRank", 2}, {"Dimensions", {2, 2}}, {"ElementCount", 4}, {"Rectangular", True}, {"Empty", False}, {"Matrix", True}, {"Square", True}, {"Order", 2}}
 explain[{1,2,3}]==>{{"Kind", "Array"}, {"Domain", "Integer"}, {"Exactness", "Exact"}, {"ArrayRank", 1}, {"Dimensions", {3}}, {"ElementCount", 3}, {"Rectangular", True}, {"Empty", False}, {"Vector", True}}
@@ -111,11 +111,11 @@ explain[1,"full"]=>DomainError: Unknown explain mode: full
 explain[sin]==>{{"Kind", "BuiltinFunction"}, {"Domain", "Function"}, {"Exactness", "Exact"}, {"Name", "sin"}, {"Arity", 1}, {"ArgumentEvaluation", "All"}, {"FunctionDomain", "ComplexToComplexRealPreserving"}, {"Parity", "Odd"}, {"Branch", "SingleValued"}, {"PeriodTurns", 1}, {"PrincipalInverse", "asin"}, {"RealGloballyInjective", False}, {"RealRange", "ClosedMinusOneToOne"}}
 explain[table]==>{{"Kind", "BuiltinFunction"}, {"Domain", "Function"}, {"Exactness", "Exact"}, {"Name", "table"}, {"Arity", 2}, {"ArgumentEvaluation", "HoldFirstAndTableIteratorSpec"}}
 
-# ============================================================================
-# Former file: test30_n_precision_audit.txt
-# ============================================================================
+# 旧ファイル：test30_n_precision_audit.txt。
+#
+#
 # @session
-# Certified N precision provenance and complex whole-value precision.
+# 保証付きNの精度の由来と，複素数全体の精度。
 N[N[Pi,20],100]==>3.1415926535897932385
 accuracy[N[N[Pi,20],100]]==>19
 N[N[Pi,20],10]==>3.141592654
@@ -130,7 +130,7 @@ precision[N[1+I/10^100,20]]==>19
 accuracy[N[1+I/10^100,20]]==>19
 precision[sin[N[Pi,20]]]==>0
 accuracy[sin[N[Pi,20]]]==>19
-# Exact identity operations and sign changes must not consume information precision.
+# 厳密な恒等演算や符号変更で，情報精度を消費してはならない。
 precision[-N[Pi,20]]==>19
 precision[N[Pi,20]+0]==>19
 precision[N[Pi,20]-0]==>19
@@ -146,7 +146,7 @@ precision[N[N[I/10^100,20],100]]==>19
 accuracy[N[N[I/10^100,20],100]]==>119
 precision[N[N[I/10^100,20],10]]==>9
 accuracy[N[N[I/10^100,20],10]]==>109
-# Information propagation must not lose one digit merely by requantizing the output.
+# 出力の再量子化だけで，情報の伝播が一桁を失ってはならない。
 precision[N[Pi,20]*10]==>19
 accuracy[N[Pi,20]*10]==>18
 accuracy[I*sin[N[Pi,20]]]==>19
@@ -154,11 +154,11 @@ accuracy[sin[N[Pi,20]]*10]==>18
 accuracy[sin[N[Pi,20]]/10]==>20
 precision[N[1,20]+I*sin[N[Pi,20]]]==>18
 
-# ============================================================================
-# Former file: test31_n_refinement_audit.txt
-# ============================================================================
+# 旧ファイル：test31_n_refinement_audit.txt。
+#
+#
 # @session
-# Bounded certified-N refinement and unsupported/domain taxonomy.
+# 保証付きNの精密化を計算量で制限し，未対応と定義域エラーを分類する。
 N[sqrt[-1+I*sin[N[Pi,5]]],20]==>sqrt[-1.0+0.0I]
 N[log[-1+I*sin[N[Pi,5]]],20]==>log[-1.0+0.0I]
 N[Ei[-1+I*sin[N[Pi,5]]],20]==>Ei[-1.0+0.0I]
@@ -171,26 +171,26 @@ N[hypergeometric1F1[1,N[0,5],2],20]==>hypergeometric1F1[1, 0.0, 2]
 round[lambertw[-1]]==>TypeError
 diff[lambertw[x],x,-1,20]=>-0.69737020568869652814-0.59349767346448261341I
 nintegrate[lambertw[x],{x,-2,-1},20]==>EvaluationError
-# Exact branch-side information must remain refinable/certifiable.
+# 厳密な分岐の側の情報は，精密化と保証を可能なまま維持する。
 N[log[-1+I/10^1000],20]=>3.1415926535897932385I
 
-# ============================================================================
-# Former file: test32_real_complex_backend_audit.txt
-# ============================================================================
+# 旧ファイル：test32_real_complex_backend_audit.txt。
+#
+#
 # @session
-# Approximation display compaction and real/complex certified-backend coherence.
-# Zero-centered values keep their Accuracy in metadata instead of printing dozens of zeroes.
+# 近似表示の簡潔化と，実数・複素数の保証付き計算基盤の整合性。零中心の値は大量の零を表示せず，Accuracyを付加情報で保つ。
+#
 N[log[-1+I/10^1000],20]==>0.0+3.1415926535897932385I
 sin[N[Pi,20]]==>0.0
 accuracy[sin[N[Pi,20]]]==>19
-# N-generated terminating approximations retain one provenance zero; nonterminating values keep significant-digit output.
+# Nで作った有限小数の近似には由来を示す零を一つ残し，無限小数では有効桁の表示を維持する。
 N[1/2,20]==>0.50
 N[lambertw[1],20]==>0.5671432904097838730
-# All-real finite-precision inputs should not expose a spurious zero imaginary component.
+# 全入力が実数の有限精度値なら，不要な零の虚部を出さない。
 N[hypergeometric1F1[1,2,N[1/2,5]],20]==>1.2974
 N[hypergeometric2F1[1,1,2,N[1/2,5]],20]==>1.3863
 N[polylog[2,N[1/2,5]],20]==>0.58224
-# Elliptic real series accepts RealInterval inputs and preserves the input information floor.
+# 楕円積分の実級数はRealInterval入力を受け取り，入力情報による精度の下限を保つ。
 N[ellipticF[N[1/2,5],1/3],20]==>0.50685
 N[ellipticE[N[1/2,5],1/3],20]==>0.49332
 N[ellipticPi[1/4,N[1/2,5],1/3],20]==>0.51737
@@ -204,21 +204,21 @@ N[polylog[3,N[999/1000,8]],20]==>1.2004154
 N[hypergeometric2F1[1,1,2,N[9/10,5]],20]==>2.5584
 N[hypergeometric2F1[1,1,2,N[91/100,5]],20]==>2.6461
 N[hypergeometric2F1[1/2,1/3,5/4,N[1,5]],20]==>hypergeometric2F1[1/2, 1/3, 5/4, 1.0]
-# 2F1 near denominator-parameter poles remains certified without exact-Rational term blow-up.
+# 分母パラメータの極の近傍の2F1でも，厳密なRationalの項を巨大化させず保証する。
 N[hypergeometric2F1[1/2,1/3,1/10^20,9/10],20]==>131575556603428593630.0
 N[hypergeometric2F1[1/2,1/3,-1+1/10^20,9/10],20]==>-1060297781389105452800.0
 N[hypergeometric2F1[1/2,1/3,1/10^20,1/2+I/4],20]==>10157290331004504305.0+13137475151258192356.0I
 
-# ============================================================================
-# Additional certification/provenance regressions (2026-08 audit)
-# ============================================================================
+# 保証と由来に関する追加の回帰検査。2026年8月の監査。
+#
+#
 # @session
-# Approximation leaves remain visibly approximate even for terminating values.
+# 有限小数の値でも，近似の末端成分は表示上も近似のまま保つ。
 N[0,5]==>0
 N[2,20]==>2
 N[N[0,5],20]==>0
 
-# Whole-complex certification must not accept independently zero-rounded components.
+# 複素数全体の保証では，各成分が個別に零へ丸められたことだけを受け入れてはならない。
 N[Ci[120+I],20]=>0.0074445393237725791671+0.0079585143427773070995I
 N[Ci[140+I],20]=>0.01080710226306548880-0.0016788715636035789868I
 N[Ei[513I],20]=>-0.0015490370545520353789+3.1427759880886742510I
@@ -226,20 +226,67 @@ N[Ei[1000+I]/exp[1000+I],20]=>0.0010010010030130653917-0.00000100200502010161027
 N[Ci[1000+I],20]=>0.0012757330374975137106+0.00066060412280668393821I
 N[Ci[-1000+I],20]=>0.0012757330374975137106+3.1409320494669865545I
 
-# Finite-precision negative-real inputs use the valid complex recurrence/principal branch.
+# 有限精度の負の実入力には，有効な複素漸化式と主値の分岐を使う。
 N[digamma[N[-1/2,5]],20]=>0.0365
 N[trigamma[N[-1/2,5]],20]=>8.9348
 N[Ci[N[-1/2,5]],20]=>-0.17778+3.1416I
 
-# li is connected to the principal complex Ei(Log[z]) backend.
+# liを複素主値のEi(Log[z])計算基盤へ接続する。
 N[li[-2],20]=>0.035532275913560467787+3.7351504825512546398I
 N[li[-2+I],20]=>0.35983768206786498306+3.8175912081992291774I
 
-# Numerical-calculus consumers may not invent precision beyond closed finite inputs.
+# 数値微積分の利用側は，確定した有限精度入力を超える精度を作ってはならない。
 precision[diff[N[1,5]*x,x,2,20]]==>4
 precision[nintegrate[N[1,5],{x,0,1},20]]==>4
 precision[N[gamma[1/3],600]]==>599
 
-# Away from a branch cut, derivative-bounded mean-value tightening should retain input-scale precision.
+# 分岐切断から離れている場合は，導函数の上界と平均値定理による区間の縮小で，入力の大きさに対する精度を保つ。
 N[asin[2+I*N[1/100,5]],20]=>1.5650+1.3170I
 precision[N[asin[2+I*N[1/100,5]],20]]==>4
+
+# @session
+# Fresnelの軸上での停止性と，有限精度の複素入力の伝播。
+N[fresnelc[I/3],20]=>0.33231937289963620343I
+N[fresnels[I/3],20]=>-0.019350393064622225695I
+N[fresnelc[N[I/3,20]],80]=>0.33231937289963620343I
+N[fresnelc[N[2/5+I/3,20]],20]=>0.40900655095361897469+0.33640945132253065895I
+N[fresnels[N[2/5+I/3,20]],80]=>-0.03644549729516815610+0.06533528166012229992I
+
+# 厳密値と近似の混在演算，生成した配列の成分で，数値の最終処理を共有する。
+N[sqrt[2],20]+sqrt[3]=>3.1462643699419723423
+N[1/3,20]*sqrt[2]=>0.47140452079103168293
+sqrt[2]/N[Pi,20]=>0.45015815807855303478
+madd[{{N[2,20],1},{1,3}},{{1,2},{3,4}}]=>{{3.0, 3}, {4, 7}}
+convolve[N[{1/3,2/3,4/3},20],N[{1/5,2/5},20]]=>{0.066666666666666666667, 0.26666666666666666667, 0.53333333333333333333, 0.53333333333333333333}
+convolve[{N[1/3,20],x},{1,2}]=>{0.33333333333333333333, x+0.66666666666666666667, 2x}
+-convolve[N[{1,2},20],N[{3,4},20]]=>{-3.0, -10.0, -8.0}
+cross[N[{1,2,3},20],N[{1,2,3},20]]=>{0.0, 0.0, 0.0}
+outer[{N[1/3,20],2/3},{1,2}]=>{{0.33333333333333333333, 0.66666666666666666667}, {2/3, 4/3}}
+dimensions[madd[zeros[0,3],zeros[0,3]]]==>{0,3}
+
+# 有限精度の零は情報幅を保ち，中間の算術で精度を落とさない。
+N[Pi+I*N[0,5],20]=>3.14159
+accuracy[det[{{N[1,5],N[1,5]},{N[1,5],N[1+1/10^10,5]}}]]==>3
+N[0,8]/(sqrt[2]-sqrt[2]+N[0,8])=>0.0/0.0
+
+# 有限精度の行列入力には情報区間全体でのピボットの証明を使い，通常の呼出しの形状を保つ。
+matrixRank[N[{{2,1},{1,3}},8]]==>2
+rref[N[{{2,1},{1,3}},8]]=>{{1.0, 0.0}, {0.0, 1.0}}
+dimensions[nullSpace[N[{{2,1},{1,3}},8]]]==>{0,2}
+dimensions[luDecomposition[N[{{2,1},{1,3}},8]]]==>{3,2,2}
+dimensions[qrDecomposition[N[{{2,1},{1,3}},8]]]==>{2,2,2}
+at[luDecomposition[{{N[0,8],1},{N[2,8],3}}],0]=>{{0, 1}, {1, 0}}
+matrixRank[{{N[1,5],N[1,5]},{N[1,5],N[1+1/10^10,5]}}]=>matrixRank[{{1.0, 1.0}, {1.0, 1.0}}]
+precision[N[sin[1],10000]]==>10000
+precision[N[N[sin[1],8],10000]]==>8
+
+# @session
+# 高精度の計算基盤の回帰検査。評価後は20桁で表示する。
+N[N[sin[2],350],20]==>0.90929742682568169540
+N[N[sin[11],350],20]==>-0.99999020655070345705
+N[N[exp[2/5],350],20]==>1.4918246976412703178
+N[N[log[7/3],350],20]==>0.84729786038720361371
+N[N[atan[2/5],350],20]==>0.38050637711236488630
+N[N[sin[I/3],350],20]==>0.33954055725615013910I
+dimensions[N[table[{exp[i/5],atan[i/5],sin[i+1]},{i,1,3}],350]]==>{3,3}
+dimensions[N[map[sin,reshape[{}, {0,3}]],350]]==>{0,3}

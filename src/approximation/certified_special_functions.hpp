@@ -81,7 +81,7 @@ namespace mmcal::approximation {
     const RealInterval& input,
     std::size_t precisionBits);
 
-// Both components at the same point share Pi, the phase, and series setup.
+// 同じ点での両成分は，Pi，位相，級数の初期設定を共有する。
 [[nodiscard]] std::pair<RealInterval, RealInterval> encloseFresnelPairReal(
     const RealInterval& input,
     std::size_t precisionBits);
@@ -126,7 +126,7 @@ namespace mmcal::approximation {
 
 // Legendre不完全楕円積分。amplitudeは常にRadian。
 // 小振幅ではm/n級数をfast pathとし，実効tail収束率が遅い領域は
-// Carlson symmetric forms RF/RD/RJの保証付きduplicationへ送る。
+// Carlsonの対称形式RF/RD/RJを保証付きの複製法へ送る。
 [[nodiscard]] RealInterval encloseEllipticFReal(
     const numeric::Rational& phi,
     const numeric::Rational& m,

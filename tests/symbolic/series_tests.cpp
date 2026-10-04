@@ -1,5 +1,7 @@
 // SeriesData / series / normal の回帰テスト
 #include "series_tests.hpp"
+#include "symbolic/series.hpp"
+#include "error/error_message.hpp"
 
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
@@ -957,8 +959,8 @@ void runSeriesTests(TestRunner& tests) {
 
     tests.expectEqual(
         eval(session, "normal[{series[(1+x)^2,{x,0,3}]}]"),
-        std::string{"{seriesData[x, 0, {1, 2, 1, 0}, 0, 4, 1]}"},
-        "Series: normal retains its top-level-only compatibility semantics");
+        std::string{"{x^2+2x+1}"},
+        "Series: normal converts SeriesData leaves in array input");
 
     tests.expectEqual(
         eval(session, "toNormal[cases[seriesData[x,0,{1,2,1},0,3,1] if a>0;1 if a<=0]]"),
@@ -1219,6 +1221,80 @@ void runSeriesTests(TestRunner& tests) {
     tests.expectEqual(
         eval(session, "normal[42]"), std::string{"42"},
         "Series: normal leaves non-series expressions unchanged");
+    tests.expectEqual(eval(session, "seriesCoefficients[series[x^2,{x,0,4}]]"),
+        std::string{"{0, 0, 1, 0, 0}"}, "Taylor coefficient extraction restores the leading zero grid");
+    tests.expectEqual(eval(session, "seriesCoefficients[series[(x-2)^2,{x,2,4}]]"),
+        std::string{"{0, 0, 1, 0, 0}"}, "coefficient extraction uses the local expansion variable");
+    tests.expectEqual(eval(session, "seriesCoefficients[series[0,{x,0,3}]]"),
+        std::string{"{0, 0, 0, 0}"}, "zero Taylor coefficients retain the known truncation range");
+    tests.expectEqual(eval(session, "at[seriesCoefficients[series[sin[x],{x,0,5}]],5]"),
+        std::string{"1/120"}, "series coefficient vectors connect to at with exponent indices");
+    tests.expectEqual(eval(session, "sum[seriesCoefficients[series[(1+x)^3,{x,0,5}]]]"),
+        std::string{"8"}, "series coefficient vectors connect to exact aggregates");
+    tests.expectEqual(eval(session, "map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]]"),
+        std::string{"{{0, 1, 0, 0}, {0, 0, 1, 0}}"}, "table series results map to a dense coefficient matrix");
+    tests.expectEqual(eval(session, "seriesTerms[series[1/x+x^2,{x,0,3}]]"),
+        std::string{"{{-1, 0, 1}, {2, 0, 1}}"}, "Laurent term extraction preserves the negative exponent");
+    tests.expectEqual(eval(session, "seriesTerms[series[sqrt[x],{x,0,2}]]"),
+        std::string{"{{1/2, 0, 1}}"}, "Puiseux term extraction preserves rational exponents");
+    tests.expectEqual(eval(session, "seriesTerms[series[log[x],{x,0,2}]]"),
+        std::string{"{{0, 1, 1}}"}, "logarithmic term extraction retains the logarithmic layer");
+    tests.expectEqual(eval(session, "seriesTerms[series[log[x]^2+x,{x,0,2}]]"),
+        std::string{"{{1, 0, 1}, {0, 2, 1}}"}, "series term extraction includes ordinary and higher log layers");
+    tests.expectEqual(eval(session, "seriesTerms[series[1/x,{x,Infinity,2}]]"),
+        std::string{"{{1, 0, 1}}"}, "Infinity term exponents refer to the reciprocal local variable");
+    const auto emptyTerms = session.evaluate("seriesTerms[series[0,{x,0,2}]]");
+    tests.expect(emptyTerms.isArray() && emptyTerms.asArray().shape == std::vector<std::size_t>{0,3},
+        "zero-series term extraction retains an empty three-column matrix");
+    const auto laurent = session.evaluate("seriesCoefficients[series[1/x,{x,0,2}]]");
+    tests.expect(session.builtinRegistry().isCallTo(laurent, evaluation::BuiltinId::SeriesCoefficients),
+        "dense coefficient extraction does not silently discard Laurent exponents");
+    bool warned = false;
+    for (const auto& diagnostic : session.diagnostics())
+        warned = warned || diagnostic.code == "series::extraction";
+    tests.expect(warned, "unsupported dense extraction emits a warning");
+    const auto logarithmic = session.evaluate("seriesCoefficients[series[log[x],{x,0,2}]]");
+    tests.expect(session.builtinRegistry().isCallTo(logarithmic, evaluation::BuiltinId::SeriesCoefficients),
+        "dense coefficient extraction never drops nonzero logarithmic layers");
+    tests.expectEqual(eval(session, "D[sum[seriesCoefficients[series[x^2,{x,0,2}]]],x]"),
+        std::string{"0"}, "series extraction materializes inside a held calculus frontend");
+    tests.expectEqual(eval(session, "dimensions[toNormal[ListPlot[seriesCoefficients[series[sin[x],{x,0,5}]]]]]"),
+        std::string{"{6, 2}"}, "Taylor coefficient vectors connect to ListPlot coordinates");
+
+    const auto heldPuiseux = session.evaluate("seriesCoefficients[series[sqrt[x],{x,0,2}]]");
+    tests.expect(session.builtinRegistry().isCallTo(heldPuiseux, evaluation::BuiltinId::SeriesCoefficients),
+        "dense extraction never renumbers a Puiseux exponent grid");
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(session.evaluate("seriesCoefficients[normal[series[x,{x,0,2}]]]"));
+    }, "extraction does not infer a truncation range after normal");
+    evaluation::EvaluationLimits extractionLimits;
+    extractionLimits.maxDenseArrayElements = 10;
+    const auto validated = symbolic::parseSeriesData(session.evaluate("series[x^100,{x,0,100}]"),
+        session.builtinRegistry());
+    bool limited = false;
+    if (validated) {
+        evaluation::EvaluationBudget budget{extractionLimits};
+        evaluation::EvaluationBudgetScope scope{&budget};
+        try { static_cast<void>(symbolic::seriesCoefficients(*validated)); }
+        catch (const error::CalcError& failure) { limited = failure.type() == error::CalcErrorType::ResourceLimit; }
+    }
+    tests.expect(limited, "leading-zero coefficient restoration is bounded before allocation");
+    tests.expectEqual(eval(session, "1+1"), std::string{"2"},
+        "coefficient extraction resource errors restore the caller budget scope");
+
+    kernel::KernelSession storedSeriesSession;
+    static_cast<void>(storedSeriesSession.evaluate("savedSeries:=series[x^2,{x,0,4}]"));
+    static_cast<void>(storedSeriesSession.evaluate("x:=9"));
+    tests.expectEqual(eval(storedSeriesSession, "seriesCoefficients[savedSeries]"),
+        std::string{"{0, 0, 1, 0, 0}"}, "stored series retain their formal variable under session assignments");
+    tests.expectEqual(eval(storedSeriesSession, "seriesTerms[savedSeries]"),
+        std::string{"{{2, 0, 1}}"}, "stored series term extraction keeps variable metadata symbolic");
+    tests.expectEqual(eval(storedSeriesSession, "map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]]"),
+        std::string{"{{0, 1, 0, 0}, {0, 0, 1, 0}}"},
+        "generated series collections map safely when their formal variable is assigned");
+    tests.expectEqual(eval(storedSeriesSession, "map[seriesCoefficients,{savedSeries}]"),
+        std::string{"{{0, 0, 1, 0, 0}}"}, "stored series arrays retain formal variables during re-evaluation");
+
 }
 
 } // namespace mmcal::tests

@@ -8,7 +8,7 @@
 namespace mmcal::approximation {
 
 // 真の実数値を必ず含む閉区間 [lower, upper]。
-//
+
 // 端点BigFloatはそれぞれ厳密なdyadic rationalであり、RealIntervalの責務は「未知の真値がこの範囲から絶対に外れない」という包含保証を維持すること。
 // したがって四則演算では下端を -infinity 方向、上端を +infinity 方向へ丸める。
 class RealInterval final {

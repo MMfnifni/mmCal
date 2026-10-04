@@ -57,7 +57,7 @@ struct PdfId final {
     // "3.9e-31" のように出すため，Acrobatでは修復できてもIllustrator等で壊れる。
     // fixed指定のto_charsで，指数を使わずround-trip可能な最短表現にする。
     if (value == 0.0)
-        value = 0.0; // canonicalize -0
+        value = 0.0; // 負の零を正規化する。
     std::array<char, 768> buffer{};
     const auto converted = std::to_chars(
         buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::fixed);

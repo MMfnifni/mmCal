@@ -1463,7 +1463,7 @@ transpose[{{1,2},{3}}] -> Warning + unevaluated
 
 `mget[A,row,col]` is a compatibility alias of `at` and uses the same zero-based indexing.
 
-A brace literal cannot preserve trailing shape information after a leading zero-length dimension. The formatter therefore uses `reshape` only when necessary for round-trip safety.
+A brace literal cannot preserve trailing shape information after a zero-length axis. Empty Arrays use `reshape` when required for a shape-preserving round trip, and when brace expansion would create excessive nesting or too many empty containers. Zero-element shapes remain valid even if the product of the nonzero extents would overflow; nonempty products still receive overflow and allocation-budget checks.
 
 ```text
 zeros[0,3]
@@ -1473,7 +1473,30 @@ dimensions[zeros[0,3]]
 -> {0,3}
 ```
 
-If evaluation turns Array elements into Arrays, equal child shapes are flattened into the common representation. Mixed scalar/Array leaves or inconsistent child shapes are TypeErrors.
+Brace literals, evaluated array elements, `table`, `map`, and materialized graphics coordinates share one construction rule. Equal child Array shapes append all child axes to the outer axes and become dense. Different child lengths or ranks, or mixed scalar/container results, remain a general brace with the original row/block nesting and input order. Shape normalization does not reevaluate results, pad shorter rows, or flatten separate rows/curves into one vector.
+
+```text
+{range[0],range[1],range[2]} -> {{}, {1}, {1, 2}}
+table[range[n],{n,0,2}] -> {{}, {1}, {1, 2}}
+map[range,{0,1,2}] -> {{}, {1}, {1, 2}}
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] -> {2, 2}
+dimensions[{zeros[0,3],zeros[0,4]}] -> {2, 0}
+```
+
+For empty values, every known dense axis is retained, including axes after the first zero. An operation with no selected entries does not execute a sample function to infer its return shape. An explicit selected level can still contain empty rows: those rows are passed to the function normally. An empty outer `table` iterator returns shape `{0}` without evaluating inner iterators or the body; positive outer iterations with an empty inner iterator produce the observed outer shape followed by `0`.
+
+```text
+dimensions[map[sin,reshape[{}, {2,0,3}]]] -> {2, 0, 3}
+map[length,reshape[{}, {2,0,3}],1] -> {0, 0}
+dimensions[map[length,reshape[{}, {2,0,3}],2]] -> {2, 0, 3}
+dimensions[table[zeros[0,3],{i,2}]] -> {2, 0, 3}
+dimensions[table[zeros[0,3],{i,0}]] -> {0}
+dimensions[table[table[log[0],{j,0}],{i,2}]] -> {2, 0}
+D[{range[1],range[2]},x] -> {{0}, {0, 0}}
+D[zeros[0,3],x] -> reshape[{}, {0, 3}]
+```
+
+Componentwise `D` preserves constant rows and empty axes as well as variable-dependent entries. Higher derivatives stop once a constant container has become zeros, retaining its shape. Numerical and supported symbolic leaf transforms retain known empty dimensions. Matrix and statistical functions continue to enforce their own rectangular/rank contracts at their input boundary.
 
 ## 19. Aggregates and finite-sequence operations
 
@@ -1487,7 +1510,7 @@ max
 mean
 ```
 
-They accept either variadic scalar arguments or a single Array.
+`sum/prod` accept scalar arguments or one dense Array of any rank and reduce all elements. `mean/min/max` accept scalar observations or one rank-1 Array; matrices require an explicit `map` or `reshape` (see §20). Ragged braces and mixed scalar/Array arguments are rejected.
 
 ```text
 sum[1,2,3] -> 6
@@ -1554,8 +1577,13 @@ range[a,b,increment]
 table[expr,{i,n}]
 table[expr,{i,a,b}]
 table[expr,{i,a,b,increment}]
+table[expr,{i,{values...}}]
+table[expr,{{i,iterator...},{j,iterator...},...}]
 
 map[f,arrayOrBrace]
+map[f,arrayOrBrace,level]
+map[f,arrayOrBrace,{extraArguments...}]
+map[f,arrayOrBrace,level,{extraArguments...}]
 ```
 
 `range` accepts exact real Integer / Rational bounds and increments. The endpoint is included when it lies in the generated sequence. Floating increments are not silently rounded into a sequence.
@@ -1568,23 +1596,66 @@ range[5,1,-2] -> {5, 3, 1}
 
 `table` holds its body and binds only the iterator variable in a local scope for each iteration. An outer definition of the same name is restored after iteration, and nested tables have independent scopes.
 
+`{i,{values...}}` evaluates the finite value collection once in the caller scope and binds each value in order. Values may be symbolic expressions, strings, or arrays as well as numbers. A dense Array supplies its first-axis rows or blocks without flattening them into scalars. Multiple iterators nest left-to-right; inner ranges and value collections may depend on outer values. An empty collection does not evaluate the body. `sum` / `prod` accept the same finite-value iterator form.
+
 ```text
 table[i^2,{i,5}] -> {1, 4, 9, 16, 25}
 table[i/2,{i,0,2,1/2}] -> {0, 1/4, 1/2, 3/4, 1}
+table[v^2,{v,{1,Pi,sqrt[2]}}] -> {1, Pi^2, 2}
+table[v,{v,range[3]}] -> {1, 2, 3}
+table[sum[p],{p,{{1,2},{3,4}}}] -> {3, 7}
+table[i+j,{{i,{1,3}},{j,range[i]}}] -> {{2}, {4, 5, 6}}
 ```
 
-`map[f,value]` explicitly applies `f[...]` to the **scalar leaves** of an Array or general brace while preserving dense shape or ragged-brace structure. Ordinary calls such as `exp[A]` are deliberately not made element-wise automatically, leaving room for future matrix-function semantics.
+Iterator values and user-function arguments are also resolved inside held `D`, `integrate`, `limit`, `series`, and `solve` inputs. Each operation protects its control variables; a same-name inner iterator locally shadows an outer binder. Explicit `table`, `map`, `range`, `sum`, and `prod` calls inside held inputs are materialized before the existing array or simultaneous-equation operation. Materialized arrays follow the outer operation's own semantics: for example, an equation array passed to `solve` means simultaneous constraints.
+
+```text
+table[D[x^i,x],{i,1,3}] -> {1,2x,3x^2}
+D[table[x^i,{i,1,3}],x] -> {1,2x,3x^2}
+D[sum[i x,{i,1,3}],x] -> 6
+solve[table[x==i,{i,1,2}],x] -> {}
+```
+
+`map[f,value]` explicitly applies `f[...]` to the **scalar leaves** of an Array or general brace. `level=-1` is the default scalar-leaf mode; `0` selects the whole value, `1` its outer entries or rows, and larger nonnegative integers deeper levels. Ragged branches shorter than the selected level remain unchanged. `{extraArguments...}` appends arguments after each selected value and follows the target function's own held-argument rules, including `D` / `solve`. Existing calls without extras remain valid. Uniform result shapes become dense Arrays; different result ranks or shapes form a general brace. Ordinary calls such as `exp[A]` are not implicitly element-wise.
 
 ```text
 map[sin,{0,Pi/2,Pi}] -> {0, 1, 0}
+map[sum,{{1,2},{3,4}},1] -> {3, 7}
+map[dot,{{1,2},{3,4}},1,{{1,1}}] -> {3, 7}
+map[solve,{x==1,x^2==4},{x,Real}] -> {{x == 1}, {x == 2, x == -2}}
 ```
 
 ---
 
 ## 20. Descriptive statistics
 
-Statistical functions generally accept **exact real data** and preserve Rational results when the quantity closes rationally.
-Many functions accept either a single rank-1 Array or a scalar argument list.
+Statistical functions accept provably real exact values (Integer/Rational, radicals, algebraic numbers and supported real constant expressions) and approximations. Rationally closed quantities stay Rational; radicals are never coerced to Rational or double. Approximate arithmetic preserves CertifiedEnclosure, InformationEnclosure and the input precision limit.
+The numerical statistics extended here require a single rank-1 Array or scalar observations. They do not flatten matrices or ragged braces. Numerical statistics other than mean and mode require real numeric observations. Mean retains symbolic/complex arithmetic, and mode retains structural equality; both share the observation shape contract.
+
+Order statistics, ranks and winsorization require exact comparison or an order proof from InformationEnclosure. Overlapping information intervals or an unproved required sign/nonzero condition leave the entire original call held with a warning. Display digits and uncertified candidate values do not determine order. Proven domain violations and insufficient sample counts remain errors. Quantile/percentile probabilities and trimmean/winsor/winsorR fractions remain exact Rational controls. Mode retains its existing structural-equality semantics.
+
+```text
+var[table[sqrt[i],{i,1,3}]]
+median[table[sqrt[i],{i,1,3}]] -> sqrt[2]
+var[N[range[3],10]] -> 0.666666667
+map[var,table[{sqrt[i],-sqrt[i]},{i,1,3}],1] -> {1, 2, 3}
+```
+
+Mean, min and max now share the single rank-1 observation vector/scalar-list shape contract with median, mode, variance and other statistics. Matrices, higher-rank arrays, ragged braces and mixed scalar/array arguments produce TypeError; empty observation vectors produce DomainError. Use map[f,A,1] for rows, map[f,transpose[A],1] for columns, and f[reshape[A,{prod[dimensions[A]]}]] for all elements. Existing matrix mean/min/max calls must be rewritten explicitly. Mean retains symbolic/complex arithmetic, and mode retains structural equality. Sum/prod retain arithmetic reduction over all dense elements while rejecting ragged/mixed input. Generic map preserves the input empty shape when there is no mapped element from which to establish a result shape.
+
+Min/max, order statistics and ordinary numeric comparisons share exact algebraic comparison and certified enclosure proofs for supported real constant expressions. Approximate order uses InformationEnclosure; verified candidates without rigorous bounds cannot establish order. Min/max select an original input value, preserving both enclosures and requested precision. An unproved extremum leaves the original call and observation vector held with a warning. Overlap between other inputs does not prevent returning a globally proved extremum.
+
+```text
+min[table[sqrt[i],{i,2,4}]] -> sqrt[2]
+max[table[-sqrt[i],{i,2,4}]] -> -sqrt[2]
+Pi < 4 -> True
+map[mean,{{1,2},{3,4}},1] -> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] -> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] -> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] -> 5/4
+mean[{{1,2},{3,4}}] -> TypeError
+sum[{{1,2},{3,4}}] -> 10
+```
 
 ### 20.1 Order statistics
 
@@ -1776,9 +1847,9 @@ length[toNormal[Plot[1/x,{x,-4,4}]]]
 -> 2
 ```
 
-`series` constructs a local expansion about `x=a` and retains it as internal `seriesData[...]`. `normal` converts only a top-level `SeriesData` object, discarding the remainder order and returning the retained truncated expression. `toNormal` recursively walks the expression tree and converts supported structured objects nested inside it to ordinary expressions. It handles `SeriesData` inside lists and arrays, normalizes only the branch values of scalar `cases[...]`, and recurses into binding right-hand sides of finite and conditional `SolutionSet` objects. Case predicates and all SolutionSet set-level/case/branch conditions, free variables, multiplicity, and solver-domain metadata remain exact structural information. Reconstructing a normalized conditioned SolutionSet therefore no longer drops its outer condition. Ordinary expressions and unsupported structures are preserved, so the recursive behavior remains distinct from the compatibility-oriented top-level `normal`.
+`series` constructs a local expansion about `x=a` and retains it as internal `seriesData[...]`. Array and ragged-brace inputs expand each scalar leaf independently, preserving their shape. Unsupported leaves retain the original assumptions while successful leaves keep their SeriesData results. `seriesCoefficient` likewise returns a coefficient for each leaf. `normal` converts a single `SeriesData` object or SeriesData leaves in arrays and ragged braces, discarding the remainder order and returning the retained truncated expressions. `toNormal` recursively walks the expression tree and converts supported structured objects nested inside it to ordinary expressions. It handles `SeriesData` inside lists and arrays, normalizes only the branch values of scalar `cases[...]`, and recurses into binding right-hand sides of finite and conditional `SolutionSet` objects. Case predicates and all SolutionSet set-level/case/branch conditions, free variables, multiplicity, and solver-domain metadata remain exact structural information. Reconstructing a normalized conditioned SolutionSet therefore no longer drops its outer condition. Ordinary expressions and unsupported structures are preserved. `normal` does not descend through general calls; use `toNormal` for recursive conversion throughout an expression tree.
 
-For a top-level `Plot` or `ParametricPlot`, `toNormal` materializes the drawing request as sampled mathematical coordinates. One continuous curve becomes an `N x 2` Array; one discontinuous curve becomes a list of segment Arrays; multiple curves become a list that preserves curve identity. Returned points are data-space `{x,y}` coordinates, never layout-mm or SVG/PDF backend coordinates. Line / Bezier / Circle / Ellipse / EllipticArc geometry that remains exact during normal rendering is converted to a polyline only for explicit `toNormal` materialization. `PlotPoints` therefore controls this sampled representation without changing exact vector export. `toNormal[ListPlot[...]]` performs no resampling; it normalizes accepted 1D, N x 1, or N x 2 point data to an explicit N x 2 Array. The TPSA kernel composes exact constants, the expansion variable, sums, differences, products, division, integer powers, `exp` / `log` / `sin` / `cos` / `sinh` / `cosh`, `tan/cot/sec/csc`, `tanh/coth/sech/csch`, `expm1/log1p`, `sinc/cosc/tanc`, `sinhc/tanhc/expc`, `log2/log10`, and principal `sqrt` / exact rational powers, supporting Taylor series, Laurent series with a finite principal part, and Puiseux series on an exact rational exponent grid. `log2/log10` lower through the general `log[base,x] = log[x]/log[base]` form for both finite logarithmic Series and the `+Infinity` logarithmic layers. Different Puiseux denominators are re-embedded into an exact LCM grid. Analytic functions compose through coefficient recurrences rather than repeated higher differentiation. A symbolic leading coefficient is inverted only when nonzero status is proved, while principal `log` is expanded only at a proved positive-real or nonreal regular center. Direct trigonometric series honor the current angle mode and explicit `Rad` / `Deg` / `Grad`. At a branch point, non-integer rational powers are restricted to a positive leading coefficient with a simple zero/pole, or to an already branched Puiseux expression. Higher-multiplicity cases such as `sqrt[x^2]` and uncertified negative leading directions remain unevaluated rather than selecting a branch by guesswork.
+For a top-level `Plot` or `ParametricPlot`, `toNormal` materializes the drawing request as sampled mathematical coordinates. One continuous curve becomes an `N x 2` Array; one discontinuous curve becomes a brace of segment Arrays; multiple curves become a brace preserving curve identity. Uniform segment/curve shapes are dense immediately, while different sample counts remain a general brace. Storing and reevaluating these coordinates preserves their kind and shape. Separate curves and segments are never joined implicitly. Returned points are data-space `{x,y}` coordinates, never layout-mm or SVG/PDF backend coordinates. Line / Bezier / Circle / Ellipse / EllipticArc geometry that remains exact during normal rendering is converted to a polyline only for explicit `toNormal` materialization. `PlotPoints` therefore controls this sampled representation without changing exact vector export. `toNormal[ListPlot[...]]` performs no resampling; it normalizes accepted 1D, N x 1, or N x 2 point data to an explicit N x 2 Array. The TPSA kernel composes exact constants, the expansion variable, sums, differences, products, division, integer powers, `exp` / `log` / `sin` / `cos` / `sinh` / `cosh`, `tan/cot/sec/csc`, `tanh/coth/sech/csch`, `expm1/log1p`, `sinc/cosc/tanc`, `sinhc/tanhc/expc`, `log2/log10`, and principal `sqrt` / exact rational powers, supporting Taylor series, Laurent series with a finite principal part, and Puiseux series on an exact rational exponent grid. `log2/log10` lower through the general `log[base,x] = log[x]/log[base]` form for both finite logarithmic Series and the `+Infinity` logarithmic layers. Different Puiseux denominators are re-embedded into an exact LCM grid. Analytic functions compose through coefficient recurrences rather than repeated higher differentiation. A symbolic leading coefficient is inverted only when nonzero status is proved, while principal `log` is expanded only at a proved positive-real or nonreal regular center. Direct trigonometric series honor the current angle mode and explicit `Rad` / `Deg` / `Grad`. At a branch point, non-integer rational powers are restricted to a positive leading coefficient with a simple zero/pole, or to an already branched Puiseux expression. Higher-multiplicity cases such as `sqrt[x^2]` and uncertified negative leading directions remain unevaluated rather than selecting a branch by guesswork.
 
 For analytic bases with valuation zero, integer powers use exponentiation by squaring directly on the truncated `SeriesData`, so there is no fixed exponent-4096 cutoff. Requests such as `series[(1+x)^-1000000,{x,0,2}]` therefore require only logarithmically many power steps when the requested order is small. Laurent/Puiseux powers with nonzero valuation retain a separate internal exponent-grid safety boundary.
 
@@ -1877,7 +1948,10 @@ toNormal[{series[(1+x)^2,{x,0,3}],series[log[x],{x,0,2}]}]
 -> {x^2+2x+1, log[x]}
 
 normal[{series[(1+x)^2,{x,0,3}]}]
--> {seriesData[x, 0, {1, 2, 1, 0}, 0, 4, 1]}
+-> {x^2+2x+1}
+
+normal[series[{sin[x],cos[x]},{x,0,3}]]
+-> {x-x^3/6, 1-x^2/2}
 ```
 
 Inside `SolutionSet`, only bindings are recursively normalized while solution metadata is retained. Low-cost elementary functions are lowered to the existing TPSA algebra rather than acquiring independent coefficient tables.
@@ -1994,6 +2068,22 @@ Integrating an `x^(-1)` term moves it into a logarithmic layer; for example, `in
 
 ---
 
+#### Explicit coefficient and term extraction
+
+`seriesCoefficients[s]` returns a pure Taylor SeriesData coefficient vector from exponent zero through the known truncation range. It restores known leading zeros, so zero-based `at[coefficients,k]` denotes the coefficient of local `t^k`. Here `t=x-center`, or `t=1/x` at Infinity. Laurent, Puiseux and nonzero logarithmic layers remain held with a warning. The truncation range is never inferred from a polynomial after normal/toNormal.
+
+`seriesTerms[s]` returns retained nonzero terms as three-column `{exponent, logPower, coefficient}` rows, representing `coefficient*t^exponent*log[t]^logPower`. Negative/rational exponents and every log layer are preserved. The ordinary layer precedes increasing log powers, each in exponent order; terms beyond the known truncation are never invented. A zero series has empty shape `{0,3}`. Use explicit map application for multiple series. Stored series and series inside arrays retain their formal expansion symbol during re-evaluation, even if that symbol has a session assignment.
+
+```text
+seriesCoefficients[series[x^2,{x,0,4}]] -> {0, 0, 1, 0, 0}
+at[seriesCoefficients[series[sin[x],{x,0,5}]],5] -> 1/120
+seriesTerms[series[1/x+x^2,{x,0,3}]] -> {{-1, 0, 1}, {2, 0, 1}}
+seriesTerms[series[sqrt[x],{x,0,2}]] -> {{1/2, 0, 1}}
+seriesTerms[series[log[x],{x,0,2}]] -> {{0, 1, 1}}
+map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]]
+-> {{0, 1, 0, 0}, {0, 0, 1, 0}}
+```
+
 ## 23. Symbolic and numerical differentiation
 
 ### 23.1 `D`
@@ -2097,6 +2187,16 @@ integrate[expr,{x,a,b},assumptions]
 ```
 
 The first form is an indefinite integral, and the second is an exact/symbolic definite integral. The integration variable is held as a binder and is not replaced by a global definition with the same name.
+
+Array and ragged-brace inputs are integrated scalar leaf by scalar leaf with the same variable, endpoints, and assumptions, preserving dense shape, ragged structure, and empty-array dimensions. Unsupported leaves remain held alongside successful results. Each leaf retains the scalar integration rules for convergence conditions and warnings.
+
+```text
+integrate[table[x^i,{i,{1,2,3}}],x]
+-> {x^2/2, x^3/3, x^4/4}
+
+integrate[{x,x^2},{x,0,1}]
+-> {1/2, 1/3}
+```
 
 An indefinite integral returns one representative of the antiderivative modulo an additive constant. Therefore `+ C` is not displayed.
 
@@ -2386,6 +2486,26 @@ integrate[cos[Pi*x^2/2],{x,0,Infinity}]
 
 These parameterized families reduce to Gamma/Beta/Mellin forms only when the assumptions prove the required convergence and real-branch conditions. A symbolic finite-interval pole is likewise accepted only when assumptions prove it lies outside the interval.
 
+On the positive half-line, `x^(rho-1)/(1+d*x^q)^beta` reduces to `beta[rho/q,beta-rho/q]/(q*d^(rho/q))` for positive exact Rational `q` when `rho>0`, `d>0`, and `beta>rho/q` are proved. Matching monomial decay `exp[-c*x^q]` additionally requires `c>0`. Exact Rational `a=rho/q` and `beta` with noninteger difference connect to Gamma and `1F1`; positive integer pairs from 1 through 16 use a finite `Ei` recurrence. Integer `beta` from 0 through -16 uses finite Gamma moments, also allowing symbolic `a` proved positive. Other integer differences and generic symbolic parameter limits remain held.
+
+On `[0,1]`, `x^(a-1)*(1-x)^(b-1)*exp[-c*x]` reduces to `beta[a,b]*hypergeometric1F1[a,a+b,-c]` when `a>0`, `b>0`, and real `c` are proved. Negative `c` is allowed on this finite interval. Kernel factors must be explicit; principal square roots of products are not automatically distributed.
+
+```text
+integrate[sqrt[x]/(1+3*x^2)^3,{x,0,Infinity}]
+-> beta[3/4,9/4]/(2*3^(3/4))
+
+integrate[x^(a-1)/(1+c*x^2)^b,{x,0,Infinity},{a>0,b>a/2,c>0}]
+-> beta[a/2,b-a/2]/(2c^(a/2))
+
+N[integrate[sqrt[x]*exp[-2*x]/(1+x)^(1/3),{x,0,Infinity}],30]
+-> 0.265878180731790163402491113846
+
+integrate[exp[-x]/(sqrt[x]*sqrt[1-x]),{x,0,1}]
+-> beta[1/2,1/2]*hypergeometric1F1[1/2,1,-1]
+```
+
+Principal square roots containing logarithms can also be combined with logarithmic candidates drawn from input denominators using exact Rational coefficients. Each accepted primitive is differentiated again and checked as an exact identity on the common domain. For example, `integrate[((3x+1)sqrt[x+log[x]]+(x+1)^2)/(x*(x+sqrt[x+log[x]])sqrt[x+log[x]]),x]` returns `2sqrt[x+log[x]]+2log[x+sqrt[x+log[x]]]`. This finite candidate check does not implement complete integration over arbitrary logarithmic and algebraic extensions.
+
 If an internal pole cannot be excluded, the integral remains unevaluated.
 
 ```text
@@ -2561,6 +2681,21 @@ When a principal `sqrt` is inverted, mmCal retains not only the squared candidat
 
 `SolutionSet` distinguishes Empty / Finite / Universal / Conditional / Unresolved.
 Unsupported expressions are not misreported as having no solutions.
+
+#### Explicit solution value extraction
+
+`solutionValues[solutions]` explicitly converts unconditional finite isolated branches to values. A single variable gives a vector; multiple variables give rows in solver-variable order. `solutionValues[solutions,x]` selects a value vector, while `solutionValues[solutions,{y,x}]` gives a matrix in the requested column order. A brace selector always gives a matrix, even for one variable; empty sets retain their selected column count. Selectors are held, so an assigned session symbol can still select its solver identity. Duplicate selectors and selectors outside the solver variables are errors.
+
+Branch order is preserved, with one row/value per branch; multiplicities do not repeat observations. Domains and multiplicities remain in the original SolutionSet. Set/branch conditions, free variables and Conditional/Universal/Unresolved results leave the original result inside a held call with a warning. toNormal continues to preserve equations and conditions; extraction is a separate explicit operation. Use map for multiple solution sets.
+
+```text
+solutionValues[solve[x^2==1,x],x] -> {1, -1}
+solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] -> {{1, 2}}
+median[solutionValues[solve[x^2==2,x]]] -> 0
+dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] -> {2, 2}
+map[solutionValues,table[solve[x^2==i,x],{i,1,2}]]
+-> {{1, -1}, {sqrt[2], -sqrt[2]}}
+```
 
 ### 25.2 Multivariate polynomials and Gröbner bases
 
@@ -2875,7 +3010,9 @@ root[{1,0,1},2,Complex]+I
 -> 2I
 ```
 
-Individual Root construction no longer stops at square-free monic normalization when a stronger statement can be proven: **the defining polynomial is reduced to the Rational irreducible factor containing the selected root only when that factor is certified exactly**. The bounded factorization backend currently covers degree at most 16, combining finite-field irreducibility proofs, Eisenstein certificates, and exact Kronecker factor search. Direct irreducibility certificates such as Eisenstein also apply beyond the factor-search degree limit. Real roots identify the selected factor by exact Sturm root counts; Complex roots require a unique certified match between the selected isolating disk and the factor's root disks. If the proof fails, the original square-free defining polynomial is retained rather than guessing a minimal polynomial.
+Individual Root construction no longer stops at square-free monic normalization when a stronger statement can be proven: **the defining polynomial is reduced to the Rational irreducible factor containing the selected root only when that factor is certified exactly**. Up to degree 16, bounded finite-field irreducibility proofs, Eisenstein certificates, and exact Kronecker factor search apply. Higher-degree sparse inputs with at most eight nonzero coefficients of bounded height can use the general bounded exact Q[x] factorizer. Direct irreducibility certificates such as Eisenstein also apply beyond the factor-search degree limit. Real roots identify the selected factor by exact Sturm root counts; Complex roots require a unique certified match between the selected isolating disk and all factors' root disks. If the proof fails, the original square-free defining polynomial is retained rather than guessing a minimal polynomial.
+
+An explicit `minimalPolynomial[value,x]` may spend more work than ordinary Root construction: for a dense reducible high-degree Root it attempts bounded exact Q[x] factorization and returns the selected irreducible factor only after matching its certified real interval or Complex disk. For example, a dense degree-19 product of an irreducible degree-17 factor and `x^2+x+1` reduces to degree 17. If the proof or resource budget fails, the request remains unevaluated.
 
 ```text
 root[{6,0,-5,0,1},1]
@@ -2883,11 +3020,14 @@ root[{6,0,-5,0,1},1]
 
 root[{2,0,3,0,1},1,Complex]
 -> root[{2,0,1},1,Complex]
+
+minimalPolynomial[root[{6,0,0,0,0,0,0,0,0,-5,0,0,0,0,0,0,0,0,1},1],x]
+-> x^9-2
 ```
 
 `isolateAll` intentionally preserves the original polynomial and global root index so enumeration remains stable for one polynomial; minimal-polynomial canonicalization is applied when an individual `root[...]` is constructed or a Solve result is materialized.
 
-For Root-to-Root field arithmetic, if both operand minimal polynomials are proven irreducible over Q and a candidate `theta=alpha+c beta` has a first exact power dependence of degree `deg(alpha)deg(beta)` whose polynomial is also proven irreducible, theta is accepted as a **primitive element**. Only then is the tensor-product basis converted exactly into the theta power basis, and the result's minimal polynomial is derived from exact linear dependence inside the simple extension. Overlapping extensions, failed certificates, or budget overflow fall back to a resultant and certified root selection. Dense tensor linear algebra for primitive elements is limited to candidate degree 24. Beyond that, integer resultant samples are reconstructed from finite-field images by CRT. Coefficients are accepted only after the modulus exceeds a Hadamard bound for every Sylvester determinant; exact interpolation then recovers the polynomial. If a real resultant is proven irreducible, an arithmetic image interval and Sturm root count select its root without enumerating all roots.
+For Root-to-Root field arithmetic, if both operand minimal polynomials are proven irreducible over Q and a candidate `theta=alpha+c beta` has a first exact power dependence of degree `deg(alpha)deg(beta)` whose polynomial is also proven irreducible, theta is accepted as a **primitive element**. Only then is the tensor-product basis converted exactly into the theta power basis, and the result's minimal polynomial is derived from exact linear dependence inside the simple extension. Overlapping extensions, failed certificates, or budget overflow fall back to a resultant and certified root selection. Dense tensor linear algebra for primitive elements is limited to candidate degree 24. Beyond that, integer resultant samples are reconstructed from finite-field images by CRT. Coefficients are accepted only after the modulus exceeds a Hadamard bound for every Sylvester determinant; exact interpolation then recovers the polynomial. For a real resultant, including a reducible one, an arithmetic image interval and Sturm root count identify its unique root directly. Exact factorization may then reduce its defining polynomial. If an interval cannot distinguish the root, all-root isolation remains available; the selected certified root is reused without recreating the public Root call. Complex fallback also reuses the matched certified root, though it still needs all-root isolation to determine the global index.
 
 ```text
 root[{-2,0,1},2]+root[{-3,0,0,1},1]
@@ -2914,6 +3054,8 @@ This lets independently derived elements of the same simple extension enter the 
 ```
 
 The common-field construction itself is also reused. After primitive-element reduction succeeds for a Root pair, a bounded cache of at most 64 entries retains the compositum `NumberFieldContext` and the power-basis embeddings of both operands. Reversed operand order is recognized, so sequences such as `alpha+beta` followed by `alpha-beta` do not repeat the same tensor-product / primitive-element search. The output field is referenced weakly and entries whose field has expired are discarded.
+
+At the top level, bounded arithmetic trees containing literal Real Roots, exact Rational leaves, and `+`, `-`, `*` can be evaluated in one certified common field. The tree keeps power-basis coordinates through its intermediate operations and derives a minimal polynomial and canonical Root only for its final value. Up to eight distinct leaves, 24 plan steps, and candidate degree 24 are admitted; unsupported expressions use ordinary evaluation. This covers `(a+b)(a-b)` without materializing `a+b` and `a-b` separately. Complex Roots, division, symbolic operands, and larger composita still use the regular path.
 
 For a Real field, an `AlgebraicElement` can evaluate its coordinate polynomial over the chosen generator's certified isolating interval using exact Rational interval arithmetic. A Sturm certificate proves that this interval contains exactly one root of the result minimal polynomial, and the number of roots below the interval determines the canonical root index directly. This avoids isolating every real root of the result polynomial and then repeating all-root isolation while constructing `root[minpoly,k]`; the previous isolating-region path remains a fallback when the direct certificate does not resolve the root.
 
@@ -2968,7 +3110,7 @@ solve[x == sqrt[2],x,Real]
 
 The bridge has node and small-integer-power budgets and falls back to the previous symbolic path when conversion cannot be certified. It never guesses a minimal polynomial from an approximation. Undefined forms such as `0^0` become `Indeterminate` before entering the algebraic bridge; `a^0=1` is used only when exact nonzeroness of the base can be proven.
 
-The fixed algebraic-field candidate-degree stop at 16 has been removed. Primitive-element construction is attempted through candidate degree 24. Larger Root combinations use a modular-resultant work estimate and at most 256 primes, subject also to the Root-construction degree limit of 96. For example, degree-2 by degree-11 composita support subsequent same-field arithmetic, while degree-3 by degree-9 combinations use an exact resultant. Work-budget overflow, failed irreducibility proofs, or failed high-degree root isolation can still leave a result unevaluated. Complete minimal-polynomial reduction for arbitrary reducible high-degree inputs remains bounded to degree 16. General field merging/canonicalization across different primitive generators or subfield relations, reduction of overlapping extensions without a simple-extension certificate, full cross-context equality for unproven/nonminimal representations, ordering beyond refinement/construction budgets, and `rootApproximant` remain deferred. The current layer is a persistent-lineage bounded exact algebraic-field backend with exact comparison support, not a complete number-field canonicalizer.
+The fixed algebraic-field candidate-degree stop at 16 has been removed. Primitive-element construction is attempted through candidate degree 24. Larger Root combinations use a modular-resultant work estimate and at most 256 primes, subject also to the Root-construction degree limit of 96. For example, degree-2 by degree-11 composita support subsequent same-field arithmetic, while degree-3 by degree-9 combinations use an exact resultant. Work-budget overflow, failed irreducibility proofs, or failed high-degree root isolation can still leave a result unevaluated. General Root construction keeps high-degree reducible factorization restricted to sparse inputs, while explicit `minimalPolynomial` tries bounded dense factorization. Neither guarantees complete reduction for arbitrary high-degree inputs. General field merging/canonicalization across different primitive generators or subfield relations, reduction of overlapping extensions without a simple-extension certificate, full cross-context equality for unproven/nonminimal representations, ordering beyond refinement/construction budgets, and `rootApproximant` remain deferred. The current layer is a persistent-lineage bounded exact algebraic-field backend with exact comparison support, not a complete number-field canonicalizer.
 
 ---
 
@@ -3395,6 +3537,17 @@ Representative real functions currently connected to PlotProgram include element
 
 ### 29.6 `Show` / `Export` / graphics backends
 
+Show expands evaluated Arrays, ragged Lists and nested Show calls in depth-first caller order; dense graphics matrices use row-major order. Each outer argument is evaluated once, and the internal coordinates/expressions of generated Plot, ParametricPlot and ListPlot requests remain intact. Empty braces are ignored; an entirely empty expansion or any non-graphics leaf produces TypeError. All three graphics families can be combined in one Show. Export and toNormal preserve curve order, including interleaved families and multi-curve requests. Export inherits the first graphics request’s viewport/ticks, unions the ranges, and renumbers curve/anchor references consistently. Conflicting explicit Ticks or AspectRatio values across families produce DomainError in both consumers; PlotPoints remains per curve. ParametricPlot/ListPlot still reject PlotRange.
+
+```text
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
+-> Show[Plot[x,{x,0,1}],Plot[2x,{x,0,1}],Plot[3x,{x,0,1}]]
+Show[{Plot[x,{x,0,1}],{Plot[x^2,{x,0,1}],{}}}]
+Show[{ListPlot[{{0,0},{1,1}}],ParametricPlot[{t,t^2},{t,0,1}]}]
+Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
+toNormal[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]]
+```
+
 Final geometry lowers to the backend-independent `GraphicsScene`, using millimeters and a y-up coordinate system internally. The default canvas is 150x100 mm; label margins shrink the internal plot area rather than expanding the canvas. Vector backends are SVG, EPS, and PDF, while PNG and WebP are native raster backends. Native PDF output initially targets PDF 1.4 with classic xref and readable uncompressed objects/content/XMP. With an explicit format such as `Export[obj,file,"PDF"]`, an incompatible existing suffix is preserved and `.pdf` is appended (for example `file.svg.pdf`).
 
 PNG is generated as RGBA8 without external libraries. The default 254 dpi maps a 150x100 mm canvas to 1500x1000 pixels. `DPI->d` derives pixel dimensions from the physical canvas, while `ImageSize->{w,h}` specifies them directly; the two options are mutually exclusive. `Antialiasing->1|2|4` selects the supersampling factor and defaults to 2. `Background` accepts only `White` or `None` and defaults to `White`; `Background->None` initializes the canvas as transparent RGBA without white filling. The rasterizer draws into a high-resolution premultiplied-RGBA surface and box-downsamples it, so antialiased edges retain alpha correctly on transparent output. The PNG encoder evaluates None / Sub / Up / Average / Paeth per scanline, then writes IDAT with a bounded 32 KiB LZ77 search (at most 64 hash-chain candidates) and fixed-Huffman DEFLATE. Effective pixels-per-meter are written through `pHYs`. Raster text currently uses a small built-in glyph set sufficient for Plot numeric tick labels; general font rasterization is not yet implemented. WebP Lossless uses a simple RIFF/VP8L container. The current correctness-first encoder combines literals, a 16-entry color cache, bounded pixel-wise hash-chain LZ77 backward references, an adaptive Predictor Transform, and Subtract Green Transform. The five G/length/cache, R, B, A, and distance prefix trees are canonical Huffman codes derived from the emitted-token frequencies with a 15-bit limit; their code-length streams are themselves compressed with VP8L repeat codes 16/17/18 and a 7-bit-limited code-length tree. Predictor blocks are 16x16; all 14 VP8L predictor modes are scored from modulo-256 residuals and the predictor-mode map is encoded as the required transform subimage. Subtract Green has no transform payload of its own and maps each pixel to `R=(R-G) mod 256` and `B=(B-G) mod 256`. The encoder actually writes no-transform, Predictor, Subtract Green, and Subtract Green→Predictor candidates and keeps the smallest VP8L payload. In the combined candidate the bitstream records Subtract Green before Predictor, so decoding reverses Predictor first and then adds G back to R/B. The cache uses the specified ARGB multiplicative hash `(0x1e35a7bd * color) >> (32 - 4)` and inserts every reconstructed pixel in scan-line order regardless of whether it came from a literal, backward reference, or cache code. For short matches (up to 32 pixels), one-pixel lazy matching compares both the delayed path and the greedy path through their next token using reach and actual prefix-bit cost. Distances prefer the VP8L 1..120 two-dimensional neighborhood mapping and fall back to the general scan-line distance + 120 representation only when no neighborhood code applies. If a narrow image makes several 2D codes collapse to the same scan-line distance, the code with the lowest cost under the current distance prefix tree is chosen. RGBA bytes are preserved exactly and the PNG raster options are shared.
@@ -3439,7 +3592,7 @@ In mmCal 1.5.0, capitalized aliases added only for Mathematica compatibility (`S
 
 ## 31. Current source-callable function list
 
-The current tree contains **289 registered builtin/alias names / 269 source-callable names**. Internal heads are excluded from the source-callable count. This list is regression-checked against the registry and kept in ASCII lexical order.
+The current tree contains **292 registered builtin/alias names / 272 source-callable names**. Internal heads are excluded from the source-callable count. This list is regression-checked against the registry and kept in ASCII lexical order.
 
 ```text
 Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out, ParametricPlot, Plot, RtoD, RtoG,
@@ -3459,8 +3612,8 @@ mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normal
 orthonormalQ, outer, percentile, percentrank, perm, plot, polar, polylog, polynomialReduce, pow, precision,
 prevprime, prod, proj, projection, pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed,
 randint, randn, range, rank, rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem,
-reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, sign, simplify, sin, sinc,
-singularValueDecomposition, sinh, sinhc, skew, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
+reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
+singularValueDecomposition, sinh, sinhc, skew, solutionValues, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
 table, tan, tanc, tanh, tanhc, toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var,
 vars, vectorAngle, winsor, winsorR, zeros, zeta, zscore
 ```

@@ -1488,7 +1488,7 @@ transpose[{{1,2},{3}}] -> Warning + unevaluated
 
 `mget[A,row,col]` は互換aliasとして `at` と同じ0始まりindexを使う。
 
-先頭側に0長次元を持つArrayはbrace literalだけではshapeを復元できないため，Formatterは必要な場合だけ `reshape` を使う。
+0長次元より後ろのshapeはbrace literalだけでは復元できないため，空Arrayはshapeを保持したround tripに必要な場合に`reshape`で表示する。brace展開で過大な入れ子や多数の空containerが生じる場合も同じ短い表現を使う。要素数が0のshapeは，非零次元だけの積がoverflowする場合も有効である。要素数が非零なら積のoverflowと割当て予算を引き続き検査する。
 
 ```text
 zeros[0,3]
@@ -1498,7 +1498,30 @@ dimensions[zeros[0,3]]
 -> {0,3}
 ```
 
-評価後にArray要素がArrayへ変わる場合も，同一shapeなら自動的に一段flattenして共通Arrayへ正規化する。scalar/Array混在またはchild shape不一致はTypeError。
+brace literal，評価後のArray要素，`table`，`map`，描画座標のmaterializeは同じ構築規約を使う。child Arrayのshapeが全て一致すれば，childの全次元を外側次元へ追加してdense Arrayとする。childの長さ・rankが異なる場合，またはscalarとcontainerが混在する場合は，元の行・blockの入れ子と入力順を保った一般braceとする。shape正規化で返値を再評価したり，短い行を補完したり，別々の行・曲線を1本のvectorへflattenしたりしない。
+
+```text
+{range[0],range[1],range[2]} -> {{}, {1}, {1, 2}}
+table[range[n],{n,0,2}] -> {{}, {1}, {1, 2}}
+map[range,{0,1,2}] -> {{}, {1}, {1, 2}}
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] -> {2, 2}
+dimensions[{zeros[0,3],zeros[0,4]}] -> {2, 0}
+```
+
+空値では，最初の0より後ろも含めて既知のdense次元を全て保持する。選択対象が存在しない操作は，返値shapeを推測するためのsample呼出しを行わない。明示した階層に空の行が存在する場合は，その行を通常どおり函数へ渡す。`table`の最外側iteratorが空なら，内側iteratorやbodyを評価せずshape `{0}`を返す。外側に実際の反復があり内側iteratorが空なら，観測した外側shapeの後ろへ0を追加する。
+
+```text
+dimensions[map[sin,reshape[{}, {2,0,3}]]] -> {2, 0, 3}
+map[length,reshape[{}, {2,0,3}],1] -> {0, 0}
+dimensions[map[length,reshape[{}, {2,0,3}],2]] -> {2, 0, 3}
+dimensions[table[zeros[0,3],{i,2}]] -> {2, 0, 3}
+dimensions[table[zeros[0,3],{i,0}]] -> {0}
+dimensions[table[table[log[0],{j,0}],{i,2}]] -> {2, 0}
+D[{range[1],range[2]},x] -> {{0}, {0, 0}}
+D[zeros[0,3],x] -> reshape[{}, {0, 3}]
+```
+
+成分ごとの`D`は，変数に依存する要素だけでなく定数の行と空次元も保持する。高階微分は定数containerを零にした時点で停止し，shapeを保持する。数値変換と対応する記号leaf変換も既知の空次元を維持する。Matrix・統計函数は各入力境界で自身の矩形性・rank規約を検査する。
 
 ## 19. 集約・有限列操作
 
@@ -1512,7 +1535,7 @@ max
 mean
 ```
 
-scalar variadicまたは1個のArrayを受ける。
+`sum/prod`はscalar列または任意rankのdense Arrayを1個受け，全要素を集約する。`mean/min/max`はscalar観測列またはrank-1 Arrayを1個受け，行列には明示的な`map` / `reshape`が必要である（§20参照）。ragged braceやscalarとArrayの混在は受けない。
 
 ```text
 sum[1,2,3] -> 6
@@ -1579,8 +1602,13 @@ range[a,b,increment]
 table[expr,{i,n}]
 table[expr,{i,a,b}]
 table[expr,{i,a,b,increment}]
+table[expr,{i,{values...}}]
+table[expr,{{i,iterator...},{j,iterator...},...}]
 
 map[f,arrayOrBrace]
+map[f,arrayOrBrace,level]
+map[f,arrayOrBrace,{extraArguments...}]
+map[f,arrayOrBrace,level,{extraArguments...}]
 ```
 
 `range`の境界とincrementはexact real Integer / Rationalに限定する。終端はincrement方向で到達範囲に含まれる場合に含める。浮動小数incrementを暗黙に丸めて列を作らない。
@@ -1593,23 +1621,66 @@ range[5,1,-2] -> {5, 3, 1}
 
 `table`はbodyを保持し，iterator変数だけを各反復のlocal scopeへ束縛して通常評価する。外側に同名の定義があっても反復終了後に復元され，nested `table`も独立scopeを持つ。
 
+`{i,{values...}}`では有限値列を呼出元のscopeで一度評価し，各値を順に束縛する。値は数値に限定せず，記号式・文字列・配列も扱う。dense Arrayの場合は第1軸のrow / blockを値とし，scalarへflattenしない。多重iteratorは左側が外側であり，内側の値列・範囲は外側の反復値に依存できる。空列はbodyを評価しない。同じ有限値列形式は`sum` / `prod`にも使える。
+
 ```text
 table[i^2,{i,5}] -> {1, 4, 9, 16, 25}
 table[i/2,{i,0,2,1/2}] -> {0, 1/4, 1/2, 3/4, 1}
+table[v^2,{v,{1,Pi,sqrt[2]}}] -> {1, Pi^2, 2}
+table[v,{v,range[3]}] -> {1, 2, 3}
+table[sum[p],{p,{{1,2},{3,4}}}] -> {3, 7}
+table[i+j,{{i,{1,3}},{j,range[i]}}] -> {{2}, {4, 5, 6}}
 ```
 
-`map[f,value]`はArrayまたは一般braceの**scalar leaf**へ`f[...]`を明示的に適用し，元のshape / ragged brace構造を保つ。`exp[A]`等を自動的にelement-wise化しないため，将来のmatrix function意味論と衝突しない。
+`table`の反復値とユーザー定義函数の実引数は，`D` / `integrate` / `limit` / `series` / `solve`の保持引数にも反映される。各演算の制御変数は記号として保護し，内側の同名iteratorは局所的にshadowする。保持引数内の明示的な`table` / `map` / `range` / `sum` / `prod`も評価して既存の配列・連立条件処理へ渡す。配列は後段の演算自身の意味論に従い，例えば`solve`の方程式配列は連立条件として扱う。
+
+```text
+table[D[x^i,x],{i,1,3}] -> {1,2x,3x^2}
+D[table[x^i,{i,1,3}],x] -> {1,2x,3x^2}
+D[sum[i x,{i,1,3}],x] -> 6
+solve[table[x==i,{i,1,2}],x] -> {}
+```
+
+`map[f,value]`はArrayまたは一般braceの**scalar leaf**へ`f[...]`を明示的に適用する。`level=-1`は既定のscalar leaf，`0`はvalue全体，`1`は最外側の要素または行，`2`以降はその下の階層である。指定階層に届かない短いragged枝はそのまま残る。`{extraArguments...}`は選択値の後ろへ引数として追加し，`D` / `solve`等の保持規則は適用先の函数に従う。追加引数を省略した既存形式も使える。結果のrank / shapeが揃えばdense Arrayとし，異なる場合は一般braceへ戻す。`exp[A]`等の通常呼出しは自動的にelement-wise化しない。
 
 ```text
 map[sin,{0,Pi/2,Pi}] -> {0, 1, 0}
+map[sum,{{1,2},{3,4}},1] -> {3, 7}
+map[dot,{{1,2},{3,4}},1,{{1,1}}] -> {3, 7}
+map[solve,{x==1,x^2==4},{x,Real}] -> {{x == 1}, {x == 2, x == -2}}
 ```
 
 ---
 
 ## 20. 記述統計
 
-統計函数は原則 **exact real data** を受け，Rationalで閉じる量はRationalのまま返す。
-1個のrank-1 Arrayまたはscalar列を受けるものが多い。
+統計函数は，証明可能な実数のexact値（Integer・Rational・根号・代数的数・対応する実数定数式）と近似値を受ける。Rationalで閉じる量はRationalのまま返し，根号等を有理数やdoubleへ強制変換しない。近似値の演算では`CertifiedEnclosure`・`InformationEnclosure`と入力精度の上限を保持する。
+数値統計は1個のrank-1 Arrayまたはscalar列を受け，行列・ragged braceを暗黙にflattenしない。`mean`と`mode`以外の数値統計は実数の数値観測を要求する。`mean`は記号・複素数を含む算術，`mode`は構造的一致の意味論を維持し，両者も同じ観測shape規約を共有する。
+
+順序統計・順位・winsor化には，exactな比較または`InformationEnclosure`による順序証明を使う。情報区間が重なる等の理由で比較や必要な符号・非零条件を証明できない場合は，元の函数呼出し全体をWarning付きで保持する。表示値による並べ替えやcertified保証のない値による順序確定は行わない。確定できる定義域違反と標本数不足は従来通りErrorとする。`quantile`・`percentile`の確率と`trimmean`・`winsor`・`winsorR`の比率はexact Rationalのままである。`mode`は従来の構造的一致を用いる。
+
+```text
+var[table[sqrt[i],{i,1,3}]]
+median[table[sqrt[i],{i,1,3}]] -> sqrt[2]
+var[N[range[3],10]] -> 0.666666667
+map[var,table[{sqrt[i],-sqrt[i]},{i,1,3}],1] -> {1, 2, 3}
+```
+
+`mean`・`min`・`max`も，`median`・`mode`・`var`等と同じく，1個のrank-1観測ベクトルまたはscalar列を受ける。行列・高rank配列・ragged brace・配列とscalarの混在はTypeErrorとし，空観測列はDomainErrorとする。行統計は`map[f,A,1]`，列統計は`map[f,transpose[A],1]`，全要素の統計は`f[reshape[A,{prod[dimensions[A]]}]]`で明示する。既存の行列`mean/min/max`呼出しは，このいずれかへ書き換える。`mean`の記号・複素数を含む算術，`mode`の構造的一致は維持する。`sum` / `prod`はdense配列全要素の算術集約を維持し，raggedや混在入力は受けない。一般`map`の空入力は，返値shapeを推測せず元の空shapeを保持する。
+
+`min/max`，順序統計と通常の数値比較は，同じexact代数的比較とcertifiedな実数定数式の区間証明を使う。近似値の順序には`InformationEnclosure`を使い，certified保証を持たないverified候補値から順序を断定しない。`min/max`は入力値をそのまま選択し，近似値の両区間・要求精度を保持する。極値を証明できなければ元の呼出しと観測配列をWarning付きで保持する。極値以外の値の区間が重なっていても，1つの入力が全体の極値であると証明できる場合は返す。
+
+```text
+min[table[sqrt[i],{i,2,4}]] -> sqrt[2]
+max[table[-sqrt[i],{i,2,4}]] -> -sqrt[2]
+Pi < 4 -> True
+map[mean,{{1,2},{3,4}},1] -> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] -> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] -> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] -> 5/4
+mean[{{1,2},{3,4}}] -> TypeError
+sum[{{1,2},{3,4}}] -> 10
+```
 
 ### 20.1 順序統計
 
@@ -1801,9 +1872,9 @@ length[toNormal[Plot[1/x,{x,-4,4}]]]
 -> 2
 ```
 
-`series`は点`x=a`まわりの局所展開を，内部`seriesData[...]`として保持する。`normal`はトップレベルが`SeriesData`の場合だけ剰余次数を捨て，現在保持している打切り式へ戻す。`toNormal`は式木を再帰走査し，式中に入れ子になった対応済み構造を通常式へ戻す。現在はlist / array / call内の`SeriesData`に加え，scalar `cases[...]`の**branch値だけ**，finite/conditional `SolutionSet`のbinding右辺も再帰変換する。`cases`のpredicate，SolutionSetのset-level/case/branch条件，自由変数，multiplicity，solver domain metadataは構造情報としてexactのまま保持する。特にcondition付きSolutionSetを変換後に再構築しても外側conditionを落とさない。通常の式・未対応構造はそのまま保持するため，既存`normal`のトップレベル限定挙動とは分離されている。
+`series`は点`x=a`まわりの局所展開を，内部`seriesData[...]`として保持する。Array / ragged braceの入力はscalar leafごとに展開し，shapeを保持した`SeriesData`列を返す。未対応leafは指定した仮定とともに未評価で残し，成功leafを保持する。`seriesCoefficient`もleafごとに係数を返す。`normal`は単一の`SeriesData`またはArray / ragged brace内の`SeriesData` leafについて剰余次数を捨て，打切り式へ戻す。`toNormal`は式木を再帰走査し，式中に入れ子になった対応済み構造を通常式へ戻す。現在はlist / array / call内の`SeriesData`に加え，scalar `cases[...]`の**branch値だけ**，finite/conditional `SolutionSet`のbinding右辺も再帰変換する。`cases`のpredicate，SolutionSetのset-level/case/branch条件，自由変数，multiplicity，solver domain metadataは構造情報としてexactのまま保持する。特にcondition付きSolutionSetを変換後に再構築しても外側conditionを落とさない。通常の式・未対応構造はそのまま保持する。`normal`はbrace以外の一般call内部へは降りず，式木全体の再帰変換は`toNormal`を使う。
 
-トップレベルの`Plot` / `ParametricPlot`に対する`toNormal`は，描画要求を数学座標のsample列へmaterializeする。1本の連続曲線は`N×2` Array，不連続で複数segmentに分かれる1曲線はsegment Arrayのlist，複数曲線はcurveごとのlistとして返す。返すのはdata spaceの`{x,y}`であり，150×100 mm等のlayout座標やSVG/PDF座標ではない。通常描画ではexact primitiveとして保持されるLine / Bézier / Circle / Ellipse / EllipticArcも，`toNormal`を明示した場合だけPolylineへ離散化する。この明示的materializeには`PlotPoints`のsampling密度倍率を適用するが，通常のvector Exportのexact geometryには影響しない。 `toNormal[ListPlot[...]]`はsamplingを行わず，受理済み1D/N×1/N×2点列を明示的な`N×2` Arrayへ正規化する。TPSA基盤で定数，展開変数，和，差，積，除算，整数冪，`exp` / `log` / `sin` / `cos` / `sinh` / `cosh`，`tan/cot/sec/csc`，`tanh/coth/sech/csch`，`expm1/log1p`，`sinc/cosc/tanc`，`sinhc/tanhc/expc`，`log2/log10`，principal `sqrt` / exact有理冪を合成し，Taylor，有限principal partを持つLaurent，およびexact有理指数格子を持つPuiseux展開へ対応する。`log2/log10`は一般の`log[base,x] = log[x]/log[base]`として有限点および`+Infinity`のlog層へ接続する。analytic函数は高階`D`の反復ではなく係数漸化式で処理する。異なるPuiseux分母はLCM格子へexactに再配置する。記号的な先頭係数を逆数化する場合は非零性を証明できるときだけ展開し，principal `log`は展開中心が正の実数または非実数であることを証明できる場合に限る。direct trigは現在の角度modeと明示`Rad` / `Deg` / `Grad`を尊重する。分岐点上の非整数有理冪は，現在正の先頭係数を持つsimple zero/pole，または既にbranchを明示したPuiseux式に限定する。`sqrt[x^2]`のような高重複零点や負向きのprincipal branchを一意に証明できない形は推測せず未評価にする。
+トップレベルの`Plot` / `ParametricPlot`に対する`toNormal`は，描画要求を数学座標のsample列へmaterializeする。1本の連続曲線は`N×2` Array，不連続で複数segmentに分かれる1曲線はsegment Arrayのbrace，複数曲線はcurveごとのbraceとして返す。segment・curveのshapeが揃えば返した時点でdense Arrayとし，sample数が異なれば一般braceとする。保存・再評価でも種別とshapeを維持し，別々の曲線・segmentを暗黙に接続しない。返すのはdata spaceの`{x,y}`であり，150×100 mm等のlayout座標やSVG/PDF座標ではない。通常描画ではexact primitiveとして保持されるLine / Bézier / Circle / Ellipse / EllipticArcも，`toNormal`を明示した場合だけPolylineへ離散化する。この明示的materializeには`PlotPoints`のsampling密度倍率を適用するが，通常のvector Exportのexact geometryには影響しない。 `toNormal[ListPlot[...]]`はsamplingを行わず，受理済み1D/N×1/N×2点列を明示的な`N×2` Arrayへ正規化する。TPSA基盤で定数，展開変数，和，差，積，除算，整数冪，`exp` / `log` / `sin` / `cos` / `sinh` / `cosh`，`tan/cot/sec/csc`，`tanh/coth/sech/csch`，`expm1/log1p`，`sinc/cosc/tanc`，`sinhc/tanhc/expc`，`log2/log10`，principal `sqrt` / exact有理冪を合成し，Taylor，有限principal partを持つLaurent，およびexact有理指数格子を持つPuiseux展開へ対応する。`log2/log10`は一般の`log[base,x] = log[x]/log[base]`として有限点および`+Infinity`のlog層へ接続する。analytic函数は高階`D`の反復ではなく係数漸化式で処理する。異なるPuiseux分母はLCM格子へexactに再配置する。記号的な先頭係数を逆数化する場合は非零性を証明できるときだけ展開し，principal `log`は展開中心が正の実数または非実数であることを証明できる場合に限る。direct trigは現在の角度modeと明示`Rad` / `Deg` / `Grad`を尊重する。分岐点上の非整数有理冪は，現在正の先頭係数を持つsimple zero/pole，または既にbranchを明示したPuiseux式に限定する。`sqrt[x^2]`のような高重複零点や負向きのprincipal branchを一意に証明できない形は推測せず未評価にする。
 
 valuation 0のanalytic baseに対する整数冪は，必要打切り次数の`SeriesData`上で二乗法を使うため，指数4096の固定境界を持たない。したがって`series[(1+x)^-1000000,{x,0,2}]`のように要求orderが小さい場合は大きなexact整数指数でも対数的な冪乗回数で処理する。非零valuationを持つLaurent/Puiseux冪は内部指数gridの安全境界を別途維持する。
 
@@ -1902,7 +1973,10 @@ toNormal[{series[(1+x)^2,{x,0,3}],series[log[x],{x,0,2}]}]
 -> {x^2+2x+1, log[x]}
 
 normal[{series[(1+x)^2,{x,0,3}]}]
--> {seriesData[x, 0, {1, 2, 1, 0}, 0, 4, 1]}
+-> {x^2+2x+1}
+
+normal[series[{sin[x],cos[x]},{x,0,3}]]
+-> {x-x^3/6, 1-x^2/2}
 ```
 
 `SolutionSet`内部でもbindingだけを再帰変換し，解集合metadataは保持する。低コスト初等函数は既存TPSAへ正規化して展開する。
@@ -2019,6 +2093,22 @@ integrate[series[sqrt[x],{x,0,4}],x]
 
 ---
 
+#### 級数係数・項の明示抽出
+
+`seriesCoefficients[s]`はpure Taylorの`SeriesData`から，指数0から既知の打切り範囲までの係数ベクトルを返す。先頭の既知の零係数も補い，zero-based `at[coefficients,k]`が局所変数`t`の`t^k`係数に対応する。`t=x-center`，中心が`Infinity`なら`t=1/x`である。Laurent・Puiseux・非零の対数層を含む場合はWarning付き未評価とする。`normal` / `toNormal`後の通常式から打切り範囲を推測しない。
+
+`seriesTerms[s]`は保持された非零項を`{exponent, logPower, coefficient}`の3列で返す。各行は`coefficient*t^exponent*log[t]^logPower`を表し，負・有理指数と全対数層を保持する。通常層から対数次数の順，各層内では指数順であり，未知の打切り以後の項は生成しない。零級数はshape `{0,3}`を持つ空配列となる。複数の級数には`map`を明示して適用する。保存した級数や配列内の級数を再評価しても展開変数は記号として保持され，同名のsession定義へ置き換わらない。
+
+```text
+seriesCoefficients[series[x^2,{x,0,4}]] -> {0, 0, 1, 0, 0}
+at[seriesCoefficients[series[sin[x],{x,0,5}]],5] -> 1/120
+seriesTerms[series[1/x+x^2,{x,0,3}]] -> {{-1, 0, 1}, {2, 0, 1}}
+seriesTerms[series[sqrt[x],{x,0,2}]] -> {{1/2, 0, 1}}
+seriesTerms[series[log[x],{x,0,2}]] -> {{0, 1, 1}}
+map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]]
+-> {{0, 1, 0, 0}, {0, 0, 1, 0}}
+```
+
 ## 23. 記号微分と数値微分
 
 ### 23.1 `D`
@@ -2122,6 +2212,16 @@ integrate[expr,{x,a,b},assumptions]
 ```
 
 第1形式は不定積分，第2形式はexact/symbolic定積分。積分変数はbinderとしてholdされ，同名のglobal定義に置換されない。
+
+Array / ragged braceはscalar leafごとに同じ変数・上下端・仮定で積分し，dense shape，ragged構造，空配列の次元を保つ。未対応leafを保持しても，成功leafの結果は残る。各leafの収束条件とWarningはscalar積分と同じ規則で扱う。
+
+```text
+integrate[table[x^i,{i,{1,2,3}}],x]
+-> {x^2/2, x^3/3, x^4/4}
+
+integrate[{x,x^2},{x,0,1}]
+-> {1/2, 1/3}
+```
 
 不定積分は「加法定数を法として選んだ原始函数の代表元」を返す。したがって`+ C`は表示しない。
 
@@ -2427,6 +2527,26 @@ integrate[cos[Pi*x^2/2],{x,0,Infinity}]
 
 これらのパラメータ付き familyは仮定から収束条件・実分岐を証明できた場合だけGamma/Beta/Mellin等へ還元する。finite intervalのsymbolic 極も区間外と証明できればexact endpoint ratioを使うが，区間内部の可能性が残れば評価しない。
 
+正の半直線の`x^(rho-1)/(1+d*x^q)^beta`は，正のexact有理数`q`と，`rho>0`・`d>0`・`beta>rho/q`を証明できれば，`beta[rho/q,beta-rho/q]/(q*d^(rho/q))`へ還元する。同じ単項式の指数減衰`exp[-c*x^q]`には`c>0`を要求する。`a=rho/q`と`beta`がexact有理数で差が非整数の場合はGamma・1F1へ，両者が1から16の整数の場合はEi漸化式へ接続する。`beta`が0から-16の整数の場合は，正と証明できる記号的`a`にも有限Gamma和を使う。その他の整数差や一般の記号的パラメータの極限は未評価を保つ。
+
+有限区間`[0,1]`の`x^(a-1)*(1-x)^(b-1)*exp[-c*x]`は，`a>0`・`b>0`と実数`c`を証明できれば，`beta[a,b]*hypergeometric1F1[a,a+b,-c]`へ還元する。`c`は負でもよい。主値平方根の積への分配は行わず，核の因子は明示する。
+
+```text
+integrate[sqrt[x]/(1+3*x^2)^3,{x,0,Infinity}]
+-> beta[3/4,9/4]/(2*3^(3/4))
+
+integrate[x^(a-1)/(1+c*x^2)^b,{x,0,Infinity},{a>0,b>a/2,c>0}]
+-> beta[a/2,b-a/2]/(2c^(a/2))
+
+N[integrate[sqrt[x]*exp[-2*x]/(1+x)^(1/3),{x,0,Infinity}],30]
+-> 0.265878180731790163402491113846
+
+integrate[exp[-x]/(sqrt[x]*sqrt[1-x]),{x,0,1}]
+-> beta[1/2,1/2]*hypergeometric1F1[1/2,1,-1]
+```
+
+logを含む主値平方根と，入力分母から抽出した対数候補の有理定数係数の線形結合も照合する。採用した返値は，双方が定義される領域上の微分恒等式をexactに再検証する。例えば`integrate[((3x+1)sqrt[x+log[x]]+(x+1)^2)/(x*(x+sqrt[x+log[x]])sqrt[x+log[x]]),x]`は`2sqrt[x+log[x]]+2log[x+sqrt[x+log[x]]]`を返す。これは任意のlog・代数函数拡大を完全に積分する算法ではない。
+
 途中に極を含む可能性を排除できない場合は未評価保持する。
 
 ```text
@@ -2602,6 +2722,21 @@ solve[sqrt[x]==y,x]
 
 `SolutionSet`はEmpty / Finite / Universal / Conditional / Unresolvedを区別する。
 対応外の式を「解なし」と誤認しない。
+
+#### 解値の明示抽出
+
+`solutionValues[solutions]`は無条件・有限・孤立した解だけを値の配列へ明示変換する。1変数ならベクトル，多変数ならsolver変数順の行列となる。`solutionValues[solutions,x]`は選択変数のベクトル，`solutionValues[solutions,{y,x}]`は指定列順の行列を返す。brace selectorは1変数でも1列行列であり，空集合でも列数を保持する。selectorは保持され，session内で同名変数が定義されていてもsolver記号を選択できる。重複selectorとsolver変数以外のselectorはErrorとする。
+
+枝順を保持し，枝ごとに1行（または1値）を返す。重複度に応じた値の反復は行わない。元の`SolutionSet`には変数domain・重複度等の情報が残る。集合・枝の条件，自由変数，Conditional / Universal / Unresolvedを含む場合は，元の結果を引数に保持したWarning付き未評価の呼出しとなる。`toNormal`は従来通り方程式と条件を保存し，値抽出とは区別する。複数の解集合には`map`を明示する。
+
+```text
+solutionValues[solve[x^2==1,x],x] -> {1, -1}
+solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] -> {{1, 2}}
+median[solutionValues[solve[x^2==2,x]]] -> 0
+dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] -> {2, 2}
+map[solutionValues,table[solve[x^2==i,x],{i,1,2}]]
+-> {{1, -1}, {sqrt[2], -sqrt[2]}}
+```
 
 ### 25.2 多変数多項式・Gröbner basis
 
@@ -2939,9 +3074,11 @@ root[{1,0,1},2,Complex]+I
 ```
 
 Rootを個別に生成する際は，square-free monic多項式のまま止めず，**選択されたrootを含む有理既約因子をexactに証明できる場合だけminimal polynomialへ縮約**する。
-現在のbounded factorizationは次数16以下を対象とし，小素数体上の既約性証明，Eisenstein判定，exact Kronecker factor探索を組み合わせる。Eisenstein等の直接的な既約性証明は，因子探索の次数上限を超える入力にも適用できる。
-実RootではSturm根数で対象因子への所属をexactに判定し，Complex Rootではcertified isolating diskと因子側root diskの一意対応を証明する。
+次数16以下では小素数体上の既約性証明，Eisenstein判定，exact Kronecker因子探索を組み合わせる。次数16超でも非零項が8個以下で係数高さが有界な疎多項式は，boundedな一般`Q[x]`因数分解へ渡す。Eisenstein等の直接的な既約性証明は，この疎性条件とは独立に適用できる。
+実RootではSturm根数で対象因子への所属をexactに判定し，Complex Rootではcertified isolating diskと全因子側root diskの一意対応を証明する。
 証明できなければ元のsquare-free定義多項式を保持し，minimal polynomialを推測しない。
+
+明示的な`minimalPolynomial[value,x]`は通常のRoot生成より多くの計算を許し，密な高次可約Rootでもboundedなexact `Q[x]`因数分解を試す。選択した実根の区間または複素根の認証diskと既約因子を一意に対応させた場合だけ結果を返す。例えば17次既約因子と`x^2+x+1`の密な19次積は17次へ縮約できる。証明や資源上限に達した場合は未評価にする。
 
 ```text
 root[{6,0,-5,0,1},1]
@@ -2949,13 +3086,16 @@ root[{6,0,-5,0,1},1]
 
 root[{2,0,3,0,1},1,Complex]
 -> root[{2,0,1},1,Complex]
+
+minimalPolynomial[root[{6,0,0,0,0,0,0,0,0,-5,0,0,0,0,0,0,0,0,1},1],x]
+-> x^9-2
 ```
 
 `isolateAll`は同一多項式に対するroot enumeration契約を守るため元の多項式とglobal root indexを維持し，個々の`root[...]`生成またはSolve出力へ変換する境界でminimal-polynomial 正準化を行う。
 
 Root同士のfield arithmeticでは，operandのminimal polynomialがQ上既約と証明でき，候補`theta=alpha+c beta`について最初のexact線形従属から得た多項式が次数`deg(alpha)deg(beta)`を持ちQ上既約と証明できた場合，`theta`を**primitive element**として採用する。
 `Q(alpha,beta)=Q(theta)`を証明できた場合だけtensor-product basisからtheta power basisへexactに変換し，和・差・積・商のminimal polynomialをsimple extension内の線形従属から直接求める。
-証明できない重なり拡大やbudget超過ではresultant＋certifiedな根の再同定へ切り替える。primitive-elementのdense tensor linear algebraは候補次数24までとし，それを超える候補は整数値resultantの有限体像をCRTで復元する。Sylvester行列のHadamard上界を超えるmodulusが得られた場合だけ係数を採用し，整数格子上のexact interpolationを行う。実数の結果について既約性を証明できる場合は全根を列挙せず，演算から得た包含区間とSturm根数で対象の根を確定する。
+証明できない重なり拡大やbudget超過ではresultant＋certifiedな根の再同定へ切り替える。primitive-elementのdense tensor linear algebraは候補次数24までとし，それを超える候補は整数値resultantの有限体像をCRTで復元する。Sylvester行列のHadamard上界を超えるmodulusが得られた場合だけ係数を採用し，整数格子上のexact interpolationを行う。実数のresultantは既約性の証明なしでも，演算から得た包含区間内の根が唯一であることをSturmで認証できれば全根列挙を省き，必要に応じて因数分解で縮約する。
 
 ```text
 root[{-2,0,1},2]+root[{-3,0,0,1},1]
@@ -2982,6 +3122,8 @@ Rootのuser-visible canonical formは従来どおり`root[minpoly,k]`であり�
 ```
 
 common-field construction自体も再利用する。primitive-element reductionが成功したRoot pairについて，compositumとなる`NumberFieldContext`と両operandのpower-basis embeddingを最大64 entryのbounded cacheへ保持する。cacheはRoot identityの順序反転も認識するため，`alpha+beta`の直後の`alpha-beta`のような演算で同じtensor-product / primitive-element探索を再実行しない。output fieldは`weak_ptr`で参照し，fieldが寿命を終えたentryは随時破棄する。
+
+最上位の式がliteralの実Root・exact Rationalと`+`・`-`・`*`のみからなる場合は，boundedな式木を共通の認証済み代数体で計算する。中間演算はpower-basis座標のまま進め，最後の値についてだけminimal polynomialとcanonical Rootを構築する。異なるleafは最大8個，計画stepは最大24，候補次数は最大24であり，対象外の式は通常評価を使う。`(a+b)(a-b)`で`a+b`と`a-b`を個別にRootへ戻さずに済む。複素Root，除算，記号operand，より大きな合成体は通常経路を使う。
 
 Real fieldでは`AlgebraicElement`の係数多項式をchosen generatorのcertified isolating interval上でexact Rational interval評価できる。その区間が結果minimal polynomialの根をただ1つ含むことをSturm列で証明し，区間より下の根数からcanonical root indexを直接決定する。従来のように結果多項式の全実根をisolateして候補を走査し，その後`root[minpoly,k]`生成時にもう一度全根isolationを行う必要はない。証明に失敗した場合だけ従来のisolating-region再同定へ切り替える。
 
@@ -3036,7 +3178,7 @@ solve[x == sqrt[2],x,Real]
 
 bridgeにはnode数と小整数冪のbudgetを設け，変換できない式は従来経路へ戻す。近似値からminimal polynomialを推測することはない。`0^0`等の未定義形はalgebraic bridgeへ入る前に`Indeterminate`となり，`a^0=1`はbaseのexact非zero性を証明できる場合だけ使う。
 
-旧algebraic-field候補次数16の固定停止は撤廃した。primitive-element構築は候補次数24以下，それを超えるRoot間の演算はmodular resultantの推定作業量と最大256素数で制御し，Root生成自体の上限96も適用する。例えば2次×11次の合成と後続の同一体演算，3次×9次のexact resultantに対応する。費用上限・既約性の証明失敗・高次Rootの分離失敗では未評価を保持する。任意の可約高次多項式の完全なminimal-polynomial reductionは従来どおり次数16以下のbounded factorizationに限る。異なるprimitive generator / subfield関係を含む一般number-field merge・正準化，証明計算基盤がsimple extensionを構成できない重なり拡大の一般reduction，未証明・非minimal表現まで含む完全なcross-context equality，現在のrefinement / algebraic construction budgetを超えるordering，`rootApproximant`も未実装である。したがって現在の`AlgebraicNumber`はpersistent field lineageとbounded exact comparisonを持つ代数体計算基盤であり，完全な代数体canonicalizerではない。
+旧algebraic-field候補次数16の固定停止は撤廃した。primitive-element構築は候補次数24以下，それを超えるRoot間の演算はmodular resultantの推定作業量と最大256素数で制御し，Root生成自体の上限96も適用する。例えば2次×11次の合成と後続の同一体演算，3次×9次のexact resultantに対応する。実resultantは既約性証明の成否によらず，演算像を含む有理区間に根がただ一つあることをSturmで証明して直接選択できる。区間で分離できない場合の全根分離でも，既に選択したRootを再利用する。複素resultantは全根diskの分離と順序付けを引き続き必要とするが，選択後の再構築は行わない。通常のRoot生成で次数16超の可約多項式を分解するのは疎で係数高さが有界な入力に限るが，明示的な`minimalPolynomial`はboundedな密多項式の因数分解も試す。任意の高次可約入力について完全縮約を保証するわけではない。異なるprimitive generator / subfield関係を含む一般number-field merge・正準化，証明計算基盤がsimple extensionを構成できない重なり拡大の一般reduction，未証明・非minimal表現まで含む完全なcross-context equality，現在のrefinement / algebraic construction budgetを超えるordering，`rootApproximant`は未対応である。費用上限または根分離の証明失敗では未評価を保持する。したがって現在の`AlgebraicNumber`はpersistent field lineageとbounded exact comparisonを持つ代数体計算基盤であり，完全な代数体canonicalizerではない。
 
 ---
 
@@ -3463,6 +3605,17 @@ PlotProgramへ現在接続済みの代表的な実函数には，基本初等函
 
 ### 29.6 `Show` / `Export` / Graphics backend
 
+`Show`は，引数から評価したArray・ragged List・入れ子の`Show`を深さ優先・左から右の順に展開する。denseな描画行列もrow-major順で同じ列へ接続する。各最外側引数は1回評価し，生成済みの`Plot` / `ParametricPlot` / `ListPlot`要求の内部データはbrace展開の対象にしない。空braceは無視するが，展開後に描画要求が1個もない場合，または非描画leafがある場合はTypeErrorとする。3種類の描画要求を同じ`Show`へ混在できる。`Export`と`toNormal`は描画種類の交互配置や複数曲線も含めて入力順を保持する。`Export`は先頭の描画要求からviewport・ticksを継承し，範囲の包絡を取り，曲線ID・anchor参照を一貫して振り直す。描画種類を跨ぐ明示`Ticks` / `AspectRatio`の矛盾は，両consumerでDomainErrorとする。`PlotPoints`は曲線ごとの指定を維持する。`ParametricPlot` / `ListPlot`の`PlotRange`制限は維持する。
+
+```text
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
+-> Show[Plot[x,{x,0,1}],Plot[2x,{x,0,1}],Plot[3x,{x,0,1}]]
+Show[{Plot[x,{x,0,1}],{Plot[x^2,{x,0,1}],{}}}]
+Show[{ListPlot[{{0,0},{1,1}}],ParametricPlot[{t,t^2},{t,0,1}]}]
+Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
+toNormal[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]]
+```
+
 最終描画はbackend非依存の`GraphicsScene`へlowerし，内部寸法はmm・y軸上向きで保持する。既定canvasは150×100 mmで，label marginはcanvas外へ足さず内部plot areaを縮める。vector backendはSVG / EPS / PDF，raster backendはPNG / WebPを持つ。PDFは初版でPDF 1.4，classic xref，非圧縮object/content/XMPを使う。`Export[obj,file,"PDF"]`のようにformatを明示し，fileの既存拡張子が異なる場合は置換せず`.pdf`を追加する（例: `file.svg.pdf`）。
 
 PNGは外部libraryを使わずRGBA8として生成し，既定は254 dpiなので150×100 mm canvasが1500×1000 pxになる。`DPI->d`ではmm寸法からpixel数を算出し，`ImageSize->{w,h}`ではpixel寸法を直接指定する。両者の同時指定はDomain errorである。`Antialiasing->1|2|4`はsupersampling倍率で，既定は2。`Background`は`White`または`None`のみを受理し，既定は`White`である。`Background->None`ではcanvasを透明RGBAで初期化し，白埋めを行わない。rasterizerは高解像度のpremultiplied RGBAへ描画してbox downsampleするため，透過背景でもAA境界をalpha込みで保持する。PNG encoderは各scanlineについてNone / Sub / Up / Average / Paethを比較した後，32 KiB window・最大64候補のbounded LZ77とfixed Huffman DEFLATEでIDATを生成する。`pHYs`には実効pixels/meterを記録する。現段階のraster textはPlotの数値tick labelに必要な最小built-in glyphを使い，任意font rasterizationはまだ行わない。 WebP Losslessはsimple RIFF/VP8Lで出力する。pixel単位のbounded hash-chain LZ77 backward reference，literal，16-entry color cacheに加えてadaptive Predictor TransformとSubtract Green Transformを符号化する。G/length/cache，R，B，A，distanceの5 prefix treeは実際に生成されたtoken頻度から最大15 bitのcanonical Huffman codeを構築し，tree自身のcode-length列はVP8Lの16/17/18 repeat codeと最大7 bitのcode-length treeで圧縮する。Predictorは16×16 blockごとにVP8Lの14 modeをmodulo-256残差から評価し，必要なpredictor subimageとしてmode mapを符号化する。Subtract Greenは付随dataを持たず，各pixelについて`R=(R-G) mod 256`，`B=(B-G) mod 256`へ変換する。無変換 / Predictor / Subtract Green / Subtract Green→Predictorの4候補を実際に符号化し，最小のVP8L payloadだけを採用する。併用時はbitstreamにもSubtract Green→Predictorの順で記録し，decoder側ではPredictorの逆変換後にGをR/Bへ加算する。color cacheは仕様のARGB乗算hash `(0x1e35a7bd * color) >> (32 - 4)` を使い，literal / backward reference / cache codeの別を問わず復元された全pixelをscan-line順に挿入する。短いmatch（32 pixel以下）では1 pixel lazy matchingを行い，遅延側だけでなくgreedy側も次tokenまで先読みした到達長と実prefix bit costを比較する。distanceはVP8L仕様の1..120近傍2D mappingを優先し，該当しない距離だけscan-line距離+120の一般mappingへfallbackする。幅が小さく複数の2D codeが同じscan distanceへ写る場合は，現在のdistance prefix treeでbit costが最小のcodeを選ぶ。RGBA値はexactに保持し，PNGと同じraster optionを利用する。
@@ -3507,7 +3660,7 @@ mmCal 1.5.0では，Mathematica互換だけを目的とした大文字始まりa
 
 ## 31. 現在のsource-callable函数一覧
 
-現在のtreeでは **builtin/alias登録名289個 / sourceから呼出可能な名前269個**。内部headはsource-callable数に含めない。この一覧はregistryとの一致を回帰テストで検証し，ASCII辞書順で固定する。
+現在のtreeでは **builtin/alias登録名292個 / sourceから呼出可能な名前272個**。内部headはsource-callable数に含めない。この一覧はregistryとの一致を回帰テストで検証し，ASCII辞書順で固定する。
 
 ```text
 Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out, ParametricPlot, Plot, RtoD, RtoG,
@@ -3527,8 +3680,8 @@ mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normal
 orthonormalQ, outer, percentile, percentrank, perm, plot, polar, polylog, polynomialReduce, pow, precision,
 prevprime, prod, proj, projection, pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed,
 randint, randn, range, rank, rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem,
-reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, sign, simplify, sin, sinc,
-singularValueDecomposition, sinh, sinhc, skew, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
+reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
+singularValueDecomposition, sinh, sinhc, skew, solutionValues, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
 table, tan, tanc, tanh, tanhc, toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var,
 vars, vectorAngle, winsor, winsorR, zeros, zeta, zscore
 ```

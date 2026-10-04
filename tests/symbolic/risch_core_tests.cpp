@@ -81,6 +81,335 @@ using symbolic::RationalPolynomial;
     return {polynomial(numerator), polynomial(denominator)};
 }
 
+void runCertifiedTowerRdeBoundaryTests(TestRunner& tests) {
+    using namespace symbolic::risch;
+    symbols::SymbolTable symbols;
+    const auto xs=symbols.intern("x"),ls=symbols.intern("l"),es=symbols.intern("e");
+    RischOptions options;
+    options.maximumHermiteDegree=64;
+    options.maximumRdeSteps=262144;
+    options.maximumDifferentialOperations=262144;
+    options.maximumTowerAnsatzDegree=0;
+    options.maximumTowerDenominatorCandidates=0;
+    const auto primitiveCase=[&](std::string_view label,auto makeEquation) {
+        RationalTowerField f{{xs,ls},options};
+        const auto one=f.constant(Rational{BigInt{1}}),x=f.variable(0),l=f.variable(1);
+        f.setDerivative(1,f.divide(one,x));
+        makeEquation(f,one,x,l,label);
+    };
+    primitiveCase("positive integer residue six",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto p=f.subtract(l,x),den=f.power(p,6),h=f.divide(f.add(f.power(x,7),one),den);
+        const auto a=f.add(l,f.divide(f.multiply(f.constant(Rational{BigInt{6}}),f.subtract(f.divide(one,x),one)),p));
+        const auto rhs=f.divide(f.add(f.multiply(f.constant(Rational{BigInt{7}}),f.power(x,6)),f.multiply(l,f.add(f.power(x,7),one))),den);
+        const auto bound=f.boundRde(a,rhs,2); const auto solved=f.solve(a,rhs,2);
+        tests.expect(bound && bound.value->exactVerified && f.equivalent(bound.value->weakNormalizer,den)
+            && solved && solved.value->weakNormalizer && f.equivalent(*solved.value->weakNormalizer,den)
+            && f.equivalent(solved.value->solution,h),std::string{"certified RDE without ansatz: "}+std::string{label});
+    });
+    primitiveCase("distinct integer residues split a quadratic",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto p=f.subtract(l,x),q=f.add(l,one),den=f.multiply(f.power(p,2),f.power(q,5));
+        const auto a=f.add(one,f.add(f.divide(f.multiply(f.constant(Rational{BigInt{2}}),f.subtract(f.divide(one,x),one)),p),
+            f.divide(f.constant(Rational{BigInt{5}}),f.multiply(x,q))));
+        const auto rhs=f.divide(f.add(f.multiply(f.constant(Rational{BigInt{7}}),f.power(x,6)),f.power(x,7)),den);
+        const auto bound=f.boundRde(a,rhs,2); const auto solved=f.solve(a,rhs,2);
+        tests.expect(bound && f.equivalent(bound.value->weakNormalizer,den) && solved
+            && f.equivalent(solved.value->solution,f.divide(f.power(x,7),den)),std::string{"certified RDE without ansatz: "}+std::string{label});
+    });
+    primitiveCase("repeated residue eigenvalue is counted once",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto p=f.add(f.power(l,2),x),den=f.power(p,3);
+        const auto a=f.add(l,f.divide(f.multiply(f.constant(Rational{BigInt{3}}),f.add(f.divide(f.multiply(f.constant(Rational{BigInt{2}}),l),x),one)),p));
+        const auto rhs=f.divide(f.add(f.multiply(f.constant(Rational{BigInt{2}}),x),f.multiply(l,f.power(x,2))),den);
+        const auto bound=f.boundRde(a,rhs,2); const auto solved=f.solve(a,rhs,2);
+        tests.expect(bound && f.equivalent(bound.value->weakNormalizer,den) && solved
+            && f.equivalent(solved.value->solution,f.divide(f.power(x,2),den)),std::string{"certified RDE without ansatz: "}+std::string{label});
+    });
+    primitiveCase("varying residues do not become integer constants",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto p=f.subtract(l,x),q=f.add(l,x),den=f.power(p,2);
+        const auto varying=f.divide(f.multiply(x,f.add(f.divide(one,x),one)),q);
+        const auto a=f.add(l,f.add(f.divide(f.multiply(f.constant(Rational{BigInt{2}}),f.subtract(f.divide(one,x),one)),p),varying));
+        const auto rhs=f.divide(f.add(one,f.multiply(x,f.add(l,varying))),den);
+        const auto bound=f.boundRde(a,rhs,2); const auto solved=f.solve(a,rhs,2);
+        tests.expect(bound && f.equivalent(bound.value->weakNormalizer,den) && solved
+            && f.equivalent(solved.value->solution,f.divide(x,den)),std::string{"certified RDE without ansatz: "}+std::string{label});
+    });
+    primitiveCase("simple normal pole has no rational RDE solution",[&](auto& f,const auto& one,const auto&,const auto& l,auto label) {
+        const auto result=f.solve(one,f.divide(one,l),2);
+        tests.expect(!result && result.failure==RischFailure::NoRationalSolution,std::string{"proved absence: "}+std::string{label});
+    });
+    primitiveCase("triangular polynomial contradiction is complete",[&](auto& f,const auto& one,const auto&,const auto& l,auto label) {
+        const auto result=f.solve(one,f.power(l,3),2);
+        tests.expect(!result && result.failure==RischFailure::NoRationalSolution,std::string{"proved absence: "}+std::string{label});
+    });
+    primitiveCase("homogeneous cancellation remains undecided",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto a=f.divide(f.constant(Rational{BigInt{-1}}),x),expected=f.multiply(x,l);
+        const auto result=f.solve(a,one,2);
+        tests.expect(!result && result.failure==RischFailure::UnsupportedExtension
+            && f.equivalent(f.add(f.derivative(expected),f.multiply(a,expected)),one),
+            std::string{"finite search failure is not absence: "}+std::string{label});
+    });
+    primitiveCase("degree-zero primitive remainder may use the generator",[&](auto& f,const auto&,const auto& x,const auto& l,auto label) {
+        const auto rhs=f.divide(f.multiply(f.constant(Rational{BigInt{8}}),f.power(l,7)),x);
+        const auto result=f.solve(f.constant(Rational{BigInt{0}}),rhs,2);
+        tests.expect(result && f.equivalent(result.value->solution,f.power(l,8)),std::string{"complete limited integration: "}+std::string{label});
+    });
+    for (const bool upper:{false,true}) {
+        RationalTowerField f{{xs,es},options}; const auto one=f.constant(Rational{BigInt{1}}),e=f.variable(1);
+        f.setDerivative(1,e);
+        const auto a=upper?f.subtract(f.divide(one,e),f.constant(Rational{BigInt{9}})):f.add(e,f.constant(Rational{BigInt{9}}));
+        const auto rhs=f.power(e,upper?8:-8),expected=f.power(e,upper?9:-9);
+        const auto bound=f.boundRde(a,rhs,2); const auto result=f.solve(a,rhs,2);
+        tests.expect(bound && bound.value->exactVerified && result && f.equivalent(result.value->solution,expected),
+            upper?"certified exponential RDE includes an exceptional upper degree":"certified exponential RDE includes a negative special-pole resonance");
+    }
+    primitiveCase("moving algebraic pole with constant residues",[&](auto& f,const auto& one,const auto& x,const auto& l,auto label) {
+        const auto r=f.subtract(l,x),p=f.add(f.power(r,2),one);
+        const auto n=f.multiply(f.multiply(f.constant(Rational{BigInt{2}}),f.power(r,2)),f.subtract(f.divide(one,x),one));
+        const auto input=f.divide(n,p);
+        const auto obstruction=f.hasNonConstantResidue(input,2);
+        const auto rational=f.solve(f.constant(Rational{BigInt{0}}),input,2);
+        tests.expect(rational.failure==RischFailure::NoRationalSolution,
+            "proved rational-RDE absence does not imply absence of algebraic logarithmic primitives");
+        tests.expect(obstruction && !*obstruction.value,std::string{"residue root motion: "}+std::string{label});
+    });
+    primitiveCase("genuinely varying residue",[&](auto& f,const auto& one,const auto&,const auto& l,auto label) {
+        const auto obstruction=f.hasNonConstantResidue(f.divide(one,f.add(f.power(l,2),one)),2);
+        tests.expect(obstruction && *obstruction.value,std::string{"proved residue obstruction: "}+std::string{label});
+    });
+    {
+        RationalTowerField f{{xs,es},options};const auto one=f.constant(Rational{BigInt{1}});
+        f.setDerivative(1,f.divide(f.variable(1),f.variable(0)));
+        const auto result=f.solve(f.constant(Rational{BigInt{0}}),f.divide(one,f.variable(1)),2);
+        tests.expect(!f.hasCertifiedMonomials(2) && !result && result.failure==RischFailure::UnsupportedExtension,
+            "dependent exponential is not turned into a no-solution proof");
+    }
+    {
+        auto limited=options;limited.maximumRdeIntegerResidue=2;
+        RationalTowerField f{{xs,ls},limited};const auto one=f.constant(Rational{BigInt{1}}),x=f.variable(0),l=f.variable(1);
+        f.setDerivative(1,f.divide(one,x));
+        const auto a=f.divide(f.constant(Rational{BigInt{6}}),f.multiply(x,l));
+        const auto result=f.solve(a,one,2);
+        tests.expect(!result && result.failure==RischFailure::DegreeLimit && isRischResourceLimit(result.failure),
+            "an integer residue above the work cap reports a budget limit, never no solution");
+    }
+    {
+        auto limited=options;limited.maximumRdeMatrixEntries=3;
+        RationalTowerField f{{xs,ls},limited};const auto one=f.constant(Rational{BigInt{1}}),x=f.variable(0),l=f.variable(1);
+        f.setDerivative(1,f.divide(one,x));
+        const auto p=f.subtract(l,x),q=f.add(l,one);
+        const auto a=f.add(f.divide(f.multiply(f.constant(Rational{BigInt{2}}),f.subtract(f.divide(one,x),one)),p),
+            f.divide(f.constant(Rational{BigInt{5}}),f.multiply(x,q)));
+        const auto result=f.solve(a,one,2);
+        tests.expect(!result && result.failure==RischFailure::RdeMatrixSizeLimit && isRischResourceLimit(result.failure),
+            "a residue-characteristic matrix cap never becomes a no-solution certificate");
+    }
+    {
+        RationalTowerField f{{xs},options};
+        const auto empty=f.solveConstantSpan({},f.constant(Rational{BigInt{1}}));
+        tests.expect(!empty && empty.failure==RischFailure::NoRationalSolution,
+            "an empty constant span is an exact inconsistency, not a matrix-size limit");
+    }
+}
+
+void runNestedAndQuadraticFieldTests(TestRunner& tests) {
+    using namespace symbolic::risch;
+    symbols::SymbolTable symbols;
+    const auto xSymbol = symbols.intern("x"), logSymbol = symbols.intern("l"), expSymbol = symbols.intern("e");
+    RischOptions options;
+    options.maximumHermiteDegree = 32;
+    options.maximumRdeSteps = 262144;
+    options.maximumDifferentialOperations = 262144; // 独立した複数の求解と検証の呼出しで共有する。
+    RationalTowerField field{{xSymbol, logSymbol, expSymbol}, options};
+    const auto one = field.constant(Rational{BigInt{1}}), zero = field.constant(Rational{BigInt{0}});
+    const auto x = field.variable(0), l = field.variable(1), e = field.variable(2);
+    field.setDerivative(1, field.divide(one, x)); field.setDerivative(2, e);
+    const auto reciprocalLog = field.divide(one, l);
+    const auto lowerRhs = field.subtract(reciprocalLog, field.divide(one, field.multiply(x, field.power(l, 2))));
+    const auto lower = field.solve(one, lowerRhs, 2);
+    tests.expect(lower && lower.value->exactVerified && field.equivalent(lower.value->solution, reciprocalLog),
+        "two-level RDE: coefficients in Q(x,log(x)) recover 1/log(x)");
+    const auto input = field.multiply(e, lowerRhs);
+    const auto primitive = field.solve(zero, input, 3);
+    tests.expect(primitive && primitive.value->exactVerified
+            && field.equivalent(primitive.value->solution, field.multiply(e, reciprocalLog)),
+        "two-level rational field: exp(x)/log(x) is recovered from an independent quotient-rule input");
+    if (lower) {
+        const auto tampered = field.add(lower.value->solution, one);
+        tests.expect(!field.equivalent(field.add(field.derivative(tampered), tampered), lowerRhs),
+            "two-level RDE: a changed coefficient fails the exact identity");
+    }
+    const auto quotient = field.divide(field.add(x, l), field.add(one, l));
+    tests.expect(field.equivalent(field.multiply(quotient, field.divide(one, quotient)), one),
+        "lower coefficient field: exact rational arithmetic and inverses compose");
+    RationalTowerField stopped{{xSymbol}, options};
+    (void)stopped.divide(stopped.constant(Rational{BigInt{1}}), stopped.constant(Rational{BigInt{0}}));
+    tests.expect(stopped.failure() == RischFailure::ZeroDenominator,
+        "tower field: zero denominator stops without producing an inverse");
+    RischOptions limited = options; limited.maximumRdeSteps = 0;
+    RationalTowerField budgeted{{xSymbol}, limited};
+    const auto budgetStop = budgeted.solve(budgeted.constant(Rational{BigInt{0}}), budgeted.variable(0), 1);
+    tests.expect(!budgetStop && budgetStop.failure == RischFailure::RdeStepLimit,
+        "tower RDE: a zero work budget is reported explicitly");
+
+    const auto p = polynomial({1, 1, 0, 1});
+    QuadraticDifferentialField quadratic{p, options};
+    const QuadraticDifferentialElement y{{}, rationalFunction({1})};
+    tests.expect(quadratic.valid() && quadratic.equivalent(quadratic.multiply(y, y), {{p, polynomial({1})}, {}}),
+        "quadratic differential field: the relation y^2=P(x) is exact");
+    const QuadraticDifferentialElement h{rationalFunction({0, 1}), rationalFunction({1})};
+    const auto inverse = quadratic.inverse(h);
+    tests.expect(inverse && quadratic.equivalent(quadratic.multiply(h, *inverse), {rationalFunction({1}), {}}),
+        "quadratic differential field: the norm supplies an exact inverse");
+    const RationalFunction expectedDerivative{polynomial({1, 0, 3}), scale(p, 2)};
+    tests.expect(quadratic.equivalent(quadratic.derivative(y), {{}, expectedDerivative}),
+        "quadratic differential field: implicit differentiation yields Dy=P'/2P*y");
+    const QuadraticDifferentialElement derivativeInput{{},
+        {polynomial({-1, -1, 3, 1}), scale(multiply(p, polynomial({1, 2, 1})), 2)}};
+    auto reduced = quadratic.integrate(derivativeInput);
+    tests.expect(reduced && reduced.value->exactVerified
+            && equivalentRationalFunctions(reduced.value->radicalPrimitive, rationalFunction({1}, {1, 1}))
+            && quadratic.verify(derivativeInput, *reduced.value),
+        "quadratic integral: a cubic radicand and repeated rational denominator recover y/(x+1)");
+    if (reduced) {
+        reduced.value->radicalPrimitive = addRationalFunctionsExact(reduced.value->radicalPrimitive, rationalFunction({1}));
+        tests.expect(!quadratic.verify(derivativeInput, *reduced.value),
+            "quadratic integral: a changed primitive fails its certificate");
+    }
+    bool generatedPassed = true;
+    for (const auto& radicand : {polynomial({1, 1, 0, 1}), polynomial({1, 1, 0, 0, 1}), polynomial({1, 1, 0, 0, 0, 0, 1})}) {
+        const QuadraticDifferentialField generated{radicand, options};
+        for (std::size_t power = 1; power <= 3; ++power) {
+            const RationalFunction b{polynomial({1, 1, 1}), powerRationalPolynomialExact(polynomial({1, 1}), power)};
+            const RationalFunction a{differentiateRationalPolynomialExact(radicand), scale(radicand, 2)};
+            const QuadraticDifferentialElement f{{}, addRationalFunctionsExact(differentiateRationalFunctionExact(b), multiplyRationalFunctionsExact(a, b))};
+            const auto result = generated.integrate(f);
+            generatedPassed = generatedPassed && result && result.value->exactVerified
+                && equivalentRationalFunctions(result.value->radicalPrimitive, b) && generated.verify(f, *result.value);
+        }
+    }
+    tests.expect(generatedPassed, "quadratic integral: nine independently constructed rational-coefficient derivatives close exactly");
+    const QuadraticDifferentialField quartic{polynomial({1, 1, 0, 0, 1}), options};
+    const auto inverted = quartic.inverse(h);
+    const auto logarithmicInput = inverted ? quartic.multiply(quartic.derivative(h), *inverted) : QuadraticDifferentialElement{};
+    const auto logarithmic = quartic.integrate(logarithmicInput);
+    tests.expect(logarithmic && logarithmic.value->exactVerified && !logarithmic.value->logarithmicPart.empty()
+            && quartic.verify(logarithmicInput, *logarithmic.value),
+        "quadratic integral: a logarithmic primitive over a quartic radicand is certified");
+    tests.expect(!QuadraticDifferentialField{polynomial({1, 2, 1}), options}.valid(),
+        "quadratic differential field: a square radicand is rejected as a reducible extension");
+    tests.expect(!quadratic.inverse({}).has_value(), "quadratic differential field: zero has no inverse");
+    const QuadraticDifferentialField workLimited{p, limited};
+    const auto algebraicStop = workLimited.integrate(derivativeInput);
+    tests.expect(!algebraicStop && algebraicStop.failure == RischFailure::RdeStepLimit,
+        "quadratic integral: the RDE work budget bounds reduction");
+}
+
+void runGeneralTowerAndAlgebraicTests(TestRunner& tests) {
+    using namespace symbolic::risch;
+    symbols::SymbolTable symbols;
+    const auto xs=symbols.intern("x"),ls=symbols.intern("l"),es=symbols.intern("e");
+    RischOptions options; options.maximumRdeSteps=262144; options.maximumDifferentialOperations=262144;
+    RationalTowerField field{{xs,ls,es},options};
+    const auto one=field.constant(Rational{BigInt{1}}),zero=field.constant(Rational{BigInt{0}});
+    const auto x=field.variable(0),l=field.variable(1),e=field.variable(2);
+    field.setDerivative(1,field.divide(one,x)); field.setDerivative(2,e);
+    const auto factor=field.add(field.add(one,l),e),df=field.add(field.divide(one,x),e);
+    const auto input=field.subtract(zero,field.divide(df,field.power(factor,2)));
+    auto reduced=field.hermiteReduce(input,3);
+    tests.expect(reduced && reduced.value->exactVerified && reduced.value->normalPowerSteps==1
+        && reduced.value->remainder.numerator.isZero()
+        && field.equivalent(reduced.value->rationalPart,field.divide(one,factor)),
+        "tower Hermite: a normal repeated pole over Q(x,log(x)) is lowered exactly");
+    const auto logarithmic=field.hermiteReduce(field.divide(df,factor),3);
+    tests.expect(logarithmic && logarithmic.value->logarithmicPart.size()==1
+        && logarithmic.value->logarithmicPart[0].coefficient==Rational{BigInt{1}}
+        && logarithmic.value->remainder.numerator.isZero(),
+        "tower residue: a constant differential residue yields one logarithm over the lower field");
+    if(logarithmic) {
+        auto changed=*logarithmic.value; changed.logarithmicPart[0].coefficient=Rational{BigInt{2}};
+        tests.expect(!field.verifyHermiteReduction(field.divide(df,factor),changed),
+            "tower residue: an altered logarithmic certificate is rejected");
+    }
+    const auto residual=field.hermiteReduce(field.divide(one,factor),3);
+    tests.expect(residual && residual.value->logarithmicPart.empty()
+        && !residual.value->remainder.numerator.isZero(),
+        "tower residue: a varying residue stays explicit without a non-elementarity claim");
+    const auto high=field.add(field.power(l,8),field.divide(field.multiply(field.constant(Rational{BigInt{8}}),field.power(l,7)),x));
+    const auto highRde=field.solve(one,high,2);
+    tests.expect(highRde && field.equivalent(highRde.value->solution,field.power(l,8)),
+        "tower polynomial RDE: degree-eight Log coefficients recurse into complete Q(x) equations");
+
+    // 独立した各証明の種類ごとに，新しい予算を使う。
+    RationalTowerField bounds{{xs,ls},options};
+    const auto bOne=bounds.constant(Rational{BigInt{1}}),bX=bounds.variable(0),bL=bounds.variable(1);
+    bounds.setDerivative(1,bounds.divide(bOne,bX));
+    const auto bFactor=bounds.add(bOne,bL),den=bounds.power(bFactor,2);
+    const auto rhs=bounds.subtract(bounds.divide(bL,den),bounds.divide(bounds.constant(Rational{BigInt{2}}),bounds.multiply(bX,bounds.power(bFactor,3))));
+    const auto bound=bounds.boundNormalDenominator(bL,rhs,2);
+    tests.expect(bound && bound.value->exactVerified && bounds.equivalent(bound.value->denominator,den)
+        && bound.value->upperDegreeBound==std::optional<std::size_t>{0},
+        "tower RDE: normal valuations and a dominating leading term certify the denominator and upper degree");
+    const auto boundedSolution=bounds.solve(bL,rhs,2);
+    tests.expect(boundedSolution && boundedSolution.value->normalDenominator.has_value()
+        && boundedSolution.value->upperDegreeBound==std::optional<std::size_t>{0}
+        && bounds.equivalent(boundedSolution.value->solution,bounds.divide(bOne,den)),
+        "tower RDE: the proved normal denominator is used by the exact linear system");
+    RationalTowerField special{{xs,es},options};
+    special.setDerivative(1,special.variable(1));
+    const auto specialBound=special.boundNormalDenominator(special.constant(Rational{BigInt{1}}),
+        special.divide(special.constant(Rational{BigInt{1}}),special.variable(1)),2);
+    tests.expect(!specialBound && specialBound.failure==RischFailure::NonNormalDifferentialFactor,
+        "tower RDE: a special exponential pole is excluded from the normal denominator proof");
+
+    const auto p=polynomial({1,1,0,1});
+    bool radicalGrid=true;
+    for(std::size_t m=3;m<=8;++m) {
+        std::vector<RationalFunction> relation(m+1); relation[0]={scale(p,-1),polynomial({1})}; relation[m]=rationalFunction({1});
+        AlgebraicDifferentialField algebraic{relation,options};
+        const RationalFunction h{polynomial({1,1}),polynomial({1,0,1})};
+        for(std::size_t j=1;j<m;++j) {
+            AlgebraicDifferentialElement target; target.coefficients.resize(j+1); target.coefficients[j]=h;
+            const RationalFunction delta{scale(differentiateRationalPolynomialExact(p),static_cast<std::int64_t>(j)),scale(p,static_cast<std::int64_t>(m))};
+            AlgebraicDifferentialElement rhsElement;rhsElement.coefficients.resize(j+1);
+            rhsElement.coefficients[j]=addRationalFunctionsExact(differentiateRationalFunctionExact(h),multiplyRationalFunctionsExact(delta,h));
+            const auto solution=algebraic.solve({},rhsElement);
+            radicalGrid=radicalGrid && algebraic.valid() && solution && algebraic.equivalent(*solution.value,target);
+        }
+    }
+    tests.expect(radicalGrid,"algebraic RDE: twenty-seven independent pure-radical coordinates of degrees three through eight close exactly");
+
+    // 二項式y^m=P(x)だけでなく，非二項式p(x,y)=y^3-x*y-1を扱う。
+    AlgebraicDifferentialField cubic{{rationalFunction({-1}),rationalFunction({0,-1}),{},rationalFunction({1})},options};
+    const auto y=cubic.generator(),cx=cubic.constant(rationalFunction({0,1})),cOne=cubic.constant(rationalFunction({1}));
+    const auto y2=cubic.multiply(y,y),y3=cubic.multiply(y2,y);
+    tests.expect(cubic.valid() && cubic.equivalent(y3,cubic.add(cubic.multiply(cx,y),cOne)),
+        "general algebraic relation: reduction modulo y^3-x*y-1 is exact");
+    const auto inverseY=cubic.inverse(y);
+    tests.expect(inverseY && cubic.equivalent(*inverseY,cubic.add(y2,cubic.constant(rationalFunction({0,-1})))),
+        "general algebraic relation: Euclid proves y^-1=y^2-x");
+    const auto py=cubic.add(cubic.multiply(cubic.constant(rationalFunction({3})),y2),cubic.constant(rationalFunction({0,-1})));
+    const auto inversePy=cubic.inverse(py);
+    tests.expect(inversePy && cubic.equivalent(cubic.derivative(y),cubic.multiply(y,*inversePy)),
+        "general algebraic relation: Dy=-p_x/p_y agrees with an independently formed implicit derivative");
+    const auto h=cubic.multiply(y,cubic.constant(rationalFunction({1},{1,1})));
+    const auto inputGeneral=cubic.derivative(h);
+    const auto solutionGeneral=cubic.solve({},inputGeneral);
+    tests.expect(solutionGeneral && cubic.equivalent(*solutionGeneral.value,h),
+        "general algebraic relation: a coupled rational candidate is exactly certified");
+    if(solutionGeneral)tests.expect(!cubic.equivalent(cubic.derivative(cubic.add(*solutionGeneral.value,y)),inputGeneral),
+        "general algebraic relation: a changed primitive cannot pass the derivative identity");
+    AlgebraicDifferentialField nonreduced{{rationalFunction({0,0,1}),{},rationalFunction({0,-2}),{},rationalFunction({1})},options};
+    tests.expect(!nonreduced.valid(),"general algebraic relation: a repeated relation with noninvertible p_y is rejected");
+    AlgebraicDifferentialField product{{rationalFunction({-1}),{},rationalFunction({1})},options};
+    tests.expect(product.valid() && !product.inverse(product.add(product.generator(),product.constant(rationalFunction({-1})))),
+        "square-free quotient algebra: a zero divisor is never assigned an inverse");
+    RischOptions limited=options;limited.maximumRdeSteps=0;
+    AlgebraicDifferentialField stopped{{{scale(p,-1),polynomial({1})},{},{},rationalFunction({1})},limited};
+    AlgebraicDifferentialElement budgetInput;budgetInput.coefficients.resize(2);budgetInput.coefficients[1]=rationalFunction({1});
+    const auto budgetResult=stopped.solve({},budgetInput);
+    tests.expect(!budgetResult && budgetResult.failure==RischFailure::RdeStepLimit,
+        "general algebraic RDE: a work limit is reported separately from unsupported or non-elementary cases");
+}
+
 void runSharedPolynomialKernelTests(TestRunner& tests) {
     const RationalPolynomial value = polynomial({1, 2, 3});
     tests.expect(
@@ -182,7 +511,7 @@ void runLrtTests(TestRunner& tests) {
                 polynomial({-3, 1})),
         "Risch LRT: handles a constant residue equation for a linear pole");
 
-    // D=(x^2-1)(x^2-4), residues 1 at +/-1 and 2 at +/-2.
+    // D=(x^2-1)(x^2-4)で，+/-1の留数は1，+/-2の留数は2。
     const symbolic::risch::RationalFunction grouped{
         polynomial({0, -12, 0, 6}),
         polynomial({4, 0, -5, 0, 1})};
@@ -351,6 +680,181 @@ void runTowerRecognizerTests(TestRunner& tests) {
             == symbolic::risch::DifferentialTowerRecognitionStatus::ResourceLimit
             && limited.tower.depth() == 1,
         "Risch tower recognizer: reports its depth boundary without discarding lower levels");
+
+    const auto expScaled = [&](const Rational& scale) {
+        return expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Exp), {
+            expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Multiply), {
+                expression::Expr{numeric::Number{scale}}, expression::Expr{x}})});
+    };
+    const auto commensurate = symbolic::risch::recognizeDifferentialTower(
+        expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Add), {
+            expScaled(Rational{BigInt{2}}), expScaled(Rational{BigInt{3}}),
+            expScaled(Rational{BigInt{-1}})}), x, symbols, builtins, mathRegistry, angles);
+    tests.expect(commensurate.complete() && commensurate.tower.depth() == 1,
+        "Risch tower: merges commensurate positive and negative exponents without an existing base generator");
+    const auto fractional = symbolic::risch::recognizeDifferentialTower(
+        expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Add), {
+            expScaled(Rational{BigInt{1}, BigInt{2}}), expScaled(Rational{BigInt{1}})}),
+        x, symbols, builtins, mathRegistry, angles);
+    tests.expect(fractional.complete() && fractional.tower.depth() == 1,
+        "Risch tower: uses a common exact Rational exponent without a fractional generator power");
+    const auto differentArguments = symbolic::risch::recognizeDifferentialTower(
+        expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Add), {
+            expScaled(Rational{BigInt{1}}), expression::Expr::call(
+                builtins.symbol(evaluation::BuiltinId::Exp), {
+                    expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Power), {
+                        expression::Expr{x}, expression::Expr{numeric::Number{BigInt{2}}}})})}),
+        x, symbols, builtins, mathRegistry, angles);
+    tests.expect(differentArguments.complete() && differentArguments.tower.depth() == 2,
+        "Risch tower: does not merge unrelated x and x-squared exponential arguments");
+}
+
+[[nodiscard]] symbolic::risch::DifferentialPolynomial multiplyDifferentialForTest(
+    const symbolic::risch::DifferentialPolynomial& lhs,
+    const symbolic::risch::DifferentialPolynomial& rhs) {
+    std::vector<symbolic::risch::RationalFunction> coefficients(lhs.degree() + rhs.degree() + 1);
+    for (std::size_t i = 0; i <= lhs.degree(); ++i)
+        for (std::size_t j = 0; j <= rhs.degree(); ++j)
+            coefficients[i + j] = symbolic::risch::addRationalFunctionsExact(
+                coefficients[i + j], symbolic::risch::multiplyRationalFunctionsExact(
+                    lhs.coefficient(i), rhs.coefficient(j)));
+    return symbolic::risch::DifferentialPolynomial{std::move(coefficients)};
+}
+
+[[nodiscard]] symbolic::risch::DifferentialPolynomial subtractDifferentialForTest(
+    const symbolic::risch::DifferentialPolynomial& lhs,
+    const symbolic::risch::DifferentialPolynomial& rhs) {
+    std::vector<symbolic::risch::RationalFunction> coefficients(
+        std::max(lhs.coefficients().size(), rhs.coefficients().size()));
+    for (std::size_t i = 0; i < coefficients.size(); ++i)
+        coefficients[i] = symbolic::risch::subtractRationalFunctionsExact(
+            lhs.coefficient(i), rhs.coefficient(i));
+    return symbolic::risch::DifferentialPolynomial{std::move(coefficients)};
+}
+
+void runExponentialRationalTests(TestRunner& tests) {
+    using namespace symbolic::risch;
+    const RationalPolynomial unluckyCommon{{Rational{BigInt{1}}, Rational{}, Rational{}, Rational{},
+        Rational{BigInt{2147483647}}}};
+    const auto unluckyGcd = gcdRationalPolynomialsMonic(
+        multiplyRationalPolynomialsExact(unluckyCommon, polynomial({1, 1})),
+        multiplyRationalPolynomialsExact(unluckyCommon, polynomial({1, 0, 1})));
+    tests.expect(unluckyGcd.coefficients()
+            == monicRationalPolynomialExact(unluckyCommon).coefficients(),
+        "Risch coefficient gcd: an unlucky modular leading coefficient cannot falsely certify coprimality");
+    const RationalPolynomial rationalCommon{{Rational{BigInt{1}, BigInt{7}}, Rational{},
+        Rational{BigInt{2}, BigInt{9}}, Rational{}, Rational{BigInt{3}, BigInt{11}}}};
+    const auto rationalGcd = gcdRationalPolynomialsMonic(
+        multiplyRationalPolynomialsExact(rationalCommon, polynomial({1, 1})),
+        multiplyRationalPolynomialsExact(rationalCommon, polynomial({3, 0, 1})));
+    tests.expect(rationalGcd.coefficients()
+            == monicRationalPolynomialExact(rationalCommon).coefficients(),
+        "Risch coefficient gcd: primitive integer remainders preserve Rational polynomial factors");
+    const DifferentialPolynomial oneT{{rationalFunction({1})}};
+    const DifferentialPolynomial t{{rationalFunction({0}), rationalFunction({1})}};
+    const DifferentialPolynomial shifted{{rationalFunction({0, 1}), rationalFunction({1})}};
+    const std::vector<DifferentialPolynomial> denominators{
+        shifted,
+        DifferentialPolynomial{{rationalFunction({1}), rationalFunction({0, 1}), rationalFunction({1})}},
+        multiplyDifferentialForTest(shifted,
+            DifferentialPolynomial{{rationalFunction({1, 1}), rationalFunction({1})}}),
+        multiplyDifferentialForTest(t, shifted)};
+    const std::vector<DifferentialPolynomial> numerators{
+        DifferentialPolynomial{{rationalFunction({1, 1}), rationalFunction({1})}},
+        DifferentialPolynomial{{rationalFunction({0, 1}), rationalFunction({1}), rationalFunction({1})}}};
+    bool generatedVerified = true;
+    std::size_t generatedCount = 0;
+    for (const RationalFunction& coefficient : {rationalFunction({1}), rationalFunction({0, 2})}) {
+        const DifferentialDerivation derivation{DifferentialExtensionKind::Exponential, coefficient};
+        for (const DifferentialPolynomial& denominator : denominators) {
+            DifferentialPolynomial power = oneT;
+            for (std::size_t multiplicity = 1; multiplicity <= 3; ++multiplicity) {
+                power = multiplyDifferentialForTest(power, denominator);
+                for (const DifferentialPolynomial& numerator : numerators) {
+                    // 入力は，有理簡約の検証器を使わず，独立した公開の微分演算で生成する。
+                    const auto dn = differentiateDifferentialPolynomial(numerator, derivation);
+                    const auto dd = differentiateDifferentialPolynomial(power, derivation);
+                    if (!dn || !dd) {
+                        generatedVerified = false;
+                        continue;
+                    }
+                    const DifferentialRationalFunction input{
+                        subtractDifferentialForTest(
+                            multiplyDifferentialForTest(*dn.value, power),
+                            multiplyDifferentialForTest(numerator, *dd.value)),
+                        multiplyDifferentialForTest(power, power)};
+                    const auto reduced = reduceExponentialRationalFunction(input, coefficient);
+                    generatedVerified = generatedVerified && reduced
+                        && reduced.value->exactVerified && reduced.value->residualPart.empty()
+                        && verifyExponentialRationalReduction(input, coefficient, *reduced.value);
+                    ++generatedCount;
+                }
+            }
+        }
+    }
+    tests.expect(generatedVerified && generatedCount == 48,
+        "Risch exponential rational: certifies 48 generated rational primitives with repeated and mixed poles");
+
+    const DifferentialRationalFunction quadratic{
+        t, DifferentialPolynomial{{rationalFunction({1}), rationalFunction({1}), rationalFunction({1})}}};
+    const auto constantField = reduceExponentialRationalFunction(quadratic, rationalFunction({1}));
+    tests.expect(constantField && constantField.value->exactVerified
+        && constantField.value->residualPart.empty()
+        && constantField.value->constantFieldIntegrals.size() == 1,
+        "Risch exponential rational: certifies the exact Q(t) substitution for an irreducible quadratic residue");
+
+    const DifferentialRationalFunction shiftedQuadratic{
+        DifferentialPolynomial{{rationalFunction({1}), rationalFunction({1})}},
+        DifferentialPolynomial{{rationalFunction({1, 0, 1}), rationalFunction({0, 2}), rationalFunction({1})}}};
+    const auto quadraticShift = reduceExponentialRationalFunction(shiftedQuadratic, rationalFunction({1}));
+    tests.expect(quadraticShift && quadraticShift.value->exactVerified
+        && quadraticShift.value->residualPart.empty()
+        && quadraticShift.value->constantFieldIntegrals.size() == 1,
+        "Risch exponential rational: recognizes a shifted quadratic in expanded x-dependent form");
+
+    // x依存の因子の中の，異なる有理対数留数。標本化は定数を候補にし，
+    // 係数体の最大公約数が各候補を証明する。
+    const DifferentialPolynomial other{{rationalFunction({1, 2}), rationalFunction({1})}};
+    const DifferentialDerivation derivation{DifferentialExtensionKind::Exponential, rationalFunction({1})};
+    const auto dFirst = differentiateDifferentialPolynomial(shifted, derivation);
+    const auto dOther = differentiateDifferentialPolynomial(other, derivation);
+    auto firstNumerator = *dFirst.value;
+    auto secondNumerator = *dOther.value;
+    std::vector<RationalFunction> firstCoefficients, secondCoefficients;
+    for (const auto& coefficient : firstNumerator.coefficients())
+        firstCoefficients.push_back(multiplyRationalFunctionsExact(coefficient,
+            RationalFunction{RationalPolynomial{{Rational{BigInt{123}, BigInt{127}}}}, polynomial({1})}));
+    for (const auto& coefficient : secondNumerator.coefficients())
+        secondCoefficients.push_back(multiplyRationalFunctionsExact(coefficient,
+            RationalFunction{RationalPolynomial{{Rational{BigInt{-89}, BigInt{97}}}}, polynomial({1})}));
+    const DifferentialRationalFunction distinctLogs{
+        subtractDifferentialForTest(
+            multiplyDifferentialForTest(DifferentialPolynomial{std::move(firstCoefficients)}, other),
+            multiplyDifferentialForTest(DifferentialPolynomial{std::move(secondCoefficients)}, shifted)),
+        multiplyDifferentialForTest(shifted, other)};
+    auto logs = reduceExponentialRationalFunction(distinctLogs, rationalFunction({1}));
+    tests.expect(logs && logs.value->exactVerified && logs.value->residualPart.empty()
+        && logs.value->logarithmicPart.size() == 2,
+        "Risch exponential rational: separates distinct large Rational residues over Q(x) exactly");
+    if (logs && !logs.value->logarithmicPart.empty()) {
+        logs.value->logarithmicPart[0].coefficient += Rational{BigInt{1}};
+        tests.expect(!verifyExponentialRationalReduction(distinctLogs, rationalFunction({1}), *logs.value),
+            "Risch exponential rational: rejects a tampered logarithmic residue certificate");
+    }
+
+    const auto unresolved = reduceExponentialRationalFunction({oneT, shifted}, rationalFunction({1}));
+    tests.expect(unresolved && unresolved.value->exactVerified && !unresolved.value->residualPart.empty(),
+        "Risch exponential rational: retains an unproved x-dependent residue without a non-elementarity claim");
+    RischOptions limited;
+    limited.maximumHermiteDegree = 1;
+    const auto degreeStop = reduceExponentialRationalFunction(quadratic, rationalFunction({1}), limited);
+    tests.expect(!degreeStop && degreeStop.failure == RischFailure::DegreeLimit,
+        "Risch exponential rational: checks the input degree before coefficient-field expansion");
+    limited = RischOptions{};
+    limited.maximumDifferentialOperations = 1;
+    const auto workStop = reduceExponentialRationalFunction(quadratic, rationalFunction({1}), limited);
+    tests.expect(!workStop && workStop.failure == RischFailure::DifferentialOperationLimit,
+        "Risch exponential rational: terminates with an explicit differential work limit");
 }
 
 void runDifferentialReductionTests(TestRunner& tests) {
@@ -610,6 +1114,10 @@ void runRischCoreTests(TestRunner& tests) {
     runTowerRecognizerTests(tests);
     runDifferentialReductionTests(tests);
     runRationalDifferentialEquationTests(tests);
+    runExponentialRationalTests(tests);
+    runNestedAndQuadraticFieldTests(tests);
+    runGeneralTowerAndAlgebraicTests(tests);
+    runCertifiedTowerRdeBoundaryTests(tests);
 }
 
 } // namespace mmcal::tests

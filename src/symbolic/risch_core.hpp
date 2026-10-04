@@ -27,6 +27,10 @@ struct RischOptions final {
     std::size_t maximumRdeSteps = 4096;
     std::size_t maximumRdeResidueCandidates = 200000;
     std::size_t maximumRdeIntegerResidue = 64;
+    // 多段係数体の有限ansatz。失敗は非初等性の証明ではない。
+    std::size_t maximumTowerAnsatzDegree = 4;
+    std::size_t maximumTowerDenominatorCandidates = 8;
+    std::size_t maximumAlgebraicDegree = 8;
 };
 
 enum class RischFailure {
@@ -51,6 +55,24 @@ enum class RischFailure {
     UnsupportedExtension,
     NoRationalSolution
 };
+
+[[nodiscard]] constexpr bool isRischResourceLimit(RischFailure failure) noexcept {
+    switch (failure) {
+    case RischFailure::DegreeLimit:
+    case RischFailure::TowerDepthLimit:
+    case RischFailure::SubresultantStepLimit:
+    case RischFailure::MatrixSizeLimit:
+    case RischFailure::CoefficientCountLimit:
+    case RischFailure::IntermediateBitLimit:
+    case RischFailure::DifferentialOperationLimit:
+    case RischFailure::RdeMatrixSizeLimit:
+    case RischFailure::RdeStepLimit:
+    case RischFailure::ResidueSearchLimit:
+        return true;
+    default:
+        return false;
+    }
+}
 
 template <class Value>
 struct RischStageResult final {
@@ -144,7 +166,7 @@ struct HermitePowerReduction final {
 };
 
 struct RationalHermiteReduction final {
-    // input = D(rationalPart) + squareFreePart。
+    // 簡約の分解：input=D(rationalPart)+squareFreePart。
     RationalFunction rationalPart;
     RationalFunction squareFreePart;
     bool exactVerified = false;
@@ -205,7 +227,7 @@ struct RischResult final {
     bool exactVerified = false;
 };
 
-// 現行積分器から移植した square-free power Hermite step。
+// 現行積分器から移植した，平方因子を持たない因子の冪に対するHermite簡約。
 [[nodiscard]] RischStageResult<HermitePowerReduction> hermiteReduceSquareFreePower(
     RationalPolynomial numerator,
     const RationalPolynomial& squareFreeFactor,
@@ -221,7 +243,7 @@ struct RischResult final {
     const RationalFunction& input,
     const RationalHermiteReduction& reduction);
 
-// Lazard-Rioboo-Trager: resultant と subresultant PRS から algebraic residue を
+// Lazard-Rioboo-Trager法。終結式と部分終結式の多項式剰余列から代数的な留数を
 // compact に構成し、Q[z]/(residuePolynomial) 上の整除で証明する。
 [[nodiscard]] RischStageResult<LrtResult> lazardRiobooTrager(
     const RationalFunction& properSquareFreePart,

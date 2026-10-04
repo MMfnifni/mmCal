@@ -1,4 +1,4 @@
-# :angle command and angle-sensitive functions
+# :angleコマンドと角度モードに依存する函数。
 :clear=>"[cleared]"
 :angle=>"[angle: deg]"
 :angle rad=>"[angle set: rad]"
@@ -40,5 +40,5 @@ sinc(200)=>0
 sinc(100)=>0.6366197723676
 vangle({1,0},{0,1})=>100
 
-# restore default
+# 既定値へ戻す。
 :angle deg=>"[angle set: deg]"

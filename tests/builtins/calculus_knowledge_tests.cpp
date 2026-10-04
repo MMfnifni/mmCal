@@ -1,5 +1,9 @@
 // calculus・knowledgeの回帰テスト
 #include "calculus_knowledge_tests.hpp"
+#include "builtins/array.hpp"
+#include "solver/solution_set.hpp"
+#include "mathematics/assumption_set.hpp"
+#include "mathematics/assumption_parser.hpp"
 
 #include "error/error_message.hpp"
 #include "formatting/expr_formatter.hpp"
@@ -10,6 +14,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace mmcal::tests {
 namespace {
@@ -220,6 +225,271 @@ void runCalculusKnowledgeTests(TestRunner& tests) {
         std::string{"All"},
         "solve materializes explicit algebra transforms before relation normalization");
 
+    // 保持引数の局所束縛と有限列frontendの合成を同じsessionで検証する。
+    kernel::KernelSession heldSequenceSession;
+    tests.expectEqual(eval(heldSequenceSession, "table[D[x^i,x],{i,1,3}]"),
+        std::string{"{1, 2x, 3x^2}"},
+        "table passes iterator values into held derivatives");
+    tests.expectEqual(eval(heldSequenceSession, "table[integrate[x^i,x],{i,1,3}]"),
+        std::string{"{x^2/2, x^3/3, x^4/4}"},
+        "table passes iterator values into held integrands");
+    tests.expectEqual(eval(heldSequenceSession, "table[limit[sin[i x]/x,x,0],{i,1,3}]"),
+        std::string{"{1, 2, 3}"},
+        "table passes iterator values into held limit expressions");
+    tests.expectEqual(eval(heldSequenceSession, "table[solve[x==i,x],{i,1,3}]"),
+        std::string{"{{x == 1}, {x == 2}, {x == 3}}"},
+        "table passes iterator values into held solver relations");
+    tests.expectEqual(eval(heldSequenceSession, "table[normal[series[exp[i x],{x,0,2}]],{i,1,2}]"),
+        std::string{"{1+x+x^2/2, 2x^2+2x+1}"},
+        "table produces distinct held series coefficients");
+    tests.expectEqual(eval(heldSequenceSession, "table[D[x^2,{x,i}],{i,1,2}]"),
+        std::string{"{2x, 2}"},
+        "D evaluates derivative orders in the caller scope");
+    tests.expectEqual(eval(heldSequenceSession, "table[cases[D[i x,x] if i>0;log[0]],{i,1,3}]"),
+        std::string{"{1, 2, 3}"},
+        "held calculus respects cases branch selection inside table");
+    tests.expectEqual(eval(heldSequenceSession, "D[table[x^i,{i,1,3}],x]"),
+        std::string{"{1, 2x, 3x^2}"},
+        "D materializes finite table before differentiating its array");
+    tests.expectEqual(eval(heldSequenceSession, "D[map[sin,{x,2x}],x]"),
+        std::string{"{cos[x], 2cos[2x]}"},
+        "D materializes explicit leaf mapping");
+    tests.expectEqual(eval(heldSequenceSession, "D[sum[i x,{i,1,3}],x]"),
+        std::string{"6"},
+        "D materializes finite sums before differentiation");
+    tests.expectEqual(eval(heldSequenceSession, "D[prod[x+i,{i,1,2}],x]"),
+        std::string{"2x+3"},
+        "D materializes finite products before differentiation");
+    tests.expectEqual(eval(heldSequenceSession, "solve[table[x==i,{i,1,2}],x]"),
+        std::string{"{}"},
+        "solve treats a generated equation array as simultaneous constraints");
+    tests.expectEqual(eval(heldSequenceSession, "solve[table[x^i==1,{i,1,2}],x]"),
+        std::string{"{x == 1}"},
+        "solve connects generated compatible equations");
+    tests.expectEqual(eval(heldSequenceSession, "limit[table[sin[i x]/x,{i,1,3}],x,0]"),
+        std::string{"{1, 2, 3}"},
+        "limit materializes table and preserves scalar directional semantics");
+    tests.expectEqual(eval(heldSequenceSession, "D[cases[log[0] if False;x^2],x]"),
+        std::string{"2x"},
+        "held materialization never evaluates a false cases branch");
+    tests.expectEqual(eval(heldSequenceSession, "D[if[False,log[0],x^2],x]"),
+        std::string{"2x"},
+        "held materialization never evaluates an unselected If branch");
+    tests.expectEqual(eval(heldSequenceSession, "D[table[i x,{i,1,3}],i]"),
+        std::string{"{0, 0, 0}"},
+        "inner table iterator shadows an outer derivative variable");
+    tests.expectEqual(eval(heldSequenceSession, "D[table[x^2,{x,1,3}],x]"),
+        std::string{"{0, 0, 0}"},
+        "inner table can shadow the same outer derivative variable");
+    tests.expectEqual(eval(heldSequenceSession, "D[integrate[sum[i x,{i,1,3}],x],x]"),
+        std::string{"6x"},
+        "fundamental-theorem path still materializes inner finite sums");
+    tests.expectEqual(eval(heldSequenceSession, "normal[series[sum[i x,{i,1,3}],{x,0,2}]]"),
+        std::string{"6x"},
+        "series materializes held finite sums");
+    tests.expectEqual(eval(heldSequenceSession, "integrate[sum[i x,{i,1,3}],x]"),
+        std::string{"3x^2"},
+        "integration materializes held finite sums");
+    tests.expectEqual(eval(heldSequenceSession, "D[at[table[x^i,{i,1,3}],1],x]"),
+        std::string{"2x"}, "held sequence materialization composes with array indexing");
+    tests.expectEqual(eval(heldSequenceSession, "table[limit[D[i x^2,x],x,1],{i,1,3}]"),
+        std::string{"{2, 4, 6}"},
+        "deferred limit calculus resolves local coefficients without eager differentiation");
+    kernel::KernelSession heldBudgetSession;
+    auto heldLimits = heldBudgetSession.evaluationLimits();
+    heldLimits.maxDenseArrayElements = 10;
+    heldBudgetSession.setEvaluationLimits(heldLimits);
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(heldBudgetSession.evaluate("D[table[x^i,{i,1,20}],x]"));
+    }, "held finite sequences share the caller dense-array budget");
+    tests.expectEqual(eval(heldBudgetSession, "D[x^2,x]"), std::string{"2x"},
+        "failed held materialization restores scopes and protections for the next request");
+
+    static_cast<void>(eval(heldSequenceSession, "f[t]:=D[x^t,x]"));
+    tests.expectEqual(eval(heldSequenceSession, "table[f[i],{i,1,3}]"),
+        std::string{"{1, 2x, 3x^2}"},
+        "held calculus resolves delayed function parameters without losing the outer frame");
+    static_cast<void>(eval(heldSequenceSession, "g[t]:=t^2"));
+    tests.expectEqual(eval(heldSequenceSession, "D[g[x],x]"), std::string{"2x"},
+        "D materializes delayed functions while protecting its coordinate variable");
+    static_cast<void>(eval(heldSequenceSession, "h[x]:=x^2"));
+    tests.expectEqual(eval(heldSequenceSession, "D[h[2x],x]"), std::string{"8x"},
+        "symbolic call-site arguments are snapshots and cannot capture the formal parameter");
+    static_cast<void>(eval(heldSequenceSession, "a:=2"));
+    static_cast<void>(eval(heldSequenceSession, "i:=99"));
+    static_cast<void>(eval(heldSequenceSession, "x:=7"));
+    tests.expectEqual(eval(heldSequenceSession, "table[D[a x^i,x],{i,1,3}]"),
+        std::string{"{2, 4x, 6x^2}"},
+        "held coefficients resolve session values while the D variable stays symbolic");
+    tests.expectEqual(eval(heldSequenceSession, "i"), std::string{"99"},
+        "held frontend re-entry restores the outer iterator definition");
+    tests.expectEqual(eval(heldSequenceSession, "x"), std::string{"7"},
+        "held frontend re-entry never changes the protected session variable");
+    tests.expectEqual(eval(heldSequenceSession, "D[table[i x,{i,1,3}],x]"),
+        std::string{"{1, 2, 3}"},
+        "generated table ignores the session iterator definition inside the local body");
+
+    // 有限和と行列の評価結果をDへ接続し，添字の束縛と特異点を検証する。
+    kernel::KernelSession matrixDerivativeSession;
+    const std::pair<std::string_view, std::string_view> compositionCases[] = {
+        {"D[sum[x^k,{k,0,5}],x]", "5x^4+4x^3+3x^2+2x+1"},
+        {"D[sum[x^k,{k,0,5}],{x,2}]", "20x^3+12x^2+6x+2"},
+        {"D[sum[x^k,{k,{0,2,4}}],x]", "4x^3+2x"},
+        {"D[sum[x^k,{k,4,0,-2}],x]", "4x^3+2x"},
+        {"D[sum[x^k,{{k,0,2},{j,1,2}}],x]", "4x+2"},
+        {"D[sum[x^2,{x,1,3}],x]", "0"},
+        {"D[sum[log[0],{k,3,1}],x]", "0"},
+        {"D[sum[k*x,{k,1,1000000}],x]", "500000500000"},
+        {"sum[{{x^k,0},{0,x}},{k,0,2}]", "{{x^2+x+x^0, 0}, {0, 3x}}"},
+        {"D[sum[{{x^k,0},{0,x}},{k,0,2}],x]", "{{2x+1, 0}, {0, 3}}"},
+        {"D[sum[{{x^k,0},{0,x}},{k,{0,1,2}}],x]", "{{2x+1, 0}, {0, 3}}"},
+        {"dimensions[D[sum[reshape[{}, {0,2}],{k,{1,2}}],x]]", "{0, 2}"},
+        {"D[det[{{x,1},{2,x^2}}],x]", "3x^2"},
+        {"D[det[{{x,1},{2,x^2}}],{x,2}]", "6x"},
+        {"D[det[{{x,1,0},{0,x^2,1},{1,0,x^3}}],x]", "6x^5"},
+        {"D[trace[{{x,0},{0,x^2}}],x]", "2x+1"},
+        {"D[dot[{{x,1},{0,1}},{{x,0},{0,x}}],x]", "{{2x, 1}, {0, 1}}"},
+        {"D[madd[{{x,0},{0,x}},{{x^2,1},{0,x^2}}],x]", "{{2x+1, 0}, {0, 2x+1}}"},
+        {"D[transpose[{{x,x^2},{1,x}}],x]", "{{1, 0}, {2x, 1}}"},
+        {"D[outer[{x,x^2},{x,1}],x]", "{{2x, 1}, {3x^2, 2x}}"},
+        {"D[diag[{{x,1},{0,x^2}}],x]", "{1, 2x}"},
+        {"D[trace[dot[table[x^(i+j),{{i,1,2},{j,1,2}}],identity[2]]],x]", "4x^3+2x"},
+        {"D[inverse[{{1,x},{0,1}}],x]", "{{0, -1}, {0, 0}}"},
+        {"D[trace[inverse[{{x,1},{0,1}}]],x]", "cases[-1/x^2 if x != 0]"},
+        {"D[inverse[{{x,1},{0,1}}],x]", "cases[{{-1/x^2, 1/x^2}, {0/x^2, 0/x^2}} if x != 0]"},
+        {"D[inverse[{{x,1},{0,1}}],{x,2}]", "cases[{{2/x^3, -2/x^3}, {0/x^4, 0/x^4}} if x != 0]"},
+        {"D[det[identity[0]],x]", "0"},
+        {"dimensions[D[inverse[identity[0]],x]]", "{0, 0}"}
+    };
+    for (const auto& [input, expected] : compositionCases) {
+        tests.expectEqual(eval(matrixDerivativeSession, input), std::string{expected},
+            std::string{"D composition: "} + std::string{input});
+        tests.expect(matrixDerivativeSession.diagnostics().empty(),
+            std::string{"D composition succeeds without warnings: "} + std::string{input});
+    }
+    tests.expectEqual(eval(heldSequenceSession, "D[sum[a*x^k,{k,0,3}],x]"),
+        std::string{"6x^2+4x+2"}, "finite sums keep assigned D coordinates symbolic");
+    tests.expectEqual(eval(heldSequenceSession, "D[det[{{x,a},{0,x}}],x]"),
+        std::string{"2x"}, "matrix materialization keeps assigned D coordinates symbolic");
+    static_cast<void>(eval(matrixDerivativeSession, "r:=D[inverse[{{x,1},{0,1}}],x]"));
+    static_cast<void>(eval(matrixDerivativeSession, "x:=2"));
+    tests.expectEqual(eval(matrixDerivativeSession, "r"),
+        std::string{"{{-1/4, 1/4}, {0, 0}}"}, "inverse derivative evaluates at a regular point");
+    static_cast<void>(eval(matrixDerivativeSession, "x:=0"));
+    tests.expectEqual(eval(matrixDerivativeSession, "r"),
+        std::string{"Indeterminate"}, "inverse derivative does not extend through a singular matrix");
+    static_cast<void>(eval(matrixDerivativeSession, "Clear[]"));
+    static_cast<void>(eval(matrixDerivativeSession,
+        "s:=D[cases[trace[inverse[{{x,1},{0,1}}]] if y>0;x^2],x]"));
+    static_cast<void>(eval(matrixDerivativeSession, "x:=0"));
+    static_cast<void>(eval(matrixDerivativeSession, "y:=-1"));
+    tests.expectEqual(eval(matrixDerivativeSession, "s"), std::string{"0"},
+        "inverse domain restrictions never leak into an unrelated cases branch");
+    static_cast<void>(eval(matrixDerivativeSession, "y:=1"));
+    tests.expectEqual(eval(matrixDerivativeSession, "s"), std::string{"Indeterminate"},
+        "the inverse branch retains its own singular point");
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(heldBudgetSession.evaluate("D[sum[x^k,{k,0,20}],x]"));
+    }, "finite sum materialization shares the caller dense-array budget");
+    tests.expectEqual(eval(heldBudgetSession, "D[x^2,x]"), std::string{"2x"},
+        "finite sum budget failures restore the derivative materialization state");
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(heldBudgetSession.evaluate("D[sum[if[k==1,{x},{x,x^2}],{k,1,2}],x]"));
+    }, "finite sum rejects inconsistent term shapes before differentiating");
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(heldBudgetSession.evaluate("D[inverse[{{0,1},{0,1}}],x]"));
+    }, "inverse derivative rejects a proven singular matrix");
+    tests.expectEqual(eval(heldBudgetSession, "D[sum[x^k,{k,0,2}],x]"), std::string{"2x+1"},
+        "inverse failures restore derivative domain and finite sum state");
+
+    // 配列calculusは成功leafを保持し，未対応leafとassumptionsも独立に扱う。
+    kernel::KernelSession arrayCalculusSession;
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{x,x^2},x]"),
+        std::string{"{x^2/2, x^3/3}"}, "integrate distributes over array scalar leaves");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{{x,x^2},{x^3,1}},x]"),
+        std::string{"{{x^2/2, x^3/3}, {x^4/4, x}}"}, "integrate preserves dense matrix shape");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{{x},{x^2,x^3}},x]"),
+        std::string{"{{x^2/2}, {x^3/3, x^4/4}}"}, "integrate preserves ragged brace structure");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{x,x^2},{x,0,1}]"),
+        std::string{"{1/2, 1/3}"}, "definite integration retains the same endpoints per leaf");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{},x]"),
+        std::string{"{}"}, "empty array integration returns an empty array");
+    tests.expectEqual(eval(arrayCalculusSession, "normal[series[{sin[x],cos[x]},{x,0,3}]]"),
+        std::string{"{x-x^3/6, 1-x^2/2}"}, "series expands each leaf into independent SeriesData");
+    tests.expectEqual(eval(arrayCalculusSession, "dimensions[series[{{sin[x],cos[x]},{exp[x],x}},{x,0,3}]]"),
+        std::string{"{2, 2}"}, "array SeriesData preserves dense dimensions");
+    tests.expectEqual(eval(arrayCalculusSession, "normal[series[{{sin[x]},{cos[x],exp[x]}},{x,0,2}]]"),
+        std::string{"{{x}, {1-x^2/2, 1+x+x^2/2}}"}, "array series retains ragged shape through toNormal");
+    tests.expectEqual(eval(arrayCalculusSession, "series[{}, {x,0,3}]"),
+        std::string{"{}"}, "empty array series preserves the empty container");
+    tests.expectEqual(eval(arrayCalculusSession, "seriesCoefficient[{sin[x],cos[x]},{x,0,2}]"),
+        std::string{"{0, -1/2}"}, "seriesCoefficient extracts array leaf coefficients independently");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[table[x^i,{i,{1,2,3}}],x]"),
+        std::string{"{x^2/2, x^3/3, x^4/4}"}, "array integration composes with arbitrary-value table");
+    tests.expectEqual(eval(arrayCalculusSession, "normal[series[table[exp[i x],{i,{1,2}}],{x,0,2}]]"),
+        std::string{"{1+x+x^2/2, 2x^2+2x+1}"}, "array series composes with arbitrary-value table");
+    tests.expectEqual(eval(arrayCalculusSession, "dimensions[integrate[reshape[{}, {0,3}],x]]"),
+        std::string{"{0, 3}"}, "empty array integration preserves dimensions that brace literals cannot express");
+    tests.expectEqual(eval(arrayCalculusSession, "dimensions[series[reshape[{}, {0,3}],{x,0,2}]]"),
+        std::string{"{0, 3}"}, "empty array series preserves hidden dimensions");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{x,gamma[x]},x]"),
+        eval(arrayCalculusSession, "{integrate[x,x],integrate[gamma[x],x]}"),
+        "partial array integration does not discard solved components");
+    tests.expectEqual(eval(arrayCalculusSession, "series[{sin[x],sin[1/x]},{x,0,3},a>0]"),
+        eval(arrayCalculusSession, "{series[sin[x],{x,0,3},a>0],series[sin[1/x],{x,0,3},a>0]}"),
+        "unsupported array series leaves preserve their original assumptions");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{exp[-a x],x},{x,0,Infinity},a>0]"),
+        eval(arrayCalculusSession, "{integrate[exp[-a x],{x,0,Infinity},a>0],integrate[x,{x,0,Infinity},a>0]}"),
+        "array definite integration retains per-component convergence conditions");
+    tests.expectEqual(eval(arrayCalculusSession, "D[integrate[{x,x^2},x],x]"),
+        std::string{"{x, x^2}"}, "array primitives compose with the fundamental theorem");
+
+
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{x,gamma[x]},x,a>0]"),
+        std::string{"{x^2/2, integrate[gamma[x], x, a > 0]}"},
+        "unsupported array integral leaves preserve the explicit assumptions");
+    tests.expect(findDiagnostic(arrayCalculusSession, "integrate::unsupported") != nullptr,
+        "unsupported array integral components keep the scalar warning");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{x+gamma[x],x},x,a>0]"),
+        std::string{"{x^2/2+integrate[gamma[x], x, a > 0], x^2/2}"},
+        "partially solved integral leaves retain assumptions on each residual subintegral");
+    tests.expect(findDiagnostic(arrayCalculusSession, "integrate::partial") != nullptr,
+        "partial array integral leaves preserve the scalar warning");
+    static_cast<void>(eval(arrayCalculusSession, "series[{sin[x],sin[1/x]},{x,0,3},a>0]"));
+    tests.expect(findDiagnostic(arrayCalculusSession, "series::unsupported") != nullptr,
+        "unsupported array series components keep the scalar warning");
+    tests.expectEqual(eval(arrayCalculusSession, "toNormal[series[{sin[x],cos[x]},{x,0,3}]]"),
+        std::string{"{x-x^3/6, 1-x^2/2}"}, "recursive normalizer accepts array series output");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[{abs[x],x},x,x>=0]"),
+        std::string{"{x^2/2, x^2/2}"}, "array integration applies branch assumptions per leaf");
+    bool emptyCoefficientOrderRejected = false;
+    try {
+        static_cast<void>(arrayCalculusSession.evaluate("seriesCoefficient[{}, {x,0,1025}]"));
+    }
+    catch (const error::CalcError& failure) {
+        emptyCoefficientOrderRejected = failure.type() == error::CalcErrorType::ResourceLimit;
+    }
+    tests.expect(emptyCoefficientOrderRejected,
+        "empty array coefficient requests retain scalar order validation");
+
+    tests.expectEqual(eval(arrayCalculusSession,
+        "normal[series[integrate[table[x^i,{i,{1,2}}],x],{x,0,3}]]"),
+        std::string{"{x^2/2, x^3/3}"}, "array series materializes an inner integral of the same variable");
+    tests.expectEqual(eval(arrayCalculusSession,
+        "seriesCoefficient[integrate[{x,x^2},x],{x,0,3}]"),
+        std::string{"{0, 1/3}"}, "array coefficient extraction materializes inner array integration");
+    tests.expectEqual(eval(arrayCalculusSession, "integrate[integrate[{x,x^2},x],x]"),
+        std::string{"{x^3/6, x^4/12}"}, "nested array integration materializes both primitives");
+    tests.expectEqual(eval(arrayCalculusSession,
+        "normal[integrate[series[table[x^i,{i,{1,2}}],{x,0,3}],x]]"),
+        std::string{"{x^2/2, x^3/3}"}, "array SeriesData flows through integration and normal");
+    tests.expectEqual(eval(arrayCalculusSession, "D[integrate[{x,gamma[x]},x],x]"),
+        std::string{"{x, gamma[x]}"}, "array fundamental theorem retains a direct unevaluated primitive rule");
+    tests.expect(arrayCalculusSession.diagnostics().empty(),
+        "the direct array fundamental theorem does not require unsupported antiderivatives");
+    tests.expectEqual(eval(arrayCalculusSession, "limit[table[x,{x,{x,2x}}],x,1]"),
+        std::string{"{1, 2}"}, "limit substitutes finite value expressions outside the inner iterator binder");
+
     kernel::KernelSession heldTransformSession;
     static_cast<void>(eval(heldTransformSession, "x:=5"));
     tests.expectEqual(eval(heldTransformSession, "D[expand[(x+1)^2],x]"),
@@ -414,6 +684,134 @@ void runCalculusKnowledgeTests(TestRunner& tests) {
         "non-existent two-sided pole is not collapsed to a principal value");
     tests.expect(findDiagnostic(session, "limit::unevaluated") != nullptr,
         "unresolved two-sided limit emits a warning");
+
+    // 発散項を分ける前に，整数の極の漸化式による相殺を行う必要がある。
+    struct GammaLimitCase final {
+        std::string_view source;
+        std::string_view expected;
+    };
+    const GammaLimitCase gammaLimits[]{
+        {"limit[gamma[x],x,0,1]", "Infinity"},
+        {"limit[gamma[x],x,0,-1]", "-Infinity"},
+        {"limit[gamma[x],x,-1,1]", "-Infinity"},
+        {"limit[gamma[x],x,-2,-1]", "-Infinity"},
+        {"limit[x*gamma[x],x,0]", "1"},
+        {"limit[(x+1)*gamma[x],x,-1]", "-1"},
+        {"limit[(x+2)*gamma[x],x,-2]", "1/2"},
+        {"limit[(x+3)*gamma[x],x,-3]", "-1/6"},
+        {"limit[1/gamma[x],x,-2]", "0"},
+        {"limit[gamma[x]/gamma[2x],x,0]", "2"},
+        {"limit[gamma[x]/gamma[-x],x,0]", "-1"},
+        {"limit[gamma[x]*gamma[-x]*x^2,x,0]", "-1"},
+        {"limit[gamma[-1+x^2],x,0]", "-Infinity"},
+        {"limit[gamma[-1-x^2],x,0]", "Infinity"},
+        {"limit[x^2*gamma[-1+x^2],x,0]", "-1"},
+        {"limit[x^2*gamma[-1-x^2],x,0]", "1"},
+        {"limit[x*gamma[I*x],x,0]", "-I"},
+        {"limit[x^8*gamma[x^8],x,0]", "1"},
+        {"limit[x*gamma[sin[x]],x,0]", "1"},
+        {"limit[x*gamma[exp[x]-1],x,0]", "1"},
+        {"limit[gamma[sqrt[x]],x,0,1]", "Infinity"},
+        {"limit[sqrt[x]*gamma[sqrt[x]],x,0]", "1"},
+        {"limit[gamma[x]-1/x,x,0]", "digamma[1]"},
+        {"limit[(x*gamma[x]-1)/x,x,0]", "digamma[1]"},
+        {"limit[(x*gamma[x]-1-x*digamma[1])/x^2,x,0]", "(Pi^2/6+digamma[1]^2)/2"},
+        {"limit[gamma[x]-2/x,x,0,1]", "-Infinity"},
+        {"limit[digamma[x],x,0,1]", "-Infinity"},
+        {"limit[digamma[x],x,0,-1]", "Infinity"},
+        {"limit[digamma[x]+1/x,x,0]", "digamma[1]"},
+        {"limit[digamma[x]+1/(x+1),x,-1]", "1+digamma[1]"},
+        {"limit[digamma[x]+1/(x+2),x,-2]", "3/2+digamma[1]"},
+        {"limit[(digamma[x]+1/x-digamma[1])/x,x,0]", "Pi^2/6"},
+        {"limit[trigamma[x],x,0]", "Infinity"},
+        {"limit[trigamma[x]-1/x^2,x,0]", "Pi^2/6"},
+        {"limit[trigamma[x]-1/(x+2)^2,x,-2]", "5/4+Pi^2/6"},
+        {"limit[(trigamma[x]-1/x^2-Pi^2/6)/x,x,0]", "-2zeta[3]"},
+        {"limit[trigamma[x]-2/x^2,x,0]", "-Infinity"},
+        {"limit[gamma[x],x,3]", "2"},
+        {"limit[gamma[x],x,1/2]", "sqrt[Pi]"},
+        {"limit[gamma[x+1/3],x,0]", "gamma[1/3]"},
+        {"limit[lgamma[x],x,-1/2]", "log[2sqrt[Pi]]"},
+        {"limit[{x*gamma[x],digamma[x]+1/x,trigamma[x]-1/x^2},x,0]", "{1, digamma[1], Pi^2/6}"},
+        {"limit[{{x*gamma[x]},digamma[x]+1/x},x,0]", "{{1}, digamma[1]}"},
+        {"table[limit[x*gamma[k*x],x,0],{k,1,3}]", "{1, 1/2, 1/3}"},
+        {"limit[table[x*gamma[k*x],{k,1,3}],x,0]", "{1, 1/2, 1/3}"},
+        {"dimensions[limit[reshape[{}, {0,3}],x,0]]", "{0, 3}"},
+        {"N[limit[gamma[x]-1/x,x,0,-1],30]", "-0.577215664901532860606512090082"},
+        {"N[limit[trigamma[x]-1/x^2,x,0],30]", "1.64493406684822643647241516665"},
+        {"N[limit[{x*gamma[x],digamma[x]+1/x,trigamma[x]-1/x^2},x,0],20]", "{1, -0.57721566490153286061, 1.6449340668482264365}"},
+    };
+    for (const auto& test : gammaLimits) {
+        tests.expectEqual(eval(session, test.source), std::string{test.expected},
+            "Gamma-family limit: " + std::string{test.source});
+        tests.expect(session.diagnostics().empty(),
+            "proved Gamma-family limits do not emit an unevaluated warning");
+    }
+
+    for (const std::string_view source : {
+            "limit[gamma[x],x,0]", "limit[digamma[x],x,-1]",
+            "limit[gamma[sqrt[x]],x,0]", "limit[gamma[I*x],x,0,1]",
+            "limit[gamma[0],x,0]", "limit[x*gamma[0],x,0]",
+            "limit[x+gamma[0],x,0]", "limit[gamma[0]+gamma[x],x,0,1]",
+            "limit[gamma[a+x],x,0]", "limit[x+gamma[a],x,0]",
+            "limit[lgamma[x],x,0,1]", "limit[lgamma[0]+x,x,0]",
+            "limit[gamma[sin[1/x]],x,0]", "limit[gamma[x-256],x,0]",
+            "limit[x*gamma[x-1000000000],x,0]"}) {
+        tests.expect(eval(session, source).find("limit[") == 0,
+            "unproved or undefined Gamma-family limit stays held: " + std::string{source});
+        tests.expect(findDiagnostic(session, "limit::unevaluated") != nullptr,
+            "held Gamma-family limits report their unresolved proof");
+    }
+    tests.expectEqual(eval(session, "limit[{gamma[0],x*gamma[x]},x,0]"),
+        std::string{"{limit[gamma[0], x, 0], 1}"},
+        "an undefined constant component does not prevent a regular array limit");
+    tests.expect(findDiagnostic(session, "limit::unevaluated") != nullptr,
+        "partially held Gamma array limits retain their warning");
+
+    kernel::KernelSession gammaBudgetSession;
+    const auto ordinaryLimits = gammaBudgetSession.evaluationLimits();
+    auto gammaLimitsBudget = ordinaryLimits;
+    gammaLimitsBudget.maxEvaluationSteps = 64;
+    gammaBudgetSession.setEvaluationLimits(gammaLimitsBudget);
+    bool gammaBudgetExceeded = false;
+    try {
+        static_cast<void>(gammaBudgetSession.evaluate("limit[(x+100)*gamma[x],x,-100]"));
+    }
+    catch (const error::CalcError& exception) {
+        gammaBudgetExceeded = exception.type() == error::CalcErrorType::ResourceLimit;
+    }
+    tests.expect(gammaBudgetExceeded,
+        "Gamma-pole regularization propagates the caller work budget rather than guessing a value");
+    gammaBudgetSession.setEvaluationLimits(ordinaryLimits);
+    tests.expectEqual(eval(gammaBudgetSession, "limit[x*gamma[x],x,0]"), std::string{"1"},
+        "Gamma-limit budget exhaustion leaves the session reusable");
+    tests.expectEqual(eval(session, "limit[integrate[trigamma[t],{t,1,x}],x,1]"),
+        std::string{"0"},
+        "regular Gamma-family endpoint limits still compose with definite integration");
+    tests.expect(eval(session, "integrate[trigamma[x],{x,0,1}]").find("integrate[") == 0,
+        "a divergent trigamma endpoint does not become a finite definite integral");
+    tests.expect(findDiagnostic(session, "integrate::conditionsRequired") != nullptr,
+        "unsafe Gamma-family definite integration retains its interval warning");
+    tests.expectEqual(eval(session,
+        "limit[(exp[x]-(1+x+x^2/2+x^3/6+x^4/24+x^5/120+x^6/720))/x^7,x,0]"),
+        std::string{"1/5040"},
+        "a truncated exponential numerator is not misread as zero before division");
+    tests.expectEqual(eval(session, "limit[(sin[x]-(x-x^3/6+x^5/120))/x^7,x,0]"),
+        std::string{"-1/5040"},
+        "high-order trigonometric cancellation falls back to a sufficient proof");
+    tests.expectEqual(eval(session,
+        "limit[((exp[x]-(1+x+x^2/2+x^3/6+x^4/24+x^5/120+x^6/720))/x^3)/x^4,x,0]"),
+        std::string{"1/5040"},
+        "nested quotient losses are included in the local series order guard");
+    const std::string highGammaCancellation = eval(session,
+        "limit[(trigamma[x]-1/x^2-(Pi^2/6-2zeta[3]*x+Pi^4*x^2/30-4zeta[5]*x^3+5zeta[6]*x^4-6zeta[7]*x^5+7zeta[8]*x^6))/x^7,x,0]");
+    tests.expect(highGammaCancellation.find("limit[") == 0,
+        "insufficient Gamma-family cancellation order does not fabricate the finite limit zero");
+    tests.expect(findDiagnostic(session, "limit::unevaluated") != nullptr,
+        "unproved high-order Gamma cancellation emits its warning");
+    tests.expect(eval(session,
+        "limit[(exp[x]-(1+x+x^2/2+x^3/6+x^4/24+x^5/120+x^6/720))*x^(-7),x,0]").find("limit[") == 0,
+        "negative powers also retain an unproved high-order cancellation rather than returning zero");
 
     tests.expectEqual(eval(session, "integrate[exp[-x],{x,0,Infinity}]"), std::string{"1"},
         "convergent semi-infinite exponential integral uses endpoint limits");
@@ -1363,6 +1761,76 @@ void runCalculusKnowledgeTests(TestRunner& tests) {
     tests.expectEqual(eval(degreePeriodic, "solve[tan[x]==1,x,Real]"),
         std::string{"{x == 180k+45 where k in Integer}"},
         "tangent periodic families respect Degree semantics");
+    kernel::KernelSession extractionSession;
+    tests.expectEqual(eval(extractionSession, "solutionValues[solve[x^2==1,x],x]"),
+        std::string{"{1, -1}"}, "solution value extraction preserves finite branch order");
+    tests.expectEqual(eval(extractionSession, "median[solutionValues[solve[x^2==2,x]]]"),
+        std::string{"0"}, "solution values connect exact algebraic roots to statistics");
+    tests.expectEqual(eval(extractionSession, "solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}]"),
+        std::string{"{{1, 2}}"}, "multiple solution selectors preserve the requested column order");
+    tests.expectEqual(eval(extractionSession, "solutionValues[solve[{x+y==3,x-y==1},{x,y}]]"),
+        std::string{"{{2, 1}}"}, "default multi-variable extraction uses solver variable order");
+    tests.expectEqual(eval(extractionSession, "solutionValues[solve[(x-1)^2==0,x]]"),
+        std::string{"{1}"}, "solution multiplicity does not create duplicate observations");
+    tests.expectEqual(eval(extractionSession, "solutionValues[solve[x^2+1==0,x,Real]]"),
+        std::string{"{}"}, "an empty solution set yields an empty value vector");
+    const auto emptySolutionMatrix = extractionSession.evaluate("solutionValues[solve[x^2+1==0,x,Real],{x}]");
+    tests.expect(emptySolutionMatrix.isArray()
+        && emptySolutionMatrix.asArray().shape == std::vector<std::size_t>{0,1},
+        "empty solution matrices preserve the selected column count");
+    tests.expectEqual(eval(extractionSession, "dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]]"),
+        std::string{"{2, 2}"}, "finite solution values connect to ListPlot");
+    tests.expectEqual(eval(extractionSession, "map[solutionValues,table[solve[x^2==i,x],{i,1,2}]]"),
+        std::string{"{{1, -1}, {sqrt[2], -sqrt[2]}}"}, "table solution sets map to value rows");
+    for (const std::string_view source : {
+            "solutionValues[solve[a*x==1,x]]",
+            "solutionValues[solve[0*x==0,x]]",
+            "solutionValues[solve[erf[x]==1/2,x,Real]]",
+            "solutionValues[solve[sin[x]==0,x,Real]]",
+            "solutionValues[solve[{x+y==1},{x,y}]]"}) {
+        const auto held = extractionSession.evaluate(source);
+        tests.expect(extractionSession.builtinRegistry().isCallTo(held, evaluation::BuiltinId::SolutionValues),
+            "conditional, universal, unresolved and parameterized solution extraction remains held");
+        tests.expect(findDiagnostic(extractionSession, "solutionValues::notFinite") != nullptr,
+            "unsafe solution value extraction emits a warning without dropping metadata");
+    }
+    static_cast<void>(extractionSession.evaluate("savedSolutions:=solve[x^2==1,x]"));
+    static_cast<void>(extractionSession.evaluate("x:=9"));
+    tests.expectEqual(eval(extractionSession, "solutionValues[savedSolutions,x]"), std::string{"{1, -1}"},
+        "solution selector symbols remain held even when assigned in the session");
+    tests.expectEqual(eval(extractionSession, "solutionValues[savedSolutions,{x}]"), std::string{"{{1}, {-1}}"},
+        "brace selectors retain one-column matrix shape and held variable identities");
+
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(extractionSession.evaluate("solutionValues[savedSolutions,{x,x}]"));
+    }, "solution extraction rejects duplicate selectors");
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(extractionSession.evaluate("solutionValues[savedSolutions,y]"));
+    }, "solution extraction rejects foreign solver selectors");
+    const auto cleanSolutions = extractionSession.evaluate("savedSolutions");
+    const auto assumptions = mathematics::parseAssumptions(extractionSession.parseExpression("a != 0"),
+        extractionSession.builtinRegistry(), extractionSession.mathRegistry());
+    const auto conditioned = expression::Expr::solutionSet(
+        cleanSolutions.asSolutionSet().withAdditionalConditions(assumptions));
+    const std::vector<expression::Expr> conditionedArgs{conditioned};
+    const auto retained = builtins::evaluateSolutionValues(conditionedArgs, extractionSession.builtinRegistry());
+    tests.expect(extractionSession.builtinRegistry().isCallTo(retained, evaluation::BuiltinId::SolutionValues)
+        && retained.asCall().arguments.front() == conditioned,
+        "solution extraction retains outer set conditions inside its held result");
+    evaluation::EvaluationLimits solutionLimits;
+    solutionLimits.maxDenseArrayElements = 1;
+    bool solutionLimited = false;
+    {
+        evaluation::EvaluationBudget budget{solutionLimits};
+        evaluation::EvaluationBudgetScope scope{&budget};
+        const std::vector<expression::Expr> cleanArgs{cleanSolutions};
+        try { static_cast<void>(builtins::evaluateSolutionValues(cleanArgs, extractionSession.builtinRegistry())); }
+        catch (const error::CalcError& failure) { solutionLimited = failure.type() == error::CalcErrorType::ResourceLimit; }
+    }
+    tests.expect(solutionLimited, "solution extraction arrays obey the shared allocation budget");
+    tests.expectEqual(eval(extractionSession, "1+1"), std::string{"2"},
+        "solution extraction errors restore the caller budget scope");
+
 }
 
 } // namespace mmcal::tests

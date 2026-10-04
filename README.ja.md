@@ -397,7 +397,7 @@ aliasを含む現在の名前一覧は`:help functions`を参照。
 
 ## 16. テスト・制作環境
 
-v1.6.1では，Release（LTO off）検証buildで内部回帰テスト **4269 / 4269**，ブラックボックステスト **2559 / 2559**，CLI automation contract **22 / 22** の通過を確認している。
+v1.6.1では，Linux Release（GCC，LTO off）検証buildで内部回帰テスト **5526 / 5526**，全10本のブラックボックステスト **2762 / 2762**，CLI automation contract **22 / 22** の通過を確認している。shape・健全性監査では，算術・数値のランダム460ケース，最大深さ8の文法生成式512ケース，数値保証境界128ケース（seed `20261003`），正規化とerror後復元を含むEngine protocolの8応答も通過した。
 exact算術，境界値，定義域，エラー分類，formatterの再入力性，数値近似の保証区間などを重点的に検証している。
 さらに`mmCal.Benchmarks`を独立projectとして用意し，固定seedのランダム正当性試験，算法閾値 sweep，巨大数・高精度函数の性能比較を通常testから分離して実行できる。
 

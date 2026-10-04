@@ -5,6 +5,7 @@
 #include "symbols/symbol_id.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -22,6 +23,8 @@ public:
     [[nodiscard]] const expression::Expr* find(const expression::Symbol& symbol) const noexcept;
     [[nodiscard]] bool contains(const expression::Symbol& symbol) const noexcept;
     [[nodiscard]] bool containsLocal(const expression::Symbol& symbol) const noexcept;
+    [[nodiscard]] std::optional<std::size_t> localBindingDepth(
+        const expression::Symbol& symbol) const noexcept;
     [[nodiscard]] bool erase(const expression::Symbol& symbol);
     [[nodiscard]] std::vector<std::pair<expression::Symbol, expression::Expr>> definitions() const;
 

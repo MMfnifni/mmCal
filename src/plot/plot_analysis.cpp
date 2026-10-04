@@ -317,9 +317,8 @@ void classifyBoundaryCheap(
         return;
     const auto& arguments = request.expression.asCall().arguments;
 
-    // A finite summand cannot cancel the divergence of a single pole.  Keep
-    // its classification when a rational function is shifted (1/x+100), so
-    // viewport sampling approaches the pole independently of PlotPoints.
+    // 有限な加数は単独の極の発散を相殺できない。有理函数を1/x+100のように移動しても分類を保ち，
+    // PlotPointsに依存せず標本点を極へ近づける。
     if (definition->id == BuiltinId::Add || definition->id == BuiltinId::Subtract) {
         std::optional<PlotAnalysis> divergent;
         for (const Expr& argument : arguments) {
@@ -763,13 +762,15 @@ collectAffineSinCosIntegerExponentPoints(
     const Rational half{BigInt{1}, BigInt{2}};
     const Rational quarter{BigInt{1}, BigInt{4}};
     const Rational threeQuarters{BigInt{3}, BigInt{4}};
-    const std::array<Sequence, 3> sequences = trig->id == BuiltinId::Sin
-        ? std::array<Sequence, 3>{Sequence{Rational{}, half, 0},
-              Sequence{quarter, Rational{BigInt{1}}, 1},
-              Sequence{threeQuarters, Rational{BigInt{1}}, -1}}
-        : std::array<Sequence, 3>{Sequence{quarter, half, 0},
-              Sequence{Rational{}, Rational{BigInt{1}}, 1},
-              Sequence{half, Rational{BigInt{1}}, -1}};
+    std::array<Sequence, 3> sequences{
+        Sequence{Rational{}, half, 0},
+        Sequence{quarter, Rational{BigInt{1}}, 1},
+        Sequence{threeQuarters, Rational{BigInt{1}}, -1}};
+    if (trig->id == BuiltinId::Cos) {
+        sequences[0].base = quarter;
+        sequences[1].base = Rational{};
+        sequences[2].base = half;
+    }
 
     std::vector<PeriodicIntegerExponentPoint> result;
     for (const auto& sequence : sequences) {
@@ -1263,11 +1264,11 @@ collectAffineSinCosIntegerExponentPoints(
                 break;
             case BuiltinId::Trunc:
                 if (level.isZero())
-                    return true; // trunc is continuous at zero.
+                    return true; // truncは零で連続である。
                 if (level.isNegative())
-                    attachArgumentLow = true; // negative side behaves like ceil.
+                    attachArgumentLow = true; // 負の側はceilと同じ振舞いとなる。
                 else
-                    attachArgumentHigh = true; // positive side behaves like floor.
+                    attachArgumentHigh = true; // 正の側はfloorと同じ振舞いとなる。
                 break;
             default:
                 return false;
@@ -1291,8 +1292,7 @@ collectAffineSinCosIntegerExponentPoints(
                  lowerInteger <= last; lowerInteger += BigInt{1}) {
                 if (++visited > maxSymbolicLandmarks + 2)
                     return false;
-                // ties-to-even: at n+1/2 the point belongs to the side whose
-                // integer value is even.
+                // 偶数への丸めでは，n+1/2の点は整数値が偶数になる側に属する。
                 const bool lowerEven = (lowerInteger % BigInt{2}).isZero();
                 const bool attachArgumentLow = lowerEven;
                 const bool attachArgumentHigh = !lowerEven;
@@ -2496,8 +2496,8 @@ struct PeriodicUndefinedPoint final {
     if (!slope || slope->isZero())
         return std::nullopt;
 
-    // The other factor must have a provably finite set of zeros.  Otherwise
-    // the periodic cuts alone would incorrectly claim a complete domain.
+    // もう一方の因子の零点集合が有限であることを証明する必要がある。そうでなければ，
+    // 周期的な境界だけで定義域を完全に網羅したと誤って主張してしまう。
     std::optional<Expr> additionalZero;
     if (additionalDenominatorFactor) {
         const auto other = symbolic::toExpressionPolynomial(
@@ -2794,8 +2794,8 @@ PlotAnalysis analyzePlotRequest(
             request, builtins, mathematics, angles, realAssumptions))
         return *constrained;
 
-    // A positive integer power has exactly the same real domain and poles as
-    // its base.  In particular tan[x]^2 must retain tan's exact periodic cuts.
+    // 正整数冪の実定義域と極は，底と完全に同じである。特にtan[x]^2でも，
+    // tanの厳密な周期的境界を保つ。
     if (builtins.isCallTo(request.expression, BuiltinId::Power)
         && request.expression.asCall().arguments.size() == 2) {
         const auto& arguments = request.expression.asCall().arguments;
@@ -2824,8 +2824,8 @@ PlotAnalysis analyzePlotRequest(
             request, builtins, mathematics, angles, realAssumptions))
         return *gamma;
 
-    // The Gamma opcode is available, but a nested/non-affine argument requires
-    // a separate proof of every nonpositive integer preimage before sampling.
+    // Gamma命令は利用できるが，入れ子や非一次の引数では，
+    // 標本化の前に全非正整数の逆像を別途証明する必要がある。
     if (containsGamma(request.expression, builtins)) {
         PlotAnalysis unresolved = makeInitialPlotAnalysis(request);
         unresolved.samplingSafety = PlotSamplingSafety::UnsupportedDiscontinuity;

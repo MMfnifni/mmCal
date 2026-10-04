@@ -3,6 +3,7 @@
 #include "big_int.hpp"
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -16,6 +17,9 @@ public:
     Rational(BigInt numerator, BigInt denominator);
 
     [[nodiscard]] static Rational parse(std::string_view text, unsigned radix = 10);
+    // coefficient / 10^fractionalDigits，decimal分母の因子2・5だけを約分する。
+    [[nodiscard]] static Rational fromDecimalCoefficient(
+        BigInt coefficient, std::size_t fractionalDigits);
 
     [[nodiscard]] const BigInt& numerator() const noexcept;
     [[nodiscard]] const BigInt& denominator() const noexcept;

@@ -3,9 +3,12 @@
 
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
+#include "error/error_message.hpp"
 #include "mathematics/definedness.hpp"
 #include "simplification/full_simplifier.hpp"
 #include "simplification/simplification_context.hpp"
+#include "symbolic/substitution.hpp"
+#include "symbolic/integration.hpp"
 #include "test_framework.hpp"
 
 #include <string>
@@ -64,6 +67,187 @@ struct DerivativeBackCase final {
 
 void runAdvancedIntegrationTests(TestRunner& tests) {
     kernel::KernelSession session;
+
+    {
+        const std::string input = "((3*x+1)*sqrt[x+log[x]]+(x+1)^2)/(x*(x+sqrt[x+log[x]])*sqrt[x+log[x]])";
+        const auto primitive = eval(session, "integrate[" + input + ",x]");
+        tests.expectEqual(primitive, std::string{"2log[x+sqrt[x+log[x]]]+2sqrt[x+log[x]]"},
+            "a mixed logarithmic radical resolves as an exact primitive combination");
+        tests.expect(session.diagnostics().empty(),
+            "successful mixed-radical verification clears speculative warnings");
+        // 積分の付加情報に依存せず，表示された原始函数を再解析する。
+        const auto derivative = session.evaluate("D[(" + primitive + "),x]");
+        const auto integrand = session.parseExpression(input);
+        const auto x = session.symbolTable().find("x");
+        for (const std::string_view pointSource : {"1", "2", "1/2+I/3", "3/2-2*I/5", "-2+I/3", "-2-I/3"}) {
+            const auto point = session.evaluate(pointSource);
+            tests.expectEqual(eval(session, "N[(" + formatting::formatExpr(
+                symbolic::substituteSymbol(derivative, x, point)) + "),40]"),
+                eval(session, "N[(" + formatting::formatExpr(
+                    symbolic::substituteSymbol(integrand, x, point)) + "),40]"),
+                "the printed mixed-radical primitive differentiates correctly on each principal branch: "
+                    + std::string{pointSource});
+        }
+        for (const std::string_view source : {
+            "3*sqrt[x+log[x]]-5*log[x+sqrt[x+log[x]]]",
+            "sqrt[2+x+log[x]]+3*log[1+x+sqrt[2+x+log[x]]]",
+            "sqrt[x+log[x]]/2+log[x+sqrt[x+log[x]]]/3",
+            "log[(x+sqrt[x+log[x]])/(1+x)]",
+            "sqrt[x+log[x]]+sqrt[2+x+log[x]]+log[1+x+sqrt[x+log[x]]]"}) {
+            const auto target = session.evaluate("D[(" + std::string{source} + "),x]");
+            const auto value = eval(session, "integrate[(" + formatting::formatExpr(target) + "),x]");
+            tests.expect(value.find("integrate[") == std::string::npos && session.diagnostics().empty(),
+                "primitive combinations solve coefficients and nested denominator factors: " + std::string{source});
+            if (value.find("integrate[") != std::string::npos) continue;
+            const auto returnedDerivative = session.evaluate("D[(" + value + "),x]");
+            for (const std::string_view pointSource : {"2", "1/2+I/3", "-2-I/3"}) {
+                const auto point = session.evaluate(pointSource);
+                tests.expectEqual(eval(session, "N[(" + formatting::formatExpr(
+                    symbolic::substituteSymbol(returnedDerivative, x, point)) + "),40]"),
+                    eval(session, "N[(" + formatting::formatExpr(
+                        symbolic::substituteSymbol(target, x, point)) + "),40]"),
+                    "a coefficient-solved primitive survives independent D and N: " + std::string{source});
+            }
+        }
+        const auto perturbed = eval(session,
+            "integrate[((3*x+1)*sqrt[x+log[x]]+(x+1)^2+1)/(x*(x+sqrt[x+log[x]])*sqrt[x+log[x]]),x]");
+        tests.expect(perturbed != primitive && !findDiagnostic(session, "integrate::nonElementary"),
+            "failure of a finite primitive span is not an absence certificate or a false match");
+        tests.expectEqual(eval(session, "dimensions[integrate[table[(" + input + "),{j,{1,2}}],x]]"),
+            std::string{"{2}"}, "mixed-radical primitives remain connected to table-generated arrays");
+        kernel::KernelSession bounded;
+        auto limits = bounded.evaluationLimits();
+        limits.maxIntegrationCandidates = 1;
+        bounded.setEvaluationLimits(limits);
+        try {
+            static_cast<void>(bounded.evaluate("integrate[" + input + ",x]"));
+            tests.expect(false, "mixed-radical candidate search must respect the shared work budget");
+        } catch (const error::CalcError& failure) {
+            tests.expect(failure.type() == error::CalcErrorType::ResourceLimit,
+                "mixed-radical candidate search propagates resource limits without an absence claim");
+        }
+        tests.expectEqual(eval(bounded, "2+2"), std::string{"4"},
+            "a stopped candidate search leaves the session usable");
+    }
+
+    {
+        tests.expectEqual(eval(session,
+            "integrate[sqrt[x]/(1+3*x^2)^3,{x,0,Infinity}]"),
+            std::string{"beta[3/4, 9/4]/(2*3^(3/4))"},
+            "Mellin beta kernels retain the fractional monomial substitution scale");
+        tests.expectEqual(eval(session,
+            "integrate[x^(a-1)/(1+c*x^2)^b,{x,0,Infinity},{a>0,b>a/2,c>0}]"),
+            std::string{"beta[a/2, b-a/2]/(2c^(a/2))"},
+            "symbolic Mellin kernels require provable origin, tail, and positive scale conditions");
+        tests.expectEqual(eval(session, "integrate[exp[-2*x]/(1+x),{x,0,Infinity}]"),
+            std::string{"-Ei[-2]exp[2]"},
+            "integer Laplace-beta parameters use a finite Ei recurrence without Gamma poles");
+        tests.expectEqual(eval(session,
+            "integrate[x^(a-1)*(1-x)^(b-1)*exp[-c*x],{x,0,1},{a>0,b>0,c<0}]"),
+            std::string{"beta[a, b]hypergeometric1F1[a, a+b, -c]"},
+            "finite Euler kernels accept either sign of a provably real exponential scale");
+        tests.expect(session.diagnostics().empty(), "proved Mellin convergence leaves no warnings");
+        const auto polynomialMoment = eval(session,
+            "integrate[x^(a-1)*exp[-c*x]*(1+d*x)^2,{x,0,Infinity},{a>0,c>0,d>0}]");
+        tests.expect(polynomialMoment.find("integrate[") == std::string::npos
+                && polynomialMoment.find("gamma[") != std::string::npos && session.diagnostics().empty(),
+            "nonpositive integer beta admits proved-positive symbolic shape parameters without Gamma poles");
+        struct NumericalKernel final { std::string_view source, expected; };
+        // 独立した100桁のMPFR求積による参照値。75桁でメッシュを変えて一致を確認した。
+        for (const auto& sample : std::vector<NumericalKernel>{
+            {"sqrt[x]*exp[-2*x]/(1+x)^(1/3),{x,0,Infinity}", "0.265878180731790163402491113846"},
+            {"exp[-2*x]/(1+x)^2,{x,0,Infinity}", "0.277342766223554830605676684643"},
+            {"x^2*exp[-2*x]/(1+x)^4,{x,0,Infinity}", "0.0169234761530343788874811770226"},
+            {"sqrt[x]*exp[-100*x]/(1+x)^(1/3),{x,0,Infinity}", "0.000881867704638844887458197747397"},
+            {"I*sqrt[x]*exp[-100*x]/(1+x)^(1/3),{x,0,Infinity}", "0.000881867704638844887458197747397I"},
+            {"sqrt[x]*exp[-2*x]*(1+x)^2,{x,0,Infinity}", "1.07706683675550802838177414582"},
+            {"x^(-1/4)*exp[-2*sqrt[x]]/(1+3*sqrt[x])^(2/3),{x,0,Infinity}", "0.331415673941951461634645827440"},
+            {"exp[-x]/(sqrt[x]*sqrt[1-x]),{x,0,1}", "2.02643806694935530514336305543"},
+            {"x^(-1/3)*(1-x)^(1/3)*exp[2*x],{x,0,1}", "2.76588746535771721583662569957"}}) {
+            tests.expectEqual(eval(session, "N[integrate[" + std::string{sample.source} + "],30]"),
+                std::string{sample.expected}, "a Mellin return value reaches N without poles or cancellation loss: "
+                    + std::string{sample.source});
+            tests.expect(session.diagnostics().empty(), "a numerical Mellin value has no stale warnings");
+        }
+        tests.expectEqual(eval(session,
+            "precision[N[integrate[sqrt[x]*exp[-100*x]/(1+x)^(1/3),{x,0,Infinity}],30]]"),
+            std::string{"30"}, "large-term cancellation refines exact input instead of accepting an inaccurate zero");
+        for (const std::string_view input : {
+            "x^(a-1)/(1+c*x^2)^b,{x,0,Infinity}",
+            "exp[-x]/(x*(1+x)),{x,0,Infinity}",
+            "sqrt[x]/(1+x)^(3/2),{x,0,Infinity}",
+            "sqrt[x]*exp[2*x]/(1+x)^(1/3),{x,0,Infinity}",
+            "sqrt[x]*exp[-x^2]/(1+x)^(1/3),{x,0,Infinity}",
+            "sqrt[x]*exp[-2*x]/(1+x)^(1/2),{x,0,Infinity}",
+            "exp[-2*x]/(1+x)^17,{x,0,Infinity}",
+            "sqrt[x]*exp[-2*x]*(1+x)^17,{x,0,Infinity}",
+            "exp[-x]/(x*(1-x)),{x,0,1}",
+            "x^(a-1)*(1-x)^(b-1)*exp[-c*x],{x,0,1},{a>0,b>0}",
+            "exp[-x]/(1-x),{x,0,Infinity}"}) {
+            const auto value = eval(session, "integrate[" + std::string{input} + "]");
+            tests.expect(value.find("integrate[") != std::string::npos
+                && !findDiagnostic(session, "integrate::nonElementary"),
+                "unproved convergence, mismatched kernels, poles, and unsupported parameter limits remain held: "
+                    + std::string{input});
+        }
+        tests.expectEqual(eval(session,
+            "dimensions[N[integrate[table[exp[-2*x]/(1+x)^j,{j,{1,2}}],{x,0,Infinity}],30]]"),
+            std::string{"{2}"}, "table, definite integration, and N preserve dense scalar shapes");
+        tests.expectEqual(eval(session,
+            "dimensions[N[integrate[reshape[{}, {0,3}],{x,0,Infinity}],30]]"),
+            std::string{"{0, 3}"}, "Mellin evaluation preserves known empty dimensions");
+    }
+
+    for(const std::string_view input:{"exp[x]/log[x]","exp[x]*log[x]^8","1/(1+log[x]^2)","1/(x+exp[x])","exp[x^3]/x"}) {
+        const auto result=eval(session,"integrate["+std::string{input}+",x]");
+        tests.expect(result.find("integrate[")!=std::string::npos && findDiagnostic(session,"integrate::nonElementary")
+            && !findDiagnostic(session,"integrate::unsupported") && !findDiagnostic(session,"integrate::resourceLimit"),
+            "proved non-elementarity has a distinct diagnostic: "+std::string{input});
+    }
+    tests.expect(eval(session,"integrate[(2+log[x])*exp[x*log[x]],x]").find("integrate[")!=std::string::npos
+        && findDiagnostic(session,"integrate::rdeNoSolution") && !findDiagnostic(session,"integrate::nonElementary"),
+        "a complete lower RDE failure stays scoped when the upper exponential is not certified");
+    tests.expect(eval(session,"integrate[sin[exp[x]],x]").find("integrate[")!=std::string::npos
+        && findDiagnostic(session,"integrate::unsupported") && !findDiagnostic(session,"integrate::nonElementary"),
+        "an unsupported function composition is not a non-elementarity certificate");
+    for(const std::string_view input:{"1/(1+log[x]^10000+exp[x])","1/(1+log[x]+log[log[x]]+log[log[log[x]]]+exp[x])","1/(1+x+(1+x^1000)^(1/3))","1/(x+(1+x+x^3)^(1/9))"}) {
+        tests.expect(eval(session,"integrate["+std::string{input}+",x]").find("integrate[")!=std::string::npos
+            && findDiagnostic(session,"integrate::resourceLimit") && !findDiagnostic(session,"integrate::nonElementary"),
+            "a symbolic work cap remains undecided: "+std::string{input});
+    }
+    tests.expect(eval(session,"integrate[exp[x]/log[x]+x,x]").find("x^2/2")!=std::string::npos
+        && findDiagnostic(session,"integrate::partial") && findDiagnostic(session,"integrate::nonElementary"),
+        "a partial sum retains the specific reason of its surviving subintegral");
+    tests.expectEqual(eval(session,"integrate[D[exp[x]*log[x]^12,x],x]"),std::string{"log[x]^12*exp[x]"},
+        "a solvable coupled sum survives termwise RDE failures");
+    tests.expect(session.diagnostics().empty(),"a successful whole-sum retry clears all speculative absence diagnostics");
+    tests.expect(eval(session,"integrate[exp[x]/x,x]").find("Ei[")!=std::string::npos && session.diagnostics().empty(),
+        "a supported special-function primitive is returned without a stale elementary obstruction");
+    tests.expect(eval(session,"integrate[2*(log[x]-x)^2*(1/x-1)/(1+(log[x]-x)^2),x]").find("integrate[")!=std::string::npos
+        && !findDiagnostic(session,"integrate::nonElementary"),
+        "constant algebraic residues at moving poles do not produce a false absence claim");
+    tests.expectEqual(eval(session,"dimensions[integrate[table[exp[x]/log[x],{j,{1,2}}],x]]"),std::string{"{2}"},
+        "proven held integrals remain usable as table-generated array leaves");
+    tests.expect(findDiagnostic(session,"integrate::nonElementary") && !findDiagnostic(session,"integrate::unsupported"),
+        "table scalar leaves retain the non-elementarity diagnostic");
+    {
+        const std::string source="exp[x]*(x^7+1)/(log[x]-x)^6";
+        const auto derivative=eval(session,"D[("+source+"),x]");
+        const auto primitive=eval(session,"integrate[("+derivative+"),x]");
+        const auto ast=session.parseExpression(primitive);
+        const auto specialized=symbolic::substituteSymbol(ast,session.symbolTable().find("x"),session.evaluate("1"));
+        tests.expectEqual(eval(session,"N[("+formatting::formatExpr(specialized)+"),30]"),eval(session,"N[2*E,30]"),
+            "bounded normal-pole reduction preserves a regular point where the pole slope vanishes");
+    }
+    {
+        const auto x=session.symbolTable().find("x");
+        const mathematics::AngleSemantics angles{session.defaultAngleUnit()};
+        const auto result=symbolic::integrateExpressionDetailed(session.parseExpression("exp[x]/log[x]+x"),x,
+            session.builtinRegistry(),session.mathRegistry(),angles);
+        tests.expect(result.disposition==symbolic::IntegrationDisposition::Partial && result.unresolvedReasons.size()==1
+            && result.unresolvedReasons[0].disposition==symbolic::IntegrationDisposition::ProvenNonElementary,
+            "the detailed API attaches a proof to the exact surviving integral, not the whole sum");
+    }
 
     tests.expectEqual(eval(session, "integrate[x^2+sin[x],x]"),
         std::string{"x^3/3-cos[x]"},
@@ -317,6 +501,180 @@ void runAdvancedIntegrationTests(TestRunner& tests) {
         "D[integrate[2*log[x]/(x*(x^2+1))-2*x*log[x]^2/(x^2+1)^2,x],x]"),
         std::string{"2log[x]/(x*(x^2+1))-2x log[x]^2/(x^2+1)^2"},
         "Risch primitive polynomial materialization differentiates back exactly");
+
+    tests.expectEqual(eval(session, "integrate[(1+log[x])*exp[x*log[x]],x]"),
+        std::string{"exp[x log[x]]"},
+        "reverse chain proves an exact rational identity without globally cancelling x/x");
+    tests.expectEqual(eval(session, "integrate[3*(1+log[x])*exp[x*log[x]],x]"),
+        std::string{"3*exp[x log[x]]"},
+        "reverse chain retains an exact constant scale for a nested logarithmic exponent");
+    tests.expect(eval(session, "integrate[(2+log[x])*exp[x*log[x]],x]").find("integrate[")
+            != std::string::npos,
+        "reverse chain rejects a nonproportional logarithmic-exponential candidate");
+
+    const std::vector<std::string_view> exponentialRationalCases{
+        "(1+log[x])*exp[x*log[x]]",
+        "exp[x]/(1+exp[x]+exp[x]^2)",
+        "1/(1+exp[x]+exp[x]^2)",
+        "(1+exp[x]-x*exp[x])/(1+exp[x])^2",
+        "exp[x]*(x-1)/(x+exp[x])^2",
+        "-(1+exp[x])/(x+exp[x])^2",
+        "(1+exp[x])/(1+x^2+2*x*exp[x]+exp[x]^2)",
+        "(1+exp[x])/(x^2-2+2*x*exp[x]+exp[x]^2)",
+        "2*x*exp[x^2]/(1+exp[x^2]+exp[x^2]^2)"};
+    for (const auto integrand : exponentialRationalCases) {
+        const std::string primitive = eval(session, "integrate[" + std::string{integrand} + ",x]");
+        const bool resolved = primitive.find("integrate[") == std::string::npos;
+        tests.expect(resolved, "Exponential rational primitive resolves: " + std::string{integrand});
+        if (!resolved)
+            continue;
+        // 返された文字列を再解析し，元の積分の付加情報が基本定理の経路で微分検査を満たすことを防ぐ。
+        const auto derivative = session.evaluate("D[(" + primitive + "),x]");
+        const auto input = session.parseExpression(integrand);
+        const auto x = session.symbolTable().find("x");
+        for (const std::string_view pointText : {"1/2", "2", "1/2+I/3"}) {
+            const auto point = session.evaluate(pointText);
+            const auto sampledDerivative = symbolic::substituteSymbol(derivative, x, point);
+            const auto sampledInput = symbolic::substituteSymbol(input, x, point);
+            tests.expectEqual(eval(session,
+                    "N[(" + formatting::formatExpr(sampledDerivative) + "),30]"),
+                eval(session, "N[(" + formatting::formatExpr(sampledInput) + "),30]"),
+                "Exponential rational independent derivative at " + std::string{pointText}
+                    + ": " + std::string{integrand});
+        }
+    }
+    tests.expectEqual(eval(session, "integrate[exp[x]/(1+exp[x]+exp[2*x]),x]"),
+        eval(session, "integrate[exp[x]/(1+exp[x]+exp[x]^2),x]"),
+        "commensurate exponential generators produce the same primitive as integer powers");
+    const std::string fractionalPrimitive = eval(session,
+        "integrate[1/(1+exp[x/2]+exp[x]),x]");
+    tests.expect(fractionalPrimitive.find("integrate[") == std::string::npos
+            && fractionalPrimitive.find("log[exp[") == std::string::npos,
+        "fractional exponent normalization materializes a compact exponent primitive instead of log(exp)");
+    tests.expect(eval(session, "log[exp[4I]]") != "4I",
+        "local primitive materialization does not install the false global log(exp(u)) identity");
+    tests.expectEqual(eval(session, "integrate[1/(x+exp[x]),x]"),
+        std::string{"integrate[1/(x+exp[x]), x]"},
+        "general exponential integration retains an unproved residue");
+
+    kernel::KernelSession degreeExponential;
+    degreeExponential.setDefaultAngleUnit(mathematics::AngleUnit::Degree);
+    const std::string degreePrimitive = eval(degreeExponential,
+        "integrate[exp[x]/(1+exp[x]+exp[x]^2),x]");
+    const auto degreeDerivative = degreeExponential.evaluate("D[(" + degreePrimitive + "),x]");
+    const auto degreeInput = degreeExponential.parseExpression("exp[x]/(1+exp[x]+exp[x]^2)");
+    for (const std::string_view pointText : {"1/2", "1/2+I/3"}) {
+        const auto point = degreeExponential.evaluate(pointText);
+        const auto x = degreeExponential.symbolTable().find("x");
+        tests.expectEqual(eval(degreeExponential, "N[(" + formatting::formatExpr(
+                symbolic::substituteSymbol(degreeDerivative, x, point)) + "),30]"),
+            eval(degreeExponential, "N[(" + formatting::formatExpr(
+                symbolic::substituteSymbol(degreeInput, x, point)) + "),30]"),
+            "general exponential quadratic preserves Degree derivative scaling at " + std::string{pointText});
+    }
+    tests.expectEqual(eval(session,
+        "dimensions[integrate[table[exp[k*x]/(1+exp[k*x]+exp[2*k*x]),{k,{1,2}}],x]]"),
+        std::string{"{2}"},
+        "general exponential integration connects to table-generated scalar leaves");
+    const std::vector<std::string_view> towerAndRadicalPrimitives{
+        "exp[x]/log[x]", "log[x]/exp[x]", "log[x]/(1+exp[x])", "exp[x]/(1+log[x])^2",
+        "exp[x*log[x]]/(1+log[x])", "log[log[x]]/log[x]",
+        "sqrt[1+x+x^3]/(x+1)", "(x+sqrt[1+x+x^4])/(1+x^2)",
+        "1/(x+sqrt[1-x+x^4])", "log[x+sqrt[1+x+x^4]]"};
+    for (const auto originalPrimitive : towerAndRadicalPrimitives) {
+        const auto integrand = session.evaluate("D[(" + std::string{originalPrimitive} + "),x]");
+        const auto inputText = formatting::formatExpr(integrand);
+        const std::string primitive = eval(session, "integrate[(" + inputText + "),x]");
+        const bool resolved = primitive.find("integrate[") == std::string::npos;
+        tests.expect(resolved, "nested/algebraic derivative recovers a primitive: " + std::string{originalPrimitive});
+        if (!resolved) continue;
+        const auto derivative = session.evaluate("D[(" + primitive + "),x]");
+        const auto x = session.symbolTable().find("x");
+        for (const std::string_view pointText : {"1/2", "2", "1/2+I/3"}) {
+            const auto point = session.evaluate(pointText);
+            tests.expectEqual(eval(session, "N[(" + formatting::formatExpr(symbolic::substituteSymbol(derivative, x, point)) + "),30]"),
+                eval(session, "N[(" + formatting::formatExpr(symbolic::substituteSymbol(integrand, x, point)) + "),30]"),
+                "nested/algebraic independent derivative at " + std::string{pointText} + ": " + std::string{originalPrimitive});
+        }
+    }
+    const std::vector<std::string_view> generalExtensionPrimitives{
+        "exp[x]*log[x]^8", "log[x+exp[x]+log[x]]",
+        "(log[x]^6+exp[x])/(1+log[x]+exp[x])^2",
+        "1/(1+log[log[x]]+exp[x])", "exp[x]*log[log[x]]/(1+log[x])",
+        "log[2+x^3+(1+x^2)*sqrt[1+x+x^4]]",
+        "(1+x+x^3)^(1/3)/(x+1)", "(1-x+x^5)^(2/3)/(x^2+1)",
+        "(1+x+x^4)^(1/4)/(x+1)", "(1+x+x^3)^(1/8)/(x+1)",
+        "1/(x+(1-x+x^4)^(1/3))",
+        "x*sqrt[1+x+x^3]*exp[sqrt[1+x+x^3]]",
+        "x*sqrt[1+x+x^3]*exp[sqrt[1+x+x^3]]^(-1)",
+        "sqrt[1+x+x^4]*log[x+sqrt[1+x+x^4]]^2",
+        "exp[(1+x+x^3)^(1/3)]/(x+1)"};
+    for(const auto original:generalExtensionPrimitives) {
+        const auto input=session.evaluate("D[("+std::string{original}+"),x]");
+        const auto primitive=eval(session,"integrate[("+formatting::formatExpr(input)+"),x]");
+        const auto resolved=primitive.find("integrate[")==std::string::npos;
+        tests.expect(resolved,"general differential extension recovers a primitive: "+std::string{original});
+        if(!resolved)continue;
+        const auto derivative=session.evaluate("D[("+primitive+"),x]");
+        const auto x=session.symbolTable().find("x");
+        for(const std::string_view pointText:{"2","1/2+I/3"}) {
+            const auto point=session.evaluate(pointText);
+            tests.expectEqual(eval(session,"N[("+formatting::formatExpr(symbolic::substituteSymbol(derivative,x,point))+"),30]"),
+                eval(session,"N[("+formatting::formatExpr(symbolic::substituteSymbol(input,x,point))+"),30]"),
+                "general differential extension independent derivative at "+std::string{pointText}+": "+std::string{original});
+        }
+    }
+    tests.expectEqual(eval(session,"dimensions[integrate[table[D[(1+x+x^3)^(k/3)/(x+1),x],{k,{1,2}}],x]]"),
+        std::string{"{2}"},"higher radical integration connects to table scalar leaves");
+    tests.expect(eval(session,"integrate[1/(x+(1+x+x^5)^(1/3)),x]").find("integrate[")!=std::string::npos,
+        "higher algebraic extension retains an unproved residual rather than inventing a primitive");
+
+    const std::string regularCubicSource="1/(x+(1-x-x^3)^(1/3))";
+    const auto regularCubicInput=eval(session,"D[("+regularCubicSource+"),x]");
+    const auto regularCubicPrimitive=eval(session,"integrate[("+regularCubicInput+"),x]");
+    tests.expect(regularCubicPrimitive.find("integrate[")==std::string::npos,
+        "higher radical primitive resolves before the conjugate-zero point check");
+    const auto regularCubicAst=session.parseExpression(regularCubicPrimitive);
+    tests.expectEqual(eval(session,"N[("+formatting::formatExpr(symbolic::substituteSymbol(regularCubicAst,
+        session.symbolTable().find("x"),session.evaluate("1")))+"),30]"),
+        eval(session,"N[1/(1+(-1)^(1/3)),30]"),
+        "higher radical materialization retains a principal-branch regular point where the norm vanishes");
+    tests.expectThrows<error::CalcError>([&]{(void)session.evaluate("integrate[1/0,x]");},
+        "speculative-primitive domain handling preserves a real input division-by-zero error");
+
+    const std::string regularRadicalSource = "1/(x+sqrt[1-x+x^4])";
+    const auto regularRadicalInput = eval(session, "D[" + regularRadicalSource + ",x]");
+    const auto regularRadicalPrimitive = eval(session, "integrate[(" + regularRadicalInput + "),x]");
+    const auto regularRadicalAst = session.parseExpression(regularRadicalPrimitive);
+    tests.expectEqual(eval(session, "N[(" + formatting::formatExpr(symbolic::substituteSymbol(
+        regularRadicalAst, session.symbolTable().find("x"), session.evaluate("1"))) + "),30]"),
+        eval(session, "N[1/2,30]"), "quadratic materialization keeps a regular point where only the conjugate vanishes");
+    const std::string dilogInput = "(1+exp[x]-x*exp[2x])/(1+exp[x])^2";
+    const auto dilogPrimitive = eval(session, "integrate[" + dilogInput + ",x]");
+    tests.expect(dilogPrimitive.find("polylog[2, -exp[x]]") != std::string::npos,
+        "exponential rational input connects its non-elementary remainder to a dilogarithm");
+    tests.expectEqual(eval(session, "integrate[log[1+exp[x]],x]"), std::string{"-polylog[2, -exp[x]]"},
+        "log of one plus an exponential connects directly to its dilogarithm primitive");
+    tests.expectEqual(eval(session, "D[polylog[2,-exp[2*x]],x]"), std::string{"-2log[1+exp[2x]]"},
+        "polylog derivative uses proven nonzero exponential arguments without removable-zero cases");
+    tests.expectEqual(eval(session, "D[polylog[2,-3*exp[2*x+1]],x]"), std::string{"-2log[1+3*exp[2x+1]]"},
+        "polylog derivative recognizes a negative literal coefficient before held-input simplification");
+    tests.expect(eval(session, "D[polylog[2,a*exp[x]],x]").find("cases[") != std::string::npos,
+        "polylog derivative retains the zero case when the constant multiplier is unproved");
+    const auto dilogDerivative = session.evaluate("D[(" + dilogPrimitive + "),x]");
+    for (const std::string_view pointText : {"1/2", "2", "1/2+I/3"}) {
+        const auto point = session.evaluate(pointText), input = session.parseExpression(dilogInput);
+        const auto x = session.symbolTable().find("x");
+        tests.expectEqual(eval(session, "N[(" + formatting::formatExpr(symbolic::substituteSymbol(dilogDerivative, x, point)) + "),30]"),
+            eval(session, "N[(" + formatting::formatExpr(symbolic::substituteSymbol(input, x, point)) + "),30]"),
+            "dilog primitive differentiates independently at " + std::string{pointText});
+    }
+    tests.expectEqual(eval(session,
+        "dimensions[integrate[table[(exp[x]*log[x]-exp[x]/x)/log[x]^2,{i,{1,2}}],x]]"),
+        std::string{"{2}"}, "two-level integration connects to table scalar leaves");
+    tests.expectEqual(eval(session, "dimensions[integrate[reshape[{}, {0,3}],x]]"),
+        std::string{"{0, 3}"}, "extended integration retains empty-array metadata");
+
     tests.expectEqual(eval(session, "integrate[li[x],x]"),
         std::string{"x li[x]-Ei[2log[x]]"},
         "li has a branch-safe principal antiderivative through Ei[2 Log[x]]");

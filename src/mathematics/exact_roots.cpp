@@ -156,16 +156,16 @@ std::optional<Number> exactPrincipalSquareRoot(const Number& value) {
     }
 
     // z = a + bI のprincipal square rootを u + vI とする。
-    //
+
     //   u^2 - v^2 = a
     //   2uv         = b
     //   u^2 + v^2   = |z| = sqrt(a^2+b^2)
-    //
+
     // よって
-    //
+
     //   u^2 = (|z| + a)/2
     //   v^2 = (|z| - a)/2
-    //
+
     // となる。現在のNumberは実部・虚部がRationalまでなので、|z|, u, |v|が
     // すべてexactなRealNumberとして閉じる場合だけNumberへ畳み込む。
     const auto& complex = value.asComplex();

@@ -1,7 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime">
-    <!-- Main menu -->
+    <!-- メインメニュー。 -->
     <sys:String x:Key="MenuFile">_File</sys:String>
     <sys:String x:Key="MenuNew">_New</sys:String>
     <sys:String x:Key="MenuOpen">_Open...</sys:String>
@@ -62,7 +62,7 @@
     <sys:String x:Key="MenuSystemLog">_System Log...</sys:String>
     <sys:String x:Key="MenuAbout">_About...</sys:String>
 
-    <!-- Common UI -->
+    <!-- 共通の画面項目。 -->
     <sys:String x:Key="PlotPoints">PlotPoints</sys:String>
     <sys:String x:Key="PlotPointsToolTip">Relative sampling density. 100% is the Plot backend default; GUI range is 50% through 1000%.</sys:String>
     <sys:String x:Key="SamplePoint">SamplePoint</sys:String>
@@ -118,7 +118,7 @@
     <sys:String x:Key="Circle">Circle</sys:String>
     <sys:String x:Key="StartingEngine">Starting mmCal.Engine…</sys:String>
 
-    <!-- Export -->
+    <!-- エクスポート。 -->
     <sys:String x:Key="ExportTitle">Export</sys:String>
     <sys:String x:Key="ExportRange">Export range</sys:String>
     <sys:String x:Key="ExportCurrentView">Current view</sys:String>
@@ -153,13 +153,13 @@
     <sys:String x:Key="Antialias">Antialias</sys:String>
     <sys:String x:Key="ExportButton">Export...</sys:String>
 
-    <!-- Color / log -->
+    <!-- 色とログ。 -->
     <sys:String x:Key="ObjectColor">Object color</sys:String>
     <sys:String x:Key="SystemLogTitle">mmPlot System Log</sys:String>
     <sys:String x:Key="CopyAll">Copy All</sys:String>
     <sys:String x:Key="Close">Close</sys:String>
 
-    <!-- Model labels -->
+    <!-- モデルのラベル。 -->
     <sys:String x:Key="KindPoint">Point</sys:String>
     <sys:String x:Key="KindSegment">Segment</sys:String>
     <sys:String x:Key="KindLine">Line</sys:String>
@@ -177,7 +177,7 @@
     <sys:String x:Key="EndPoint">End point</sys:String>
     <sys:String x:Key="GeometryReadOnly">This construction is derived or its definition is not editable in this version.</sys:String>
 
-    <!-- Runtime status / dialogs -->
+    <!-- 実行時の状態とダイアログ。 -->
     <sys:String x:Key="UndoStatus">Undo</sys:String>
     <sys:String x:Key="RedoStatus">Redo</sys:String>
     <sys:String x:Key="Untitled">Untitled</sys:String>
@@ -310,7 +310,7 @@
     <sys:String x:Key="ArgbValidation">Use #RRGGBB or #AARRGGBB.</sys:String>
     <sys:String x:Key="SessionLogPath">Session log: {0}</sys:String>
 
-    <!-- Construction commands -->
+    <!-- 構成コマンド。 -->
     <sys:String x:Key="SelectBothOperands">Select both operands.</sys:String>
     <sys:String x:Key="SelectDifferentObjects">Select two different objects.</sys:String>
     <sys:String x:Key="SelectConstraint">Select constraint {0}.</sys:String>

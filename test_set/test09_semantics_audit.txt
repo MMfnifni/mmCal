@@ -1,11 +1,11 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test24_semantic_coherence.txt
-# ============================================================================
+# 旧ファイル：test24_semantic_coherence.txt。
+#
+#
 # @session
-# Stage 7: solver-safe normalization, negative domain knowledge, structural N, diagnostics, Lambert W backend classification
+# 第7段階：求解に安全な正規化，否定的な定義域の知識，構造を保つN，診断，Lambert W計算基盤の分類。
 solve[E^x==8,x,Real] ==> {x == log[8]}
 solve[exp[x]==8,x,Real] ==> {x == log[8]}
 solve[2^x==8,x,Real] ==> {x == 3}
@@ -27,13 +27,13 @@ solve[x==Pi,x,Integer] ==> {}
 solve[x==Phi,x,Rational] ==> {}
 N[x+Pi,20] ==> x+3.1415926535897932385
 N[sin[x]+Pi,20] ==> 3.1415926535897932385+sin[x]
-# Partial N preserves exact integers that can be structural/discrete parameters.
+# 部分的なNでは，構造や離散的なパラメータになり得る厳密な整数を保つ。
 N[x^2+2x+1,5] ==> x^2+2x+1
 N[perm[x,2],5] ==> perm[x, 2]
 N[comb[x,2],5] ==> comb[x, 2]
 N[lambertw[2,x],5] ==> lambertw[2, x]
 N[polylog[2,x],5] ==> polylog[2, x]
-# Approximate numeric coefficients still participate in canonical polynomial ordering.
+# 近似数値の係数も，標準的な多項式の順序に従う。
 N[1/3,5]x^2+N[1/2,5]x+N[2/3,5] ==> 0.33333x^2+0.50x+0.66667
 x-N[-2,5] ==> x+2.0
 x*N[-2+3I,5] ==> (-2.0+3.0I)x
@@ -51,16 +51,16 @@ N[lambertw[-1,-1/E+I/10^8],20] ==> -1.0001648721257003724-0.00016489025031827418
 N[lambertw[1,-1/E-I/10^8],20] ==> -1.0001648721257003724+0.00016489025031827418034I
 N[lambertw[-1,-1/E-I/10^8],20] ==> -3.0888430122347265671-7.4614892575256769112I
 
-# ============================================================================
-# Former file: test27_audit.txt
-# ============================================================================
+# 旧ファイル：test27_audit.txt。
+#
+#
 # @session
-# mmCal Phase 6 curated semantic audit
-# Focus: Phase 1-5 features plus cross-family calculus/limit invariants.
+# mmCal第6段階の選別した意味の監査。第1～5段階の機能と，函数族をまたぐ微積分・極限の不変条件を確認する。
+#
 
 Clear[]=>"Cleared"
 
-# first-class scalar cases: evaluation, calculus and limit propagation
+# スカラーのcasesを直接扱う際の評価，微積分，極限の伝播。
 cases[1/0 if False;2 if True]==>2
 cases[1 if False;3]==>3
 cases[1 if x>0;2 if x<=0]==>cases[1 if x > 0; 2 if x <= 0]
@@ -78,7 +78,7 @@ limit[cases[sin[x]/x if a>0;(1-cos[x])/x^2 if a<=0],x,0]==>cases[1 if a > 0; 1/2
 limit[cases[sin[x]/x if x>0;(1-cos[x])/x^2 if x<=0],x,0]==>Indeterminate
 limit[cases[1/x if a>0;x if a<=0],x,0,1]==>cases[Infinity if a > 0; 0 if a <= 0]
 
-# derivative-back invariants: an implemented primitive must differentiate back exactly
+# 微分による逆確認。実装した原始函数は，微分すると厳密に元へ戻る必要がある。
 fullSimplify[D[integrate[x^5+3x^2-7,x],x]-(x^5+3x^2-7)]==>0
 fullSimplify[D[integrate[sin[x]^6,x],x]-sin[x]^6]==>0
 fullSimplify[D[integrate[exp[x],x],x]-exp[x]]==>0
@@ -96,7 +96,7 @@ D[integrate[lambertw[x],x],x]==>lambertw[x]
 D[integrate[sinc[x Rad],x],x]==>sinc[x Rad]
 D[integrate[digamma[x],x],x]==>digamma[x]
 
-# exact limit matrix, including oscillation and principal-branch special points
+# 振動と主値分岐の特殊点を含む，厳密な極限の検査一覧。
 limit[sin[x]/x,x,0]==>1
 limit[(1-cos[x])/x^2,x,0]==>1/2
 limit[1/x,x,0,1]==>Infinity
@@ -120,7 +120,7 @@ limit[li[x],{x,1,1}]==>-Infinity
 limit[li[x],x,Infinity]==>Infinity
 limit[li[x],x,-Infinity]==>ComplexInfinity
 
-# general Q[x1,...,xn] polynomial ideals and public term orders
+# 一般のQ[x1,...,xn]の多項式イデアルと，公開の項順序。
 groebnerBasis[{x y-1,y^2-x},{x,y},Lex]==>{x-y^2,y^3-1}
 groebnerBasis[{x y-1,y^2-x},{x,y},GrLex]==>{-y+x^2,-1+x y,-x+y^2}
 groebnerBasis[{x y-1,y^2-x},{x,y},GrevLex]==>{-y+x^2,-1+x y,-x+y^2}
@@ -136,7 +136,7 @@ groebnerBasis[{2x+2y-2,3x-3y},{x,y},Lex]==>{x-1/2,y-1/2}
 groebnerBasis[{x/2+y/3-1,x-y},{x,y},Lex]==>{x-6/5,y-6/5}
 polynomialReduce[x^3-y^3,{x-y},{x,y},Lex]==>{{x y+x^2+y^2},0}
 
-# Gröbner-backed nonlinear solve and exact algebraic fallback
+# Gröbner基底による非線形求解と，厳密な代数的代替処理。
 solve[{x+y==3,x y==2},{x,y}]==>{{x == 1,y == 2},{x == 2,y == 1}}
 solve[{x-y==0,y-z==0,z^2==1},{x,y,z}]==>{{x == 1,y == 1,z == 1},{x == -1,y == -1,z == -1}}
 solve[{x+y==1,x+y==2},{x,y}]==>{}
@@ -149,7 +149,7 @@ solve[{z-x-y==0,x^2+y^2==1},{x,y,z},Real]==>{{y == sqrt[1-x^2],z == x+sqrt[1-x^2
 solve[{z==x+y,x*y==1},{x,y,z},Real]==>{{y == 1/x,z == x+1/x} where x in Real if x != 0}
 solve[x^5-x-1==0,x]==>{x == root[{-1,-1,0,0,0,1},1,Complex],x == root[{-1,-1,0,0,0,1},2,Complex],x == root[{-1,-1,0,0,0,1},3,Complex],x == root[{-1,-1,0,0,0,1},1],x == root[{-1,-1,0,0,0,1},5,Complex]}
 
-# Phase 5 complex digamma/trigamma certification and recurrence identities
+# 第5段階の複素digamma/trigammaの保証と，漸化式の恒等性。
 N[digamma[1+I],20]=>0.094650320622476977272+1.0766740474685811741I
 N[trigamma[1+I],20]=>0.4630000966227637863-0.79423354275931886558I
 N[digamma[-1/2],20]=>0.036489973978576520559
@@ -165,7 +165,7 @@ D[digamma[x],x]==>trigamma[x]
 digamma[0]=>DomainError
 trigamma[-1]=>DomainError
 
-# bounded-work boundaries must stay classified as backend limits, not invented values
+# 計算量の上限は計算基盤の制限として分類し，値を作ってはならない。
 N[Ei[96],20]=>5.1831746110039680653e39
 N[Ei[97],20]=>13942532424263388810000000000000000000000.0
 N[Si[96],20]=>1.5725687465291300355
@@ -184,11 +184,11 @@ N[ellipticF[1/2,19/20],20]=>0.52099294480389383536
 N[zeta[1/2],20]==>-1.4603545088095868129
 N[zeta[1/2+I],20]==>0.14393642707718906032-0.72209974353167308913I
 
-# ============================================================================
-# Former file: test28_semantic_hardening.txt
-# ============================================================================
+# 旧ファイル：test28_semantic_hardening.txt。
+#
+#
 # @session
-# Definedness-preserving simplification and assumption-gated cancellation.
+# 定義可能性を保つ簡約と，仮定が成立する場合だけの相殺。
 simplify[1/x-1/x]==>1/x-1/x
 simplify[1/x-1/x,x!=0]==>0
 simplify[0*(1/x)]==>0*1/x
@@ -202,13 +202,13 @@ simplify[sin[1/x]^2+cos[1/x]^2,x!=0]==>1
 fullSimplify[1/x-1/x]==>1/x-1/x
 fullSimplify[1/x-1/x,x!=0]==>0
 
-# ValueFacts may prove realness/sign without proving that the expression is defined.
+# ValueFactsは，式の定義可能性を証明せずに実数性や符号を証明する場合がある。
 simplify[im[1/x],element[x,Real]]==>im[1/x]
 simplify[im[1/x],{element[x,Real],x!=0}]==>0
 simplify[sign[exp[1/x]],element[x,Real]]==>sign[exp[1/x]]
 simplify[sign[exp[1/x]],{element[x,Real],x!=0}]==>1
 
-# Existing safe simplifications remain enabled when no domain hole is present.
+# 定義域に穴がなければ，既存の安全な簡約を引き続き有効にする。
 simplify[x-x]==>0
 simplify[0*x]==>0
 simplify[exp[x]/exp[x]]==>1
@@ -216,11 +216,11 @@ simplify[sin[x]^2+cos[x]^2]==>1
 simplify[x^0]==>x^0
 simplify[x^0,x!=0]==>1
 
-# ============================================================================
-# Former file: test29_simplifier_domain_audit.txt
-# ============================================================================
+# 旧ファイル：test29_simplifier_domain_audit.txt。
+#
+#
 # @session
-# Domain-preserving degenerate special-function rules.
+# 退化した特殊函数の規則でも定義域を保つ。
 hypergeometric1F1[0,3,1/x]==>hypergeometric1F1[0, 3, 1/x]
 simplify[hypergeometric1F1[0,3,1/x],x!=0]==>1
 hypergeometric2F1[0,2,3,1/x]==>hypergeometric2F1[0, 2, 3, 1/x]
@@ -240,23 +240,23 @@ simplify[fallingfact[1/x,0],x!=0]==>1
 risingfact[1/x,0]==>risingfact[1/x, 0]
 simplify[risingfact[1/x,0],x!=0]==>1
 
-# Exact principal-power and zeta definedness.
+# 厳密な主値冪とzetaの定義可能性。
 simplify[0*x^(3/2)]==>0
 simplify[0*x^(-3/2)]==>0*x^(-3/2)
 simplify[0*x^(-3/2),x!=0]==>0
 simplify[zeta[x]-zeta[x]]==>zeta[x]-zeta[x]
 simplify[zeta[x]-zeta[x],x!=1]==>0
 
-# FullSimplify must not create an uglier Fourier candidate merely to preserve the same hole.
+# 同じ穴を保つためだけに，FullSimplifyがより複雑なFourier候補を作ってはならない。
 fullSimplify[sin[1/x]^2+cos[1/x]^2]==>cos[1/x]^2+sin[1/x]^2
 fullSimplify[sin[1/x]^2+cos[1/x]^2,x!=0]==>1
 
-# Explicit simplify may flatten exact rational linear combinations, but must preserve domain holes.
+# 明示的なsimplifyは厳密な有理係数の線形結合を平坦化できるが，定義域の穴を保つ必要がある。
 simplify[2(a+b)-2(a-b)-4b]==>0
 simplify[2(log[x]-log[x])]==>2(log[x]-log[x])
 simplify[2(log[x]-log[x]),x>0]==>0
 
-# SolutionSet / cases branch access is zero-based and preserves conditions in two-argument at.
+# SolutionSetとcasesの枝の取得は零始まりであり，二引数のatでは条件を保つ。
 at[solve[x^2==1,x],0]==>{x == 1}
 at[solve[x^2==1,x],1,x]==>-1
 at[solve[{x+y==3,x*y==2},{x,y}],1,x]==>2
@@ -279,7 +279,7 @@ at[solve[x^2==1,x],0,y]==>DomainError: at binding selector is not a solver varia
 at[solve[x^2==1,x],0,1]==>TypeError: at solution binding selector must be a symbol
 toNormal[solve[x^2==1,x]]==>{x == 1, x == -1}
 
-# v1.5.5 cross-feature bug-hunt regressions
+# v1.5.5の機能をまたぐ不具合探索の回帰検査。
 limit[D[abs[x],x],x,0,1]==>1
 limit[D[abs[x],x],x,0,-1]==>-1
 limit[D[x,{x,4097}],x,0]==>0
@@ -306,7 +306,7 @@ limit[cases[x if x>=0;-x if x<0],x,0]==>0
 limit[cases[1 if x>0;2 if x<0],x,0]==>Indeterminate
 D[normal[series[exp[x],{x,0,5}]],x]==>1+x+x^2/2+x^3/6+x^4/24
 
-# Principal inverse composition keeps branch/domain semantics asymmetric.
+# 主値の逆函数の合成では，分岐と定義域の非対称な意味を保つ。
 sin[asin[x]]==>x
 cos[acos[x]]==>x
 sinh[asinh[x]]==>x
@@ -318,12 +318,12 @@ solve[tanh[atanh[x]]==x,x]==>All if 1-x^2 != 0
 asin[sin[x]]==>asin[sin[x]]
 sin[asin[ComplexInfinity]]==>sin[asin[ComplexInfinity]]
 
-# Limit direct substitution must respect solve binders.
+# Limitの直接代入はsolveの束縛を尊重する。
 limit[solve[x==1,x],x,0]==>solve[x == 1, x]
 limit[solve[y==x,y],x,0]==>solve[y == 0, y]
 limit[solve[{x+y==1,x>0},{x,y}],x,0]==>solve[{x+y == 1, x > 0}, {x, y}]
 
-# Held vector-calculus and numerical-derivative controls survive outer Limit substitution.
+# 保持されたベクトル微積分や数値微分の制御値は，外側のLimitの代入でも維持する。
 limit[grad[x^2,{x}],x,0]==>{0}
 limit[divergence[{x^2,y},{x,y}],x,0]==>1
 limit[curl[{-y,x},{x,y}],x,0]==>2
@@ -334,7 +334,7 @@ limit[directionalDerivative[x^2+y^2,{1,0},{x,y}],x,0]==>0
 limit[diff[x^2,x,1],x,0]==>diff[x^2, x, 1]
 limit[diff[x^2,x,x],x,0]==>diff[x^2, x, 0]
 
-# Held algebra transforms, Series pipelines, and ragged braces compose through Limit.
+# 保持された代数変換，Series処理，不揃いな波括弧をLimitへ合成する。
 limit[collect[x^2+x,x],x,0]==>0
 limit[groebnerBasis[{x^2+y,x*y-1},{x,y}],x,0]==>{y, -1, y^2}
 limit[polynomialReduce[x^2+y,{x+y},{x,y}],x,0]==>{{-y}, y^2+y}
@@ -344,7 +344,7 @@ limit[normal[series[exp[x],{x,0,2}]],x,0]==>1
 limit[toNormal[series[exp[x],{x,0,2}]],x,0]==>1
 limit[{{x-y},y^2+y},x,0]==>{{-y}, y^2+y}
 
-# Held symbolic frontends compose across integration, Series, and Solve.
+# 保持された記号処理を，積分，Series，Solveにまたがって合成する。
 integrate[D[x^2,x],x]==>x^2
 integrate[normal[series[exp[x],{x,0,2}]],x]==>x+x^2/2+x^3/6
 normal[series[D[exp[x],x],{x,0,5}]]==>1+x+x^2/2+x^3/6+x^4/24+x^5/120
@@ -352,7 +352,7 @@ normal[series[normal[series[exp[x],{x,0,5}]],{x,0,3}]]==>1+x+x^2/2+x^3/6
 solve[D[x^2,x]==2*x,x,Real]==>All
 solve[normal[series[exp[x],{x,0,2}]]==1+x+x^2/2,x,Real]==>All
 
-# Safe held-frontends also materialize when nested inside ordinarily evaluated expressions.
+# 通常評価される式の内部でも，安全な保持処理を実体化する。
 integrate[1+D[x^2,x],x]==>x^2+x
 integrate[sin[D[x^2,x]],x]==>-cos[2x]/2
 integrate[1+normal[series[exp[x],{x,0,2}]],x]==>2x+x^2/2+x^3/6
@@ -361,7 +361,7 @@ normal[series[1+normal[series[exp[x],{x,0,2}]],{x,0,2}]]==>2+x+x^2/2
 D[1+normal[series[exp[x],{x,0,2}]],x]==>x+1
 D[sin[normal[series[x,{x,0,2}]]],x]==>cos[x]
 
-# Vector-calculus and explicit algebra-transform frontends compose through outer Hold semantics.
+# 保持する外側の意味を通じて，ベクトル微積分と明示的な代数変換を合成する。
 grad[D[x^2,x],{x}]==>{2}
 jacobian[{D[x^2,x],normal[series[exp[y],{y,0,2}]]},{x,y}]==>{{2, 0}, {0, y+1}}
 laplacian[normal[series[exp[x],{x,0,3}]],{x}]==>x+1
@@ -371,7 +371,7 @@ normal[series[expand[(x+1)^3],{x,0,2}]]==>3x^2+3x+1
 solve[expand[(x+1)^2]==x^2+2*x+1,x,Real]==>All
 
 
-# Nested binder frontends compose without leaking outer symbolic variables into session bindings.
+# 入れ子の束縛処理を合成しても，外側の記号変数をセッションの束縛へ漏らさない。
 D[limit[x*y,x,0],y]==>0
 D[integrate[x*y,x],y]==>x^2/2
 integrate[limit[x*y,x,0],y]==>0
@@ -381,29 +381,179 @@ grad[limit[x*y,x,y],{y}]==>{2y}
 limit[integrate[x*y,x],y,0]==>0
 limit[1+integrate[x*y,x],y,0]==>1
 limit[limit[x*y,x,y],y,0]==>0
-# Algebraic composita cross the former degree-16 boundary while preserving exact embeddings.
+# 代数的合成体は，厳密な埋込みを保ちながら以前の次数16の境界を超える。
 (root[{-2,0,1},2]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1]==>root[{-2, 0, 1}, 2]
 (root[{1,0,1},2,Complex]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1]==>I
 root[{-2,0,0,1},1]+root[{-3,0,0,0,0,0,0,0,0,1},1]==>root[{-1331, 0, 0, -33552, 0, 0, -232920, 0, 0, -220605, 0, 0, -59976, 0, 0, -792, 0, 0, -681, 0, 0, 144, 0, 0, -18, 0, 0, 1}, 1]
-# symbolic triangular linear systems are not limited to four variables
+# 可約な次数26の多項式を，選択した実根または複素根で簡約する。
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},1],x]==>x^13-3
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},2],x]==>x^13-5
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},1,Complex],x]==>x^13-5
+# リテラルの実Rootの式木は，最後の結果を保証するまで一つの体内で保つ。
+(root[{-2,0,1},2]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])*(root[{-2,0,1},2]-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])==>root[{-2039, 11264, -28160, 42240, -42240, 29568, -14784, 5280, -1320, 220, -22, 1}, 1]
+# 明示的なminimalPolynomialは密な次数19の入力を因数分解し，通常のRoot構成は計算量を制限する。
+minimalPolynomial[root[{5,24,160,835,3196,9248,20944,38012,56134,68068,68068,56134,38012,20944,9248,3196,833,154,18,1},1],x]==>x^17+17x^16+136x^15+680x^14+2380x^13+6188x^12+12376x^11+19448x^10+24310x^9+24310x^8+19448x^7+12376x^6+6188x^5+2380x^4+680x^3+136x^2+19x+5
+minimalPolynomial[root[{5,24,160,835,3196,9248,20944,38012,56134,68068,68068,56134,38012,20944,9248,3196,833,154,18,1},1,Complex],x]==>x^17+17x^16+136x^15+680x^14+2380x^13+6188x^12+12376x^11+19448x^10+24310x^9+24310x^8+19448x^7+12376x^6+6188x^5+2380x^4+680x^3+136x^2+19x+5
+# 記号的な三角線形系は，変数4個の制限を持たない。
 solve[{a*x+y==1,x==2,z==3,w==4,v==5},{x,y,z,w,v}]==>{{x == 2, y == -(2a-1), z == 3, w == 4, v == 5}}
 solve[{a*x+y==1,x+y==2,z==3,w==4,v==5},{x,y,z,w,v}]==>cases[{{x == -1/(a-1), y == (2a-1)/(a-1), z == 3, w == 4, v == 5}} if a != 1; Unresolved if a == 1]
 solve[{a*x+y+v==2,x+y+z==3,y+z+w==4,z+w+v==5,x+w+v==6},{x,y,z,w,v}]==>cases[{{x == -7/(a-4), y == -(-4a+2)/(a-4), z == -(a+3)/(a-4), w == -(11-a)/(a-4), v == -(-5a+6)/(a-4)}} if -(a-4) != 0; Unresolved if -(a-4) == 0]
 solve[{a*x==1,b*y==2,c*z==3,d*w==4,e*v==5},{x,y,z,w,v}]==>cases[{{x == 1/a, y == 2/b, z == 3/c, w == 4/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
 solve[{a*x+y==1,b*y+z==2,c*z+w==3,d*w+v==4,e*v==5},{x,y,z,w,v}]==>cases[{{x == (1-(2-(3-(4-5/e)/d)/c)/b)/a, y == (2-(3-(4-5/e)/d)/c)/b, z == (3-(4-5/e)/d)/c, w == (4-5/e)/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
-# binomial solve uses the request branch budget instead of a degree-256 hard cap
+# 二項式の求解は次数256の固定上限ではなく，要求ごとの解の枝の予算を使う。
 at[solve[x^257-1==0,x],0,x]==>1
-# O(1) monomial-log primitive is not capped at degree 256
+# O(1)の単項式と対数の原始函数は，次数256に制限しない。
 integrate[x^1000*log[x],x]==>x^1001log[x]/1001-x^1001/1002001
-# trigonometric reduction formulas use the request integration budget beyond order 256
+# 三角函数の簡約公式は，256次を超えて要求ごとの積分予算を使う。
 fullSimplify[D[integrate[tan[x]^257,x],x]-tan[x]^257,cos[x]!=0]==>0
 fullSimplify[D[integrate[sin[x]^-257,x],x]-sin[x]^-257,sin[x]!=0]==>0
-# D uses request-scoped work budget instead of a fixed order-4096 cap
+# Dは固定の4096次上限ではなく，要求単位の計算量の予算を使う。
 D[x,{x,1000000}]==>0
-# high positive sin/cos powers use reduction formulas beyond the old Fourier degree cap
+# 高い正整数冪のsin/cosは，以前のFourier次数上限を超えて簡約公式を使う。
 fullSimplify[D[integrate[sin[x]^257,x],x]-sin[x]^257]==>0
 fullSimplify[D[integrate[cos[x]^258,x],x]-cos[x]^258]==>0
-# budget-held transforms preserve their canonical value; CLI tests assert the warning channel
+# 予算によって保持した変換でも標準形の値を保ち，CLIの検査で警告経路を確認する。
 expand[(x+1)^4096]==>(x+1)^4096
-# v1.5.5 simplify: quotient Power distribution is constant-work in the exponent.
+# v1.5.5のsimplify。商のPowerの分配は，指数に対して一定の計算量とする。
 simplify[((x+1)/(x-1))^65]==>(x+1)^65/(x-1)^65
+
+# @session
+# 合成監査7/8：数値統計と，構造を明示した取出し。
+median[table[sqrt[i],{i,1,3}]] ==> sqrt[2]
+var[{sqrt[2],-sqrt[2]}] ==> 2
+rms[table[sqrt[i],{i,1,3}]] ==> sqrt[2]
+var[N[range[3],10]] ==> 0.666666667
+map[var,table[{sqrt[i],-sqrt[i]},{i,1,3}],1] ==> {1, 2, 3}
+median[{N[1,2],N[1001/1000,2]}] ==> median[{1.0, 1.0}]
+var[{I,1}] ==> TypeError
+geomean[{-sqrt[2],2}] ==> DomainError
+solutionValues[solve[x^2==1,x]] ==> {1, -1}
+median[solutionValues[solve[x^2==2,x]]] ==> 0
+solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] ==> {{1, 2}}
+solutionValues[solve[(x-1)^2==0,x]] ==> {1}
+solutionValues[solve[x^2+1==0,x,Real]] ==> {}
+dimensions[solutionValues[solve[x^2+1==0,x,Real],{x}]] ==> {0, 1}
+dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] ==> {2, 2}
+map[solutionValues,table[solve[x^2==i,x],{i,1,2}]] ==> {{1, -1}, {sqrt[2], -sqrt[2]}}
+seriesCoefficients[series[x^2,{x,0,4}]] ==> {0, 0, 1, 0, 0}
+at[seriesCoefficients[series[sin[x],{x,0,5}]],5] ==> 1/120
+sum[seriesCoefficients[series[(1+x)^3,{x,0,5}]]] ==> 8
+map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]] ==> {{0, 1, 0, 0}, {0, 0, 1, 0}}
+seriesTerms[series[1/x+x^2,{x,0,3}]] ==> {{-1, 0, 1}, {2, 0, 1}}
+seriesTerms[series[sqrt[x],{x,0,2}]] ==> {{1/2, 0, 1}}
+seriesTerms[series[log[x]^2+x,{x,0,2}]] ==> {{1, 0, 1}, {0, 2, 1}}
+dimensions[seriesTerms[series[0,{x,0,2}]]] ==> {0, 3}
+D[sum[seriesCoefficients[series[x^2,{x,0,2}]]],x] ==> 0
+seriesCoefficients[normal[series[x,{x,0,2}]]] ==> TypeError
+savedSolutions:=solve[x^2==1,x] ==> {x == 1, x == -1}
+x:=9 ==> 9
+solutionValues[savedSolutions,x] ==> {1, -1}
+solutionValues[savedSolutions,{x}] ==> {{1}, {-1}}
+
+# @session
+savedSeries:=series[x^2,{x,0,4}] ==> seriesData[x, 0, {1, 0, 0}, 2, 5, 1]
+x:=9 ==> 9
+seriesCoefficients[savedSeries] ==> {0, 0, 1, 0, 0}
+seriesTerms[savedSeries] ==> {{2, 0, 1}}
+map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]] ==> {{0, 1, 0, 0}, {0, 0, 1, 0}}
+
+# @session
+# 観測値の形状と数値の証明を共有し，tableをShowへ合成する。
+min[table[sqrt[i],{i,2,4}]] ==> sqrt[2]
+max[table[-sqrt[i],{i,2,4}]] ==> -sqrt[2]
+min[{Pi,4,sqrt[2]}] ==> sqrt[2]
+Pi<4 ==> True
+Pi<=3 ==> False
+sin[1]<1 ==> True
+min[{N[1,2],N[1001/1000,2],0}] ==> 0
+max[{N[1,2],N[1001/1000,2],3}] ==> 3
+min[{N[1,2],N[1001/1000,2]}] ==> min[{1.0, 1.0}]
+mean[{{1,2},{3,4}}] ==> TypeError
+min[{{1,2},{3,4}}] ==> TypeError
+max[{{1,2},{3,4}}] ==> TypeError
+sum[{{1,2},{3,4}}] ==> 10
+prod[{{1,2},{3,4}}] ==> 24
+sum[{{1,2},{3}}] ==> TypeError
+map[mean,{{1,2},{3,4}},1] ==> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] ==> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] ==> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] ==> 5/4
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]] ==> Show[Plot[x, {x, 0, 1}], Plot[2x, {x, 0, 1}], Plot[3x, {x, 0, 1}]]
+Show[{Plot[x,{x,0,1}],{Plot[x^2,{x,0,1}],{}}}] ==> Show[Plot[x, {x, 0, 1}], Plot[x^2, {x, 0, 1}]]
+Show[{}] ==> TypeError
+Show[{Plot[x,{x,0,1}],1}] ==> TypeError
+x:=7 ==> 7
+i:=99 ==> 99
+Show[table[Plot[i*x,{x,0,1}],{i,1,2}]] ==> Show[Plot[x, {x, 0, 1}], Plot[2x, {x, 0, 1}]]
+i ==> 99
+x ==> 7
+
+# @session
+Show[table[ParametricPlot[{t,i*t},{t,0,1}],{i,1,2}]] ==> Show[ParametricPlot[{t, t}, {t, 0, 1}], ParametricPlot[{t, 2t}, {t, 0, 1}]]
+length[toNormal[Show[table[ParametricPlot[{t,i*t},{t,0,1}],{i,1,3}]]]] ==> 3
+toNormal[Show[{ListPlot[{0,1},Ticks->False],ParametricPlot[{t,t},{t,0,1},Ticks->True]}]] ==> DomainError
+
+# @session
+# 波括弧のリテラルと函数の合成にまたがる，空または可変の返値の形状規約。
+{range[0],range[1],range[2]} ==> {{}, {1}, {1, 2}}
+table[range[n],{n,0,2}] ==> {{}, {1}, {1, 2}}
+map[range,{0,1,2}] ==> {{}, {1}, {1, 2}}
+{identity[1],2} ==> {{{1}}, 2}
+{identity[1],identity[2]} ==> {{{1}}, {{1, 0}, {0, 1}}}
+{7,zeros[0,3]} ==> {7, reshape[{}, {0, 3}]}
+dimensions[{zeros[0,3],zeros[0,3]}] ==> {2, 0, 3}
+dimensions[{zeros[0,3],zeros[0,4]}] ==> {2, 0}
+arrayRank[{zeros[0,3],zeros[0,4]}] ==> 2
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] ==> {2, 2}
+arrayRank[{{{1},{2}},{{3,4},{5,6}}}] ==> 2
+at[{{{1},{2}},{{3,4},{5,6}}},1,1,0] ==> 5
+{{range[1],range[2]},{3,4}} ==> {{{1}, {1, 2}}, {3, 4}}
+{{range[0],range[0]},{range[1],range[2]}} ==> {{{}, {}}, {{1}, {1, 2}}}
+map[length,{range[0],range[2]},1] ==> {0, 2}
+map[length,{factorint[2],factorint[6]},1] ==> {1, 2}
+dimensions[map[sin,reshape[{}, {2,0,3}]]] ==> {2, 0, 3}
+map[length,reshape[{}, {2,0,3}],1] ==> {0, 0}
+dimensions[map[length,reshape[{}, {2,0,3}],2]] ==> {2, 0, 3}
+dimensions[map[length,zeros[0,3],1]] ==> {0, 3}
+map[length,zeros[0,3],0] ==> 0
+dimensions[table[zeros[0,3],{i,2}]] ==> {2, 0, 3}
+dimensions[table[table[log[0],{j,0}],{i,2}]] ==> {2, 0}
+table[log[0],{{i,0},{j,log[0]}}] ==> {}
+dimensions[table[zeros[0,3],{i,0}]] ==> {0}
+D[{range[1],range[2]},x] ==> {{0}, {0, 0}}
+D[zeros[0,3],x] ==> reshape[{}, {0, 3}]
+D[identity[2],x] ==> {{0, 0}, {0, 0}}
+D[{{x,1},{2,3}},x] ==> {{1, 0}, {0, 0}}
+D[{range[1],range[2]},{x,1000000}] ==> {{0}, {0, 0}}
+D[reshape[{x,1},{2,1}],x] ==> {{1}, {0}}
+integrate[{table[i*x,{i,1}],table[i*x,{i,2}]},x] ==> {{x^2/2}, {x^2/2, x^2}}
+{seriesCoefficients[series[x,{x,0,1}]],seriesCoefficients[series[x,{x,0,2}]]} ==> {{0, 1}, {0, 1, 0}}
+{solutionValues[solve[x==1,x]],solutionValues[solve[x^2==4,x]]} ==> {{1}, {2, -2}}
+N[{range[1],range[2]},8] ==> {{1}, {1, 2}}
+dimensions[normal[series[reshape[{}, {2,0,3}],{x,0,2}]]] ==> {2, 0, 3}
+dimensions[transpose[zeros[0,3]]] ==> {3, 0}
+at[reshape[{}, {2,0,3}],1] ==> reshape[{}, {0, 3}]
+reshape[{}, {10000000000,10000000000,0}] ==> reshape[{}, {10000000000, 10000000000, 0}]
+dimensions[map[sin,reshape[{}, {10000000000,10000000000,0}]]] ==> {10000000000, 10000000000, 0}
+dimensions[map[length,reshape[{}, {10000000000,10000000000,0}],3]] ==> {10000000000, 10000000000, 0}
+zeros[10000000000,0] ==> reshape[{}, {10000000000, 0}]
+map[length,zeros[10000000000,0],1] ==> ResourceLimitError
+savedShapes:={range[0],range[1],range[2]} ==> {{}, {1}, {1, 2}}
+savedShapes ==> {{}, {1}, {1, 2}}
+counter:=0 ==> 0
+varying[n]:=table[counter:=counter+1,{j,n}] ==> varying[n]:=table[counter:=counter+1, {j, n}]
+{varying[0],varying[1],varying[2]} ==> {{}, {1}, {2, 3}}
+counter ==> 3
+counter:=0 ==> 0
+map[varying,reshape[{}, {2,0,3}]] ==> reshape[{}, {2, 0, 3}]
+counter ==> 0
+i:=99 ==> 99
+table[if[i==0,{},log[0]],{i,0,1}] ==> DomainError
+i ==> 99
+map[length,{range[0],range[2]},1] ==> {0, 2}
+dimensions[toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]]] ==> {2, 2, 2}
+storedCoordinates:=toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]] ==> {{{0, 1}, {1, 2}}, {{0, 3}, {1, 4}}}
+dimensions[storedCoordinates] ==> {2, 2, 2}
+length[storedCoordinates] ==> 2
+dimensions[toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]]] ==> {2}
+map[length,toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]],1] ==> {2, 3}

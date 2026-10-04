@@ -290,11 +290,24 @@ normal[series[(1+x)^3,{x,0,5}]]
 -> x^3+3x^2+3x+1
 ```
 
-`normal` acts only on the top level. To recursively convert supported `Series` objects inside an expression:
+`series` / `seriesCoefficient` process scalar leaves of arrays and ragged braces. `normal` also converts SeriesData leaves inside braces. For recursive conversion through general calls:
 
 ```text
 toNormal[expr]
 ```
+
+Explicitly extract coefficient/solution arrays from structured results:
+
+```text
+seriesCoefficients[series[x^2,{x,0,4}]] -> {0, 0, 1, 0, 0}
+seriesTerms[series[1/x+log[x],{x,0,2}]] -> {{-1, 0, 1}, {0, 1, 1}}
+solutionValues[solve[x^2==1,x],x] -> {1, -1}
+median[solutionValues[solve[x^2==2,x]]] -> 0
+var[N[range[3],10]] -> 0.666666667
+median[table[sqrt[i],{i,1,3}]] -> sqrt[2]
+```
+
+`solutionValues` extracts unconditional finite isolated branches once each; conditions, free parameters and unresolved outcomes remain held with warnings. `seriesCoefficients` is pure Taylor only; use `seriesTerms` for Laurent/Puiseux/log layers. Statistics accept radicals and approximations, retaining a warning-bearing held call if information intervals cannot prove order.
 
 ## 11. Differentiation, integration, and limits
 
@@ -320,6 +333,7 @@ integrate[sin[x],x]                 -> -cos[x]
 integrate[x^2,{x,0,1}]              -> 1/3
 integrate[exp[-x],{x,0,Infinity}]   -> 1
 integrate[expr,x,assumptions]
+integrate[{x,x^2},x]               -> {x^2/2,x^3/3}
 ```
 
 Certified numerical integration:
@@ -408,7 +422,23 @@ Sequence generation and mapping:
 range[5]             -> {1,2,3,4,5}
 range[0,1,1/3]       -> {0,1/3,2/3,1}
 table[i^2,{i,5}]     -> {1,4,9,16,25}
+table[v^2,{v,{1,Pi,sqrt[2]}}] -> {1,Pi^2,2}
 map[sin,{0,Pi/2,Pi}] -> {0,1,0}
+map[sum,{{1,2},{3,4}},1] -> {3,7}
+map[solve,{x==1,x^2==4},{x,Real}]
+```
+
+The third `map` argument selects a level (`-1`: leaves, `0`: whole value, `1`: outer entries/rows) or supplies appended arguments. Use `map[f,value,level,{args...}]` to specify both.
+
+Equal result shapes form a dense Array; different lengths/ranks remain a general brace. Empty leaf transforms retain every known dimension without a sample call.
+
+```text
+{range[0],range[2]} -> {{}, {1,2}}
+table[range[n],{n,0,2}] -> {{}, {1}, {1,2}}
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] -> {2,2}
+dimensions[map[sin,reshape[{}, {2,0,3}]]] -> {2,0,3}
+map[length,reshape[{}, {2,0,3}],1] -> {0,0}
+D[zeros[0,3],x] -> reshape[{}, {0,3}]
 ```
 
 `sin[A]`, `exp[A]`, and similar forms are not automatically element-wise. Use `map` explicitly.
@@ -521,6 +551,16 @@ stddev[1,2,3]                  -> sqrt[6]/3
 corr[{1,2,3},{2,4,6}]          -> 1
 ```
 
+Observation statistics require rank-1 data; select matrix rows, columns or all elements explicitly:
+
+```text
+min[table[sqrt[i],{i,2,4}]] -> sqrt[2]
+map[mean,{{1,2},{3,4}},1] -> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] -> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] -> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] -> 5/4
+```
+
 Signals:
 
 ```text
@@ -572,6 +612,8 @@ Plot[{sin[x],cos[x]},{x,-Pi,Pi},PlotRange->{-1,1}]
 ParametricPlot[{cos[t],sin[t]},{t,0,2Pi},AspectRatio->1]
 ListPlot[{{0,0},{1,1},{2,4}},Joined->True]
 Show[Plot[sin[x],{x,-Pi,Pi}],Plot[cos[x],{x,-Pi,Pi}]]
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
+Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
 ```
 
 Main options:

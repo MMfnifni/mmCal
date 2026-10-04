@@ -76,7 +76,18 @@ private:
     std::vector<ActiveUserFunctionFrame> activeUserFunctions_;
     // 外側のsymbolic binderを内側frontendの先行materializeから保護する。
     // Environmentそのものを書き換えず，この評価器の再入時だけ自由記号として扱う。
-    std::vector<expression::Symbol> materializationProtectedSymbols_;
+    struct HeldSymbolProtection final {
+        expression::Symbol symbol;
+        std::size_t localDepth = 0;
+    };
+    std::vector<HeldSymbolProtection> materializationProtectedSymbols_;
+    // Dへ渡す有限和は，小さい確定区間を先に展開して可除特異点の分岐を避ける。
+    bool preferExplicitFiniteSums_ = false;
+    // 逆行列の特異点条件は成分の微分で消え得るため，D全体の結果へ付け直す。
+    std::vector<expression::Expr>* derivativeDomainConditions_ = nullptr;
+    std::size_t activeEvaluationDepth_ = 0;
+    [[nodiscard]] bool isMaterializationProtected(
+        const expression::Symbol& symbol) const noexcept;
     // N[...] の評価中だけ有効な要求精度スタック。
     // 外側のexact評価規則は変えず、FFT等のprecision-aware builtinだけがこの情報を参照する。
     std::vector<approximation::ApproximationContext> approximationContexts_;
@@ -103,10 +114,15 @@ private:
     [[nodiscard]] expression::Expr resolveHeldHistoryReferences(
         const expression::Expr& expression);
     [[nodiscard]] expression::Expr materializeSafeHeldFrontends(
-        const expression::Expr& expression);
+        const expression::Expr& expression, bool evaluateCalculus = true,
+        bool preserveIntegralForDerivative = false);
     [[nodiscard]] expression::Expr materializeSafeHeldFrontends(
         const expression::Expr& expression,
-        std::span<const expression::Symbol> protectedSymbols);
+        std::span<const expression::Symbol> protectedSymbols,
+        bool evaluateCalculus = true, bool preserveIntegralForDerivative = false);
+    [[nodiscard]] expression::Expr evaluateBraceCalculus(
+        const expression::Expr& value, const expression::CallExpr& call,
+        std::span<const expression::Expr> arguments);
     [[nodiscard]] expression::Expr evaluateDefinitions() const;
     [[nodiscard]] expression::Expr evaluateUndefine(std::span<const expression::Expr> arguments);
     void emitWarning(std::string_view code, std::string message);

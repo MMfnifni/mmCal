@@ -1,10 +1,10 @@
 // 指数函数の保証付き評価
 #include "certified_exponential.hpp"
 #include "certified_precision.hpp"
+#include "certified_series.hpp"
 
 #include "evaluation/evaluation_budget.hpp"
-#include "numeric/big_int.hpp"
-#include "numeric/rational.hpp"
+#include "numeric/detail/binary_scale.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -13,20 +13,11 @@
 
 namespace mmcal::approximation {
 namespace {
-
-using numeric::BigFloat;
 using numeric::BigInt;
 using numeric::Rational;
 
-[[nodiscard]] Rational rational(std::int64_t numerator, std::int64_t denominator = 1) {
-    return Rational{BigInt{numerator}, BigInt{denominator}};
-}
-
-
-[[nodiscard]] RealInterval exactIntegerInterval(
-    std::int64_t value,
-    std::size_t precisionBits) {
-    return RealInterval::fromRational(rational(value), precisionBits);
+[[nodiscard]] Rational rational(std::int64_t n, std::int64_t d = 1) {
+    return Rational{BigInt{n}, BigInt{d}};
 }
 
 struct PointExpResult final {
@@ -35,245 +26,123 @@ struct PointExpResult final {
     std::size_t squarings = 0;
 };
 
-struct ExpSeriesSplit final {
-    BigInt p{1};
-    BigInt q{1};
-    BigInt t{};
-};
-
-struct IntervalSeriesSplit final {
-    RealInterval p;
-    RealInterval t;
-};
-
 [[nodiscard]] bool preferExactSeries(const Rational& value) {
-    constexpr std::size_t exactOperandBits = 16;
-    return value.numerator().abs().bitLength() <= exactOperandBits
-        && value.denominator().bitLength() <= exactOperandBits;
+    return value.numerator().abs().bitLength() <= 16 && value.denominator().bitLength() <= 16;
 }
 
-[[nodiscard]] IntervalSeriesSplit splitExpSeriesInterval(
-    const RealInterval& x,
-    std::uint64_t begin,
-    std::uint64_t end,
-    std::size_t precisionBits) {
-    if (end == begin + 1) {
-        const RealInterval divisor = RealInterval::fromRational(
-            Rational{BigInt::fromUnsigned(begin)}, precisionBits);
-        const RealInterval ratio = divide(x, divisor, precisionBits);
-        return IntervalSeriesSplit{ratio, ratio};
-    }
-
-    const std::uint64_t middle = begin + (end - begin) / 2;
-    IntervalSeriesSplit left = splitExpSeriesInterval(
-        x, begin, middle, precisionBits);
-    IntervalSeriesSplit right = splitExpSeriesInterval(
-        x, middle, end, precisionBits);
-    return IntervalSeriesSplit{
-        multiply(left.p, right.p, precisionBits),
-        add(left.t, multiply(left.p, right.t, precisionBits), precisionBits)
-    };
-}
-
-// exp(x) のTaylor項 t_n=x^n/n! は
-//   t_n/t_(n-1) = numerator / (denominator*n)
-// というhypergeometric recurrenceを持つ。
-// [begin,end) をbinary splittingし、T/Qとしてその区間のprefix積和を返す。
-[[nodiscard]] ExpSeriesSplit splitExpSeries(
-    const BigInt& numerator,
-    const BigInt& denominator,
-    std::uint64_t begin,
-    std::uint64_t end) {
-    if (end == begin + 1) {
-        const BigInt p = numerator;
-        const BigInt q = denominator * BigInt::fromUnsigned(begin);
-        return ExpSeriesSplit{p, q, p};
-    }
-
-    const std::uint64_t middle = begin + (end - begin) / 2;
-    ExpSeriesSplit left = splitExpSeries(numerator, denominator, begin, middle);
-    ExpSeriesSplit right = splitExpSeries(numerator, denominator, middle, end);
-
-    ExpSeriesSplit result;
-    result.p = left.p * right.p;
-    result.q = left.q * right.q;
-    result.t = left.t * right.q + left.p * right.t;
-    return result;
-}
-
-[[nodiscard]] std::size_t requiredExpPower(
-    std::size_t precisionBits,
-    std::size_t reductionBits) {
-    // |x|<=2^-r では、N次まで採った後のtailは
-    //   R_N <= 2*t_(N+1) <= 2 / (2^(r(N+1)) (N+1)!)
-    // と抑えられる。factorialのbit長だけでこの上界を保証し、
-    // 項数決定のために浮動小数点logや経験的停止条件を使わない。
-    const std::size_t targetBits = checkedPrecisionAdd(
-        precisionBits, 28, "Certified exp precision is too large");
-
+[[nodiscard]] std::size_t requiredExpPower(std::size_t bits, std::size_t reductionBits) {
+    const auto target = checkedPrecisionAdd(bits, 30, "Certified exp precision is too large");
     BigInt factorial{1};
     for (std::uint64_t m = 1;; ++m) {
-        evaluation::consumeEvaluationBudget(
-            evaluation::EvaluationResource::CertifiedRefinement);
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
         factorial *= BigInt::fromUnsigned(m);
-        const std::size_t factorialBits = factorial.bitLength();
-        const std::uint64_t n = m - 1;
-        if (n <= static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
-            const std::size_t nBits = static_cast<std::size_t>(n);
-            if (reductionBits != 0
-                && m <= std::numeric_limits<std::size_t>::max() / reductionBits) {
-                const std::size_t reducedBits = static_cast<std::size_t>(m) * reductionBits;
-                if (factorialBits != 0
-                    && factorialBits <= std::numeric_limits<std::size_t>::max() - reducedBits
-                    && factorialBits + reducedBits >= targetBits + 2)
-                    return nBits;
-            }
+        if (m <= std::numeric_limits<std::size_t>::max() / reductionBits) {
+            const auto powerBits = static_cast<std::size_t>(m) * reductionBits;
+            if (powerBits >= target || factorial.bitLength() - 1 >= target - powerBits)
+                return static_cast<std::size_t>(m - 1);
         }
-
         if (m == std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("Certified exp series index is too large");
     }
 }
 
-
-// 0 <= x <= 1/2 の一点をbinary-splitting Taylor級数で囲う。
-[[nodiscard]] PointExpResult encloseExpSmallNonNegative(
-    const Rational& x,
-    std::size_t precisionBits,
-    std::size_t reductionBits) {
-    if (x < rational(0) || x > rational(1, 2))
-        throw std::invalid_argument("Reduced exponential argument must be in [0, 1/2]");
-
-    const RealInterval one = exactIntegerInterval(1, precisionBits);
+// 0<=x<=1/2では正の残余和は次の項を1-x/(N+2)で割った値以下となる。部分和とこの上界は，
+// ともに約分しない整数で計算する。
+[[nodiscard]] PointExpResult encloseExpSeries(const Rational& x, std::size_t bits) {
     if (x.isZero())
-        return PointExpResult{one, 1, 0};
-
-    const std::size_t maxPower = requiredExpPower(precisionBits, reductionBits);
-    if (maxPower == 0)
-        return PointExpResult{one, 1, 0};
-    if (maxPower >= std::numeric_limits<std::uint64_t>::max())
+        return {RealInterval::fromRational(rational(1), bits), 1, 0};
+    const auto exponent = numeric::detail::floorLog2PositiveRatio(x.numerator(), x.denominator());
+    const auto reductionBits = exponent >= -2 ? std::size_t{1}
+        : static_cast<std::size_t>(-(exponent + 1));
+    const auto power = requiredExpPower(bits, reductionBits);
+    if (power >= std::numeric_limits<std::uint64_t>::max() - 1)
         throw std::overflow_error("Certified exp series index is too large");
-
-    const std::uint64_t end = static_cast<std::uint64_t>(maxPower) + 1;
-
-    if (preferExactSeries(x)) {
-        const ExpSeriesSplit split = splitExpSeries(
-            x.numerator(), x.denominator(), 1, end);
-
-        // T/Q = x/1! + ... + x^N/N!、P/Q = x^N/N!。
-        const Rational partial = rational(1) + Rational{split.t, split.q};
-        const Rational lastTerm{split.p, split.q};
-        const Rational nextTerm = lastTerm * x
-            / Rational{BigInt::fromUnsigned(end)};
-        const Rational ratio = x / Rational{BigInt::fromUnsigned(end + 1)};
-        const Rational tailBound = nextTerm / (rational(1) - ratio);
-        return PointExpResult{
-            RealInterval::fromRationalBounds(
-                partial, partial + tailBound, precisionBits),
-            maxPower + 1,
-            0
-        };
-    }
-
-    // 巨大な分子・分母を持つRationalをexact binary splittingすると、
-    // q^Nの中間整数が要求precisionを大幅に超えて膨らむ。
-    // この場合だけ固定precisionのinterval binary splittingへ切り替え、
-    // 証明付き外向き丸めを保ちながら中間整数の無制限成長を避ける。
-    const RealInterval xInterval = RealInterval::fromRational(x, precisionBits);
-    const IntervalSeriesSplit split = splitExpSeriesInterval(
-        xInterval, 1, end, precisionBits);
-    const RealInterval partial = add(
-        exactIntegerInterval(1, precisionBits), split.t, precisionBits);
-    const RealInterval nextIndex = RealInterval::fromRational(
-        Rational{BigInt::fromUnsigned(end)}, precisionBits);
-    const RealInterval nextTerm = divide(
-        multiply(split.p, xInterval, precisionBits), nextIndex, precisionBits);
-    const RealInterval ratio = divide(
-        xInterval,
-        RealInterval::fromRational(
-            Rational{BigInt::fromUnsigned(end + 1)}, precisionBits),
-        precisionBits);
-    const RealInterval tail = divide(
-        nextTerm,
-        subtract(exactIntegerInterval(1, precisionBits), ratio, precisionBits),
-        precisionBits);
-    const RealInterval nonNegativeTail = RealInterval::fromRationalBounds(
-        rational(0), tail.upper().toRational(), precisionBits);
-    return PointExpResult{
-        add(partial, nonNegativeTail, precisionBits),
-        maxPower + 1,
-        0
-    };
+    const auto end = static_cast<std::uint64_t>(power) + 1;
+    const auto& a = x.numerator();
+    const auto& b = x.denominator();
+    const auto split = series::binarySplit(1, end, [&](std::uint64_t k) {
+        return std::pair{a, b * BigInt::fromUnsigned(k)};
+    });
+    const auto partial = series::integerRatio(split.q + split.t, split.q, bits);
+    const auto nextIndex = BigInt::fromUnsigned(end);
+    const auto afterNext = BigInt::fromUnsigned(end + 1);
+    const auto tail = series::integerRatio(split.p * a * afterNext,
+        split.q * nextIndex * (b * afterNext - a), bits);
+    const auto upper = add(partial, tail, bits);
+    return {{partial.lower(), upper.upper()}, power + 1, 0};
 }
 
-[[nodiscard]] PointExpResult encloseExpPoint(
-    Rational x,
-    std::size_t precisionBits) {
+[[nodiscard]] PointExpResult encloseExpPoint(Rational x, std::size_t bits) {
     const bool negative = x < rational(0);
     if (negative)
         x = -x;
-
-    // exp(x) = exp(x / 2^k)^(2^k)。
-    // 小さいRationalは1/2までの縮約でexact binary splittingが最速だが、
-    // 巨大な分子・分母を持つ値は固定precision interval演算へ落ちるため、
-    // さらに2^-24まで縮約して級数項数を減らした方が速い。
-    const bool exactSeries = preferExactSeries(x);
-    const std::size_t reductionBits = exactSeries ? 1 : 24;
-    BigInt reductionDenominator{1};
-    reductionDenominator <<= reductionBits;
-    const Rational reductionTarget{BigInt{1}, std::move(reductionDenominator)};
-
     std::size_t squarings = 0;
-    while (x > reductionTarget) {
-        evaluation::consumeEvaluationBudget(
-            evaluation::EvaluationResource::CertifiedRefinement);
+    while (x > rational(1, 2)) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
         x /= rational(2);
-        ++squarings;
+        squarings = checkedPrecisionAdd(squarings, 1, "Certified exp reduction is too large");
     }
-
-    PointExpResult result = encloseExpSmallNonNegative(
-        x, precisionBits, reductionBits);
-    result.squarings = squarings;
+    const auto workBits = checkedPrecisionAdd(checkedPrecisionAdd(bits, 32,
+        "Certified exp precision is too large"), squarings, "Certified exp precision is too large");
+    PointExpResult result{RealInterval::fromRational(rational(1), workBits), 0, squarings};
+    if (preferExactSeries(x)) {
+        result = encloseExpSeries(x, workBits);
+        result.squarings = squarings;
+    }
+    else if (series::isDyadic(x)) {
+        // exp(分割値の和)=各expの積を使う。後半の小さい分割値は少数の項で済むため，
+        // 長い二進有理数の分母を，元の入力の大きさに対応する項数Nだけ累乗しない。
+        series::dyadicChunks(series::exactDyadic(x), [&](const auto&, const auto&, const auto& delta) {
+            const auto factor = encloseExpSeries(delta.toRational(), workBits);
+            result.interval = multiply(result.interval, factor.interval, workBits);
+            result.termsUsed = checkedPrecisionAdd(result.termsUsed, factor.termsUsed,
+                "Certified exp term count is too large");
+        });
+    }
+    else {
+        // 大きな非二進有理数の厳密な入力は，丸めた中心値に置き換えず包含する。
+        // 単調性を使って両端点の指数函数を包含する。
+        const auto input = RealInterval::fromRational(x, workBits);
+        const auto lower = encloseExpPoint(input.lower().toRational(), workBits);
+        const auto upper = encloseExpPoint(input.upper().toRational(), workBits);
+        result.interval = RealInterval{lower.interval.lower(), upper.interval.upper()};
+        result.termsUsed = checkedPrecisionAdd(lower.termsUsed, upper.termsUsed,
+            "Certified exp term count is too large");
+    }
     for (std::size_t i = 0; i < squarings; ++i) {
-        evaluation::consumeEvaluationBudget(
-            evaluation::EvaluationResource::CertifiedRefinement);
-        result.interval = multiply(result.interval, result.interval, precisionBits);
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
+        result.interval = multiply(result.interval, result.interval, workBits);
     }
-
-    if (!negative)
-        return result;
-
-    // exp(-x)=1/exp(x)。正数区間なので0を跨がず、安全に逆数区間を作れる。
-    result.interval = divide(exactIntegerInterval(1, precisionBits), result.interval, precisionBits);
+    if (negative)
+        result.interval = divide(RealInterval::fromRational(rational(1), workBits), result.interval, workBits);
+    result.interval = result.interval.roundedOutward(bits);
     return result;
 }
-
 } // namespace
 
-CertifiedExponentialResult encloseExp(
-    const RealInterval& input,
-    std::size_t precisionBits) {
+CertifiedExponentialResult encloseExp(const Rational& input, std::size_t precisionBits) {
     if (precisionBits == 0)
         throw std::invalid_argument("Certified exp precision must be at least one bit");
-
-    // expは実軸上で厳密に単調増加するため、exp([a,b])=[exp(a),exp(b)]。
-    const PointExpResult lower = encloseExpPoint(input.lower().toRational(), precisionBits);
-
-    /*
-    旧実装ではpoint intervalでもlower/upperを同じ値から二度Taylor評価していた。
-    N[E,n]やN[exp[1],n]はexact pointなので完全な重複計算になる。
-    pointなら一度のcertified enclosureをそのまま返し、区間入力だけ上端を別評価する。
-    */
-    if (input.isPoint())
-        return CertifiedExponentialResult{
-            lower.interval, lower.termsUsed, lower.squarings};
-
-    const PointExpResult upper = encloseExpPoint(input.upper().toRational(), precisionBits);
-    return CertifiedExponentialResult{
-        RealInterval{lower.interval.lower(), upper.interval.upper()},
-        lower.termsUsed + upper.termsUsed,
-        lower.squarings + upper.squarings
-    };
+    const auto result = encloseExpPoint(input, precisionBits);
+    return {result.interval, result.termsUsed, result.squarings};
 }
 
+CertifiedExponentialResult encloseExp(const RealInterval& input, std::size_t precisionBits) {
+    if (precisionBits == 0)
+        throw std::invalid_argument("Certified exp precision must be at least one bit");
+    const auto workBits = checkedPrecisionAdd(precisionBits, 16, "Certified exp precision is too large");
+    const auto lower = encloseExpPoint(input.lower().toRational(), workBits);
+    if (input.isPoint())
+        return {lower.interval.roundedOutward(precisionBits), lower.termsUsed, lower.squarings};
+    // exp(upper)=exp(lower)*exp(width)を使う。上向きに丸めた幅は入力区間全体を保つ。
+    // 狭い区間では小さい指数補正だけで済み，二つ目の端点を全精度で計算する必要がない。
+    const auto width = numeric::subtract(input.upper(), input.lower(), workBits,
+        numeric::RoundingMode::TowardPositive);
+    const auto correction = encloseExpPoint(width.toRational(), workBits);
+    const auto upper = numeric::multiply(lower.interval.upper(), correction.interval.upper(),
+        workBits, numeric::RoundingMode::TowardPositive);
+    return {RealInterval{lower.interval.lower(), upper}.roundedOutward(precisionBits),
+        checkedPrecisionAdd(lower.termsUsed, correction.termsUsed, "Certified exp term count is too large"),
+        checkedPrecisionAdd(lower.squarings, correction.squarings, "Certified exp reduction is too large")};
+}
 } // namespace mmcal::approximation

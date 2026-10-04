@@ -1,4 +1,4 @@
-// precision-aware certified Matrix backend
+// 要求精度を反映する保証付き行列計算基盤。
 #include "approximate_matrix.hpp"
 
 #include "approximation/certification_error.hpp"
@@ -107,6 +107,9 @@ private:
 struct EnclosedElements final {
     std::vector<ComplexInterval> certified;
     std::vector<ComplexInterval> information;
+    approximation::PrecisionInsufficientKind uncertainty =
+        approximation::PrecisionInsufficientKind::Refinable;
+    bool rigorous = true;
 };
 
 [[nodiscard]] std::optional<EnclosedElements> encloseElementsWithInformation(
@@ -121,12 +124,27 @@ struct EnclosedElements final {
         approximation::CertifiedEvaluator::EnclosureKind::Certified);
     if (!value)
         return std::nullopt;
-    return EnclosedElements{std::move(*value), std::move(*information)};
+    auto uncertainty = approximation::PrecisionInsufficientKind::Refinable;
+    bool rigorous = true;
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const Expr element = array.element(i);
+        if (element.isDecimalApproximation())
+            rigorous = rigorous && element.asDecimalApproximation().hasRigorousEnclosure();
+        else if (element.isComplexDecimalApproximation())
+            rigorous = rigorous && element.asComplexDecimalApproximation().real().hasRigorousEnclosure()
+                && element.asComplexDecimalApproximation().imaginary().hasRigorousEnclosure();
+        if (approximation::inferredApproximationContext(std::span{&element, 1})) {
+            uncertainty = approximation::PrecisionInsufficientKind::InputInformation;
+        }
+    }
+    return EnclosedElements{std::move(*value), std::move(*information), uncertainty, rigorous};
 }
 
 struct DualIntervalMatrix final {
     IntervalMatrix certified;
     IntervalMatrix information;
+    approximation::PrecisionInsufficientKind uncertainty =
+        approximation::PrecisionInsufficientKind::Refinable;
 
     void swapRows(std::size_t lhs, std::size_t rhs) noexcept {
         certified.swapRows(lhs, rhs);
@@ -139,11 +157,12 @@ struct DualIntervalMatrix final {
     std::size_t precisionBits,
     const approximation::CertifiedEvaluator& certified) {
     auto values = encloseElementsWithInformation(array, precisionBits, certified);
-    if (!values)
+    if (!values || !values->rigorous)
         return std::nullopt;
     return DualIntervalMatrix{
         IntervalMatrix{array.shape[0], array.shape[1], std::move(values->certified)},
-        IntervalMatrix{array.shape[0], array.shape[1], std::move(values->information)}};
+        IntervalMatrix{array.shape[0], array.shape[1], std::move(values->information)},
+        values->uncertainty};
 }
 
 [[nodiscard]] std::optional<std::size_t> selectPivot(
@@ -153,13 +172,26 @@ struct DualIntervalMatrix final {
     approximation::PrecisionInsufficientKind kind =
         approximation::PrecisionInsufficientKind::Refinable) {
     bool uncertain = false;
+    std::optional<std::size_t> bestRow;
+    std::optional<numeric::BigFloat> bestMagnitude;
     for (std::size_t row = firstRow; row < matrix.rows(); ++row) {
         const ComplexInterval& value = matrix(row, column);
-        if (!value.containsZero())
-            return row;
+        if (!value.containsZero()) {
+            const auto bits = value.real().lower().precisionBits();
+            const auto magnitude = approximation::add(
+                approximation::squareInterval(value.real(), bits),
+                approximation::squareInterval(value.imaginary(), bits), bits).lower();
+            if (!bestRow || magnitude > *bestMagnitude) {
+                bestRow = row;
+                bestMagnitude = magnitude;
+            }
+            continue;
+        }
         if (!exactZero(value))
             uncertain = true;
     }
+    if (bestRow)
+        return bestRow;
     if (uncertain)
         throw approximation::PrecisionInsufficient(
             "Matrix pivot nonzero status is not certified at the current precision", kind);
@@ -186,7 +218,7 @@ struct RrefResult final {
          column < limit && pivotRow < matrix.certified.rows(); ++column) {
         const auto selected = selectPivot(
             matrix.information, pivotRow, column,
-            approximation::PrecisionInsufficientKind::InputInformation);
+            matrix.uncertainty);
         if (!selected)
             continue;
 
@@ -194,11 +226,17 @@ struct RrefResult final {
         const ComplexInterval certifiedPivot = matrix.certified(pivotRow, column);
         const ComplexInterval informationPivot = matrix.information(pivotRow, column);
         for (std::size_t c = 0; c < matrix.certified.columns(); ++c) {
+            if (c == column)
+                continue;
             matrix.certified(pivotRow, c) = approximation::divide(
                 matrix.certified(pivotRow, c), certifiedPivot, precisionBits);
             matrix.information(pivotRow, c) = approximation::divide(
                 matrix.information(pivotRow, c), informationPivot, precisionBits);
         }
+        // 許容される全入力でp!=0を証明した後は，p/p=1であり，消去した成分は恒等的に零となる。
+        // 同じpの二回の出現を独立に扱わず，これらの恒等式を保つ。
+        matrix.certified(pivotRow, column) = exactComplex(1, precisionBits);
+        matrix.information(pivotRow, column) = exactComplex(1, precisionBits);
 
         for (std::size_t row = 0; row < matrix.certified.rows(); ++row) {
             if (row == pivotRow || exactZero(matrix.information(row, column)))
@@ -206,6 +244,8 @@ struct RrefResult final {
             const ComplexInterval certifiedFactor = matrix.certified(row, column);
             const ComplexInterval informationFactor = matrix.information(row, column);
             for (std::size_t c = 0; c < matrix.certified.columns(); ++c) {
+                if (c == column)
+                    continue;
                 matrix.certified(row, c) = approximation::subtract(
                     matrix.certified(row, c),
                     approximation::multiply(
@@ -217,6 +257,8 @@ struct RrefResult final {
                         informationFactor, matrix.information(pivotRow, c), precisionBits),
                     precisionBits);
             }
+            matrix.certified(row, column) = exactComplex(0, precisionBits);
+            matrix.information(row, column) = exactComplex(0, precisionBits);
         }
         pivotColumns.push_back(column);
         ++pivotRow;
@@ -226,11 +268,25 @@ struct RrefResult final {
         pivotRow, std::move(pivotColumns)};
 }
 
+[[nodiscard]] Expr propagateOrigin(Expr value, bool rigorous) {
+    if (rigorous)
+        return value;
+    if (value.isDecimalApproximation())
+        return Expr{value.asDecimalApproximation().asVerifiedApproximation()};
+    if (value.isComplexDecimalApproximation()) {
+        const auto& complex = value.asComplexDecimalApproximation();
+        return Expr{numeric::ComplexDecimalApproximation::fromComponents(
+            complex.real().asVerifiedApproximation(), complex.imaginary().asVerifiedApproximation(), false, false)};
+    }
+    return value;
+}
+
 [[nodiscard]] std::optional<Expr> decimalArray(
     std::vector<std::size_t> shape,
     const std::vector<ComplexInterval>& certified,
     const std::vector<ComplexInterval>& information,
-    std::size_t digits) {
+    std::size_t digits,
+    bool rigorous = true) {
     if (certified.size() != information.size())
         throw std::invalid_argument("Certified and information arrays must have the same size");
     std::vector<Expr> output;
@@ -241,7 +297,7 @@ struct RrefResult final {
             approximation::CertifiedValue{information[i]}, digits);
         if (!decimal)
             return std::nullopt;
-        output.push_back(*decimal);
+        output.push_back(propagateOrigin(*decimal, rigorous));
     }
     return Expr::array(std::move(shape), std::move(output));
 }
@@ -346,15 +402,17 @@ std::optional<Expr> approximateDot(
             }
         }
 
-        if (lhs.rank() == 1 && rhs.rank() == 1)
-            return approximation::finalizeCertifiedApproximation(
+        const bool rigorous = left->rigorous && right->rigorous;
+        if (lhs.rank() == 1 && rhs.rank() == 1) {
+            const auto scalar = approximation::finalizeCertifiedApproximation(
                 approximation::CertifiedValue{output.front()},
-                approximation::CertifiedValue{informationOutput.front()},
-                current.decimalDigits());
+                approximation::CertifiedValue{informationOutput.front()}, current.decimalDigits());
+            return scalar ? std::optional<Expr>{propagateOrigin(*scalar, rigorous)} : std::nullopt;
+        }
         const std::vector<std::size_t> shape = lhs.rank() == 1 || rhs.rank() == 1
             ? std::vector<std::size_t>{lhs.rank() == 1 ? rhsColumns : lhsRows}
             : std::vector<std::size_t>{lhsRows, rhsColumns};
-        return decimalArray(shape, output, informationOutput, current.decimalDigits());
+        return decimalArray(shape, output, informationOutput, current.decimalDigits(), rigorous);
     });
 }
 
@@ -384,7 +442,7 @@ std::optional<Expr> approximateDeterminant(
         for (std::size_t column = 0; column < matrix->certified.columns(); ++column) {
             const auto pivot = selectPivot(
                 matrix->information, column, column,
-                approximation::PrecisionInsufficientKind::InputInformation);
+                matrix->uncertainty);
             if (!pivot) {
                 const ComplexInterval zero = exactComplex(0, bits);
                 return approximation::finalizeCertifiedApproximation(
@@ -449,7 +507,7 @@ std::optional<Expr> approximateInverse(
     return retryApproximation(context, [&](const auto& current) -> std::optional<Expr> {
         const std::size_t bits = current.workingBinaryBits();
         const auto input = encloseElementsWithInformation(source, bits, certified);
-        if (!input)
+        if (!input || !input->rigorous)
             return std::nullopt;
         const std::size_t n = source.shape[0];
         const std::size_t columns = augmentedColumns(n);
@@ -471,7 +529,7 @@ std::optional<Expr> approximateInverse(
         }
         DualIntervalMatrix augmented{
             IntervalMatrix{n, columns, std::move(values)},
-            IntervalMatrix{n, columns, std::move(informationValues)}};
+            IntervalMatrix{n, columns, std::move(informationValues)}, input->uncertainty};
         const RrefResult reduced = intervalRref(std::move(augmented), bits, n);
         if (reduced.rank != n)
             throw std::domain_error("Matrix is singular");
@@ -565,7 +623,7 @@ std::optional<Expr> approximateSolveLinear(
         const std::size_t bits = current.workingBinaryBits();
         const auto coefficients = encloseElementsWithInformation(source, bits, certified);
         const auto right = encloseElementsWithInformation(rhs, bits, certified);
-        if (!coefficients || !right)
+        if (!coefficients || !right || !coefficients->rigorous || !right->rigorous)
             return std::nullopt;
 
         const std::size_t rows = source.shape[0];
@@ -589,7 +647,8 @@ std::optional<Expr> approximateSolveLinear(
         RrefResult reduced = intervalRref(
             DualIntervalMatrix{
                 IntervalMatrix{rows, augmentedColumns, std::move(values)},
-                IntervalMatrix{rows, augmentedColumns, std::move(informationValues)}},
+                IntervalMatrix{rows, augmentedColumns, std::move(informationValues)},
+                coefficients->uncertainty},
             bits, variables);
         for (std::size_t row = reduced.rank; row < rows; ++row) {
             const ComplexInterval& residual = reduced.information(row, variables);
@@ -598,7 +657,10 @@ std::optional<Expr> approximateSolveLinear(
             if (!exactZero(residual))
                 throw approximation::PrecisionInsufficient(
                     "Linear system consistency is not certified by the input information",
-                    approximation::PrecisionInsufficientKind::InputInformation);
+                    coefficients->uncertainty == approximation::PrecisionInsufficientKind::InputInformation
+                        || right->uncertainty == approximation::PrecisionInsufficientKind::InputInformation
+                        ? approximation::PrecisionInsufficientKind::InputInformation
+                        : approximation::PrecisionInsufficientKind::Refinable);
         }
         if (reduced.rank != variables)
             throw std::domain_error("Linear system does not have a unique solution");
@@ -709,9 +771,10 @@ std::optional<Expr> approximateNorm(
         const RealInterval norm = approximation::encloseSqrt(squared, bits).interval;
         const RealInterval informationNorm = approximation::encloseSqrt(
             informationSquared, bits).interval;
-        return approximation::finalizeCertifiedApproximation(
+        const auto result = approximation::finalizeCertifiedApproximation(
             approximation::CertifiedValue{norm},
             approximation::CertifiedValue{informationNorm}, current.decimalDigits());
+        return result ? std::optional<Expr>{propagateOrigin(*result, values->rigorous)} : std::nullopt;
     });
 }
 
@@ -730,7 +793,7 @@ std::optional<Expr> approximateNormalize(
     return retryApproximation(context, [&](const auto& current) -> std::optional<Expr> {
         const std::size_t bits = current.workingBinaryBits();
         const auto values = encloseElementsWithInformation(vector, bits, certified);
-        if (!values)
+        if (!values || !values->rigorous)
             return std::nullopt;
         const RealInterval squared = normSquared(values->certified, bits);
         const RealInterval informationSquared = normSquared(values->information, bits);
@@ -787,9 +850,10 @@ std::optional<Expr> approximateTrace(
             informationSum = approximation::add(
                 informationSum, values->information[index], bits);
         }
-        return approximation::finalizeCertifiedApproximation(
+        const auto result = approximation::finalizeCertifiedApproximation(
             approximation::CertifiedValue{sum},
             approximation::CertifiedValue{informationSum}, current.decimalDigits());
+        return result ? std::optional<Expr>{propagateOrigin(*result, values->rigorous)} : std::nullopt;
     });
 }
 

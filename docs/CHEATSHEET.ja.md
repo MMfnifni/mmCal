@@ -290,11 +290,24 @@ normal[series[(1+x)^3,{x,0,5}]]
 -> x^3+3x^2+3x+1
 ```
 
-`normal` はtop-levelだけ。式中の対応済みSeriesも再帰変換するなら:
+`series` / `seriesCoefficient`は配列・ragged braceのscalar leafごとに処理する。`normal`もbrace内の`SeriesData`を展開する。一般call内部まで再帰変換するなら:
 
 ```text
 toNormal[expr]
 ```
+
+係数・解値を配列へ明示抽出する（`normal`前の構造を渡す）:
+
+```text
+seriesCoefficients[series[x^2,{x,0,4}]] -> {0, 0, 1, 0, 0}
+seriesTerms[series[1/x+log[x],{x,0,2}]] -> {{-1, 0, 1}, {0, 1, 1}}
+solutionValues[solve[x^2==1,x],x] -> {1, -1}
+median[solutionValues[solve[x^2==2,x]]] -> 0
+var[N[range[3],10]] -> 0.666666667
+median[table[sqrt[i],{i,1,3}]] -> sqrt[2]
+```
+
+`solutionValues`は無条件の有限孤立解だけを抽出し，枝の重複度による反復は行わない。条件・自由変数・未解決状態を含む場合はWarning付き保持となる。`seriesCoefficients`はpure Taylor専用であり，Laurent・Puiseux・対数層には`seriesTerms`を使う。統計は根号等と近似値を扱い，情報区間から順序を証明できなければWarning付き保持となる。
 
 ## 11. 微分・積分・極限
 
@@ -320,6 +333,7 @@ integrate[sin[x],x]                 -> -cos[x]
 integrate[x^2,{x,0,1}]              -> 1/3
 integrate[exp[-x],{x,0,Infinity}]   -> 1
 integrate[expr,x,assumptions]
+integrate[{x,x^2},x]               -> {x^2/2,x^3/3}
 ```
 
 保証付き数値積分:
@@ -408,7 +422,23 @@ transpose[{{1,2},{3,4}}]
 range[5]             -> {1,2,3,4,5}
 range[0,1,1/3]       -> {0,1/3,2/3,1}
 table[i^2,{i,5}]     -> {1,4,9,16,25}
+table[v^2,{v,{1,Pi,sqrt[2]}}] -> {1,Pi^2,2}
 map[sin,{0,Pi/2,Pi}] -> {0,1,0}
+map[sum,{{1,2},{3,4}},1] -> {3,7}
+map[solve,{x==1,x^2==4},{x,Real}]
+```
+
+`map`の第3引数は階層（`-1`: leaf，`0`: 全体，`1`: 外側の要素・行）または追加引数列である。両方を指定する場合は`map[f,value,level,{args...}]`を使う。
+
+返値shapeが揃えばdense Arrayとし，長さ・rankが異なれば一般braceとする。空入力のleaf変換はsample呼出しを行わず，既知の全次元を保持する。
+
+```text
+{range[0],range[2]} -> {{}, {1,2}}
+table[range[n],{n,0,2}] -> {{}, {1}, {1,2}}
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] -> {2,2}
+dimensions[map[sin,reshape[{}, {2,0,3}]]] -> {2,0,3}
+map[length,reshape[{}, {2,0,3}],1] -> {0,0}
+D[zeros[0,3],x] -> reshape[{}, {0,3}]
 ```
 
 `sin[A]` や `exp[A]` は自動element-wiseではない。明示的に `map` を使う。
@@ -521,6 +551,16 @@ stddev[1,2,3]                  -> sqrt[6]/3
 corr[{1,2,3},{2,4,6}]          -> 1
 ```
 
+観測統計はrank-1ベクトルに統一する。行列は行・列・全要素のどれを集計するか明示する:
+
+```text
+min[table[sqrt[i],{i,2,4}]] -> sqrt[2]
+map[mean,{{1,2},{3,4}},1] -> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] -> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] -> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] -> 5/4
+```
+
 Signal:
 
 ```text
@@ -572,6 +612,8 @@ Plot[{sin[x],cos[x]},{x,-Pi,Pi},PlotRange->{-1,1}]
 ParametricPlot[{cos[t],sin[t]},{t,0,2Pi},AspectRatio->1]
 ListPlot[{{0,0},{1,1},{2,4}},Joined->True]
 Show[Plot[sin[x],{x,-Pi,Pi}],Plot[cos[x],{x,-Pi,Pi}]]
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
+Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
 ```
 
 主要option:

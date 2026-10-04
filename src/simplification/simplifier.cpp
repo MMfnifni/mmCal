@@ -188,9 +188,9 @@ using numeric::RealNumber;
                 arguments[0], context, remainingNodes, phiAtoms);
     }
     default:
-        // Radical/Root materialization belongs to their lightweight normalizers.
-        // Sending every exact radical through the general algebraic backend causes
-        // avoidable cliffs in exact FFT and linear-algebra workloads.
+        // 根号とRootの実体化は，専用の軽い正規化器で行う。
+        // 厳密な根号をすべて一般の代数計算基盤へ送ると，
+        // 厳密なFFTや線形代数で避けられる急な負荷増大を招く。
         return false;
     }
 }
@@ -288,8 +288,7 @@ using numeric::RealNumber;
         return boundedExactOrderingExpression(
             arguments[0], context, remainingNodes, radicalAtoms);
     default:
-        // In particular, do not materialize arbitrary-degree cached Root values merely
-        // to answer a local Abs/Sign query.
+        // 特に，局所的なAbs/Signの問合せだけのために，任意次数の保存済みRoot値を実体化しない。
         return false;
     }
 }
@@ -1078,7 +1077,7 @@ struct PositiveIntegerPower final {
         if (!productIsExactly(correction.atom, zTerm.atom, shiftedCall, builtins))
             return std::nullopt;
 
-        // M(a,a+1,z) + z/(a+1) M(a+1,a+2,z) = exp(z)。
+        // 接続恒等式：M(a,a+1,z)+z/(a+1) M(a+1,a+2,z)=exp(z)。
         return Expr::call(builtins.symbol(BuiltinId::Exp), {z});
     };
 
@@ -2348,6 +2347,9 @@ struct PositiveIntegerPower final {
     case BuiltinId::AngleMode:
     case BuiltinId::Series:
     case BuiltinId::SeriesCoefficient:
+    case BuiltinId::SeriesCoefficients:
+    case BuiltinId::SeriesTerms:
+    case BuiltinId::SolutionValues:
     case BuiltinId::Residue:
     case BuiltinId::MinimalPolynomial:
     case BuiltinId::SeriesData:

@@ -2,6 +2,7 @@
 #include "algebraic_expression.hpp"
 
 #include "evaluation/builtin_registry.hpp"
+#include "evaluation/evaluation_budget.hpp"
 #include "expression/expr.hpp"
 #include "mathematics/math_ids.hpp"
 #include "mathematics/math_registry.hpp"
@@ -417,6 +418,207 @@ Expr makeCanonicalAlgebraicExpression(
     return makeCanonicalRootExpression(*algebraic.asComplex(), builtins);
 }
 
+namespace {
+
+struct RealFieldTreeStep final {
+    BuiltinId operation = BuiltinId::Root;
+    std::size_t leaf = 0;
+};
+
+struct RealFieldTreePlan final {
+    std::vector<Expr> leaves;
+    std::vector<RealFieldTreeStep> steps;
+    std::size_t operations = 0;
+    std::size_t roots = 0;
+    std::size_t coefficientCount = 0;
+    std::size_t candidateDegree = 1;
+};
+
+[[nodiscard]] std::optional<std::vector<Rational>> literalRootCoefficients(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins) {
+    if (!expression.isList()
+        && (!expression.isArray() || expression.asArray().rank() != 1))
+        return std::nullopt;
+    std::vector<Rational> coefficients;
+    const std::size_t size = expression.isArray()
+        ? expression.asArray().size() : expression.asList().elements.size();
+    if (size < 2 || size > 128)
+        return std::nullopt;
+    coefficients.reserve(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        const Expr value = expression.isArray()
+            ? expression.asArray().element(i) : expression.asList().elements[i];
+        if (value.isNumber() && value.asNumber().isReal()) {
+            coefficients.push_back(value.asNumber().asReal().toRational());
+            continue;
+        }
+        if (!value.isCall())
+            return std::nullopt;
+        const auto& call = value.asCall();
+        const auto* operation = builtins.find(call.head);
+        if (!operation || operation->id != BuiltinId::Negate
+            || call.arguments.size() != 1 || !call.arguments[0].isNumber()
+            || !call.arguments[0].asNumber().isReal())
+            return std::nullopt;
+        coefficients.push_back(-call.arguments[0].asNumber().asReal().toRational());
+    }
+    while (!coefficients.empty() && coefficients.back().isZero())
+        coefficients.pop_back();
+    return coefficients;
+}
+
+[[nodiscard]] bool collectRealFieldTree(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    RealFieldTreePlan& plan,
+    std::size_t depth) {
+    if (depth > 12 || plan.steps.size() >= 24)
+        return false;
+    if (expression.isNumber() && expression.asNumber().isReal()) {
+        for (std::size_t i = 0; i < plan.leaves.size(); ++i)
+            if (plan.leaves[i] == expression) {
+                plan.steps.push_back({BuiltinId::Root, i});
+                return true;
+            }
+        if (plan.leaves.size() >= 8)
+            return false;
+        plan.leaves.push_back(expression);
+        plan.steps.push_back({BuiltinId::Root, plan.leaves.size() - 1});
+        return true;
+    }
+    if (!expression.isCall())
+        return false;
+    const auto& call = expression.asCall();
+    const auto* definition = builtins.find(call.head);
+    if (!definition)
+        return false;
+    if (definition->id == BuiltinId::Root) {
+        if (call.arguments.size() != 2)
+            return false;
+        const auto coefficients = literalRootCoefficients(call.arguments[0], builtins);
+        const auto index = positiveRootIndex(call.arguments[1]);
+        if (!coefficients || coefficients->size() <= 2 || !index)
+            return false;
+        const std::size_t suppliedCoefficients = call.arguments[0].isArray()
+            ? call.arguments[0].asArray().size()
+            : call.arguments[0].asList().elements.size();
+        for (std::size_t i = 0; i < plan.leaves.size(); ++i)
+            if (plan.leaves[i] == expression) {
+                ++plan.roots;
+                plan.coefficientCount += suppliedCoefficients;
+                plan.steps.push_back({BuiltinId::Root, i});
+                return true;
+            }
+        if (plan.leaves.size() >= 8
+            || plan.candidateDegree > 24 / (coefficients->size() - 1))
+            return false;
+        plan.candidateDegree *= coefficients->size() - 1;
+        plan.coefficientCount += suppliedCoefficients;
+        ++plan.roots;
+        plan.leaves.push_back(expression);
+        plan.steps.push_back({BuiltinId::Root, plan.leaves.size() - 1});
+        return true;
+    }
+    if (definition->id != BuiltinId::Add
+        && definition->id != BuiltinId::Subtract
+        && definition->id != BuiltinId::Multiply)
+        return false;
+    if (call.arguments.size() < 2
+        || (definition->id == BuiltinId::Subtract && call.arguments.size() != 2))
+        return false;
+    if (!collectRealFieldTree(call.arguments.front(), builtins, plan, depth + 1))
+        return false;
+    for (std::size_t i = 1; i < call.arguments.size(); ++i) {
+        if (!collectRealFieldTree(call.arguments[i], builtins, plan, depth + 1))
+            return false;
+        if (plan.steps.size() >= 24)
+            return false;
+        plan.steps.push_back({definition->id, 0});
+        ++plan.operations;
+    }
+    return true;
+}
+
+} // namespace
+
+std::optional<Expr> evaluateRealAlgebraicFieldTree(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins) {
+    RealFieldTreePlan plan;
+    if (!collectRealFieldTree(expression, builtins, plan, 1)
+        || plan.operations < 2 || plan.roots == 0)
+        return std::nullopt;
+
+    std::vector<AlgebraicNumber> leaves;
+    leaves.reserve(plan.leaves.size());
+    for (const Expr& leaf : plan.leaves) {
+        if (leaf.isNumber()) {
+            auto rational = AlgebraicNumber::fromRational(
+                leaf.asNumber().asReal().toRational());
+            if (!rational)
+                return std::nullopt;
+            leaves.push_back(std::move(*rational));
+            continue;
+        }
+        const auto& arguments = leaf.asCall().arguments;
+        const auto coefficients = literalRootCoefficients(arguments[0], builtins);
+        const auto index = positiveRootIndex(arguments[1]);
+        if (!coefficients || !index)
+            return std::nullopt;
+        auto root = AlgebraicNumber::create(*coefficients, *index, AlgebraicRootDomain::Real);
+        if (!root)
+            return std::nullopt;
+        leaves.push_back(std::move(*root));
+    }
+    const auto common = AlgebraicNumber::withCommonArithmeticField(leaves);
+    if (!common)
+        return std::nullopt;
+    std::vector<AlgebraicElement> stack;
+    for (const RealFieldTreeStep& step : plan.steps) {
+        if (step.operation == BuiltinId::Root) {
+            const AlgebraicElement* element = (*common)[step.leaf].arithmeticElement();
+            if (!element)
+                return std::nullopt;
+            stack.push_back(*element);
+            continue;
+        }
+        if (stack.size() < 2)
+            return std::nullopt;
+        AlgebraicElement rhs = std::move(stack.back());
+        stack.pop_back();
+        AlgebraicElement lhs = std::move(stack.back());
+        stack.pop_back();
+        std::optional<AlgebraicElement> combined;
+        if (step.operation == BuiltinId::Add)
+            combined = lhs.add(rhs);
+        else if (step.operation == BuiltinId::Subtract)
+            combined = lhs.subtract(rhs);
+        else if (step.operation == BuiltinId::Multiply)
+            combined = lhs.multiply(rhs);
+        if (!combined)
+            return std::nullopt;
+        stack.push_back(std::move(*combined));
+    }
+    if (stack.size() != 1)
+        return std::nullopt;
+    auto result = AlgebraicNumber::fromRealFieldElement(std::move(stack.back()));
+    if (!result)
+        return std::nullopt;
+
+    // 通常の子評価で消費されるstepsとRoot係数Arrayのbudgetをfast pathにも課す。
+    evaluation::consumeEvaluationBudget(
+        evaluation::EvaluationResource::EvaluationStep,
+        3 * (plan.steps.size() + plan.coefficientCount));
+    evaluation::consumeEvaluationBudget(
+        evaluation::EvaluationResource::DenseArrayElement, plan.coefficientCount);
+    Expr canonical = makeCanonicalAlgebraicExpression(*result, builtins);
+    if (canonical.isCall() && result->arithmeticElement())
+        return Expr::call(
+            canonical.asCall().head, canonical.asCall().arguments,
+            std::make_shared<const AlgebraicNumber>(std::move(*result)));
+    return canonical;
+}
+
 std::optional<AlgebraicNumber> exactAlgebraicValue(
     const Expr& expression,
     const evaluation::BuiltinRegistry& builtins,
@@ -443,7 +645,7 @@ std::optional<Expr> minimalPolynomialExpression(
             polynomial = {-real, Rational{BigInt{1}}};
         }
         else {
-            // (x-(a+bi))(x-(a-bi)) = x^2-2a x+a^2+b^2。
+            // 共役因子の積：(x-(a+bi))(x-(a-bi))=x^2-2a x+a^2+b^2。
             polynomial = {
                 real * real + imaginary * imaginary,
                 -Rational{BigInt{2}} * real,
@@ -456,9 +658,9 @@ std::optional<Expr> minimalPolynomialExpression(
         // 最初のexact線形従属を取得する。
         AlgebraicNumber fieldValue = algebraic->withGeneratorField();
         const AlgebraicElement* element = fieldValue.arithmeticElement();
-        if (!element)
-            return std::nullopt;
-        auto minimal = element->minimalPolynomial();
+        auto minimal = element
+            ? element->minimalPolynomial()
+            : algebraic->certifiedMinimalPolynomial();
         if (!minimal || minimal->size() <= 1)
             return std::nullopt;
         polynomial = std::move(*minimal);

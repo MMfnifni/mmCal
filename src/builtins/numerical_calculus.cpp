@@ -370,7 +370,7 @@ struct NewtonCotesRule final {
     Rational oddPower = halfWidth;
     const Rational halfWidthSquared = halfWidth * halfWidth;
     for (std::size_t order = 0; order <= adaptiveTaylorDegree; order += 2) {
-        // integral_{-h}^{h} y^order/order! dy = 2 h^(order+1)/(order+1)!。
+        // 対称区間の積分：integral_{-h}^{h} y^order/order! dy = 2 h^(order+1)/(order+1)!。
         const Rational coefficient = rational(2) * oddPower
             / Rational{numeric::factorial(static_cast<std::uint64_t>(order + 1))};
         terms.push_back(Expr::call(registry.symbol(BuiltinId::Multiply), {
@@ -738,7 +738,7 @@ Expr evaluateNumericIntegral(
     if (delta.isNumber() && delta.asNumber().isZero())
         return Expr{Number{BigInt{0}}};
 
-    // Internal-only symbol. Identity, rather than spelling, is used by differentiation/binding.
+    // 内部専用の記号。微分と束縛では綴りではなく記号の同一性で区別する。
     const expression::Symbol parameter{"$__mmcal_nintegrate_parameter"};
     const Expr halfDelta = multiplyExpression(
         delta, Expr{Number{Rational{BigInt{1}, BigInt{2}}}},

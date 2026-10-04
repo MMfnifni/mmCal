@@ -26,6 +26,19 @@
 namespace mmcal::plot {
 namespace {
 
+[[nodiscard]] bool plotProfileEnabled() {
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t length = 0;
+    const errno_t status = _dupenv_s(&value, &length, "MMCAL_PLOT_PROFILE");
+    const bool enabled = status == 0 && value != nullptr;
+    std::free(value);
+    return enabled;
+#else
+    return std::getenv("MMCAL_PLOT_PROFILE") != nullptr;
+#endif
+}
+
 [[nodiscard]] PlotPipelineResult failure(
     PlotPipelineStatus status,
     std::size_t curveIndex = std::numeric_limits<std::size_t>::max()) {
@@ -603,7 +616,7 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             return geometryFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, curveIndex);
         if (!refined)
             return geometryFailure(PlotPipelineStatus::AdaptiveSamplingFailed, curveIndex);
-        if (std::getenv("MMCAL_PLOT_PROFILE")) {
+        if (plotProfileEnabled()) {
             std::size_t vertices = 0;
             for (const auto& part : refined.curve->segments)
                 vertices += part.samples.size();
@@ -1075,7 +1088,7 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
             return parametricFailure(PlotPipelineStatus::AdaptiveSamplingResourceLimit, i);
         if (!refined)
             return parametricFailure(PlotPipelineStatus::AdaptiveSamplingFailed, i);
-        if (std::getenv("MMCAL_PLOT_PROFILE")) {
+        if (plotProfileEnabled()) {
             std::size_t vertices = 0;
             for (const auto& part : refined.curve->segments)
                 vertices += part.samples.size();

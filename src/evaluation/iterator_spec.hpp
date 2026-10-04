@@ -44,10 +44,11 @@ struct RangeIteratorSpec final {
     };
 }
 
-// table専用iterator。{i,n} / {i,lower,upper} / {i,lower,upper,step}を受ける。
+// table系iterator。exact range，または{i,{value,...}}の有限値列を受ける。
 struct TableIteratorSpec final {
     expression::Symbol variable;
     std::vector<expression::Expr> rangeArguments;
+    std::optional<expression::Expr> values;
 };
 
 [[nodiscard]] inline const expression::ArrayExpr* tableIteratorArray(
@@ -63,19 +64,27 @@ struct TableIteratorSpec final {
 
 [[nodiscard]] inline std::optional<TableIteratorSpec> parseTableIteratorSpec(
     const expression::Expr& expression) {
-    const expression::ArrayExpr* array = tableIteratorArray(expression);
-    if (!array)
+    std::vector<expression::Expr> elements;
+    if (const auto* array = tableIteratorArray(expression))
+        elements = array->materialize();
+    else if (expression.isList())
+        elements = expression.asList().elements;
+    else
+        return std::nullopt;
+    if (elements.size() < 2 || elements.size() > 4)
         return std::nullopt;
 
-    const expression::Expr variable = array->element(0);
+    const expression::Expr variable = elements.front();
     if (!variable.isSymbol())
         return std::nullopt;
 
     TableIteratorSpec result;
     result.variable = variable.asSymbol();
-    result.rangeArguments.reserve(array->size() - 1);
-    for (std::size_t i = 1; i < array->size(); ++i)
-        result.rangeArguments.push_back(array->element(i));
+    if (elements.size() == 2 && (elements[1].isArray() || elements[1].isList())) {
+        result.values = elements[1];
+        return result;
+    }
+    result.rangeArguments.assign(elements.begin() + 1, elements.end());
     return result;
 }
 

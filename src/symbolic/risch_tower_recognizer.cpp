@@ -1,10 +1,13 @@
 #include "risch_tower_recognizer.hpp"
 
 #include "expression/exact_value.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
 #include "symbolic/differentiation.hpp"
 
+#include <algorithm>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -15,6 +18,159 @@ namespace {
 
 using evaluation::BuiltinId;
 using expression::Expr;
+
+struct ScaledArgument final {
+    numeric::Rational scale{numeric::BigInt{1}};
+    Expr core;
+};
+
+// 厳密なスカラー倍と除算だけを取り出す。特に，生成元を統合するために対数冪や分数冪の恒等式を使わな
+// い。
+[[nodiscard]] ScaledArgument splitExponentialArgument(
+    const Expr& argument,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (builtins.isCallTo(argument, BuiltinId::Negate)
+        && argument.asCall().arguments.size() == 1) {
+        auto result = splitExponentialArgument(argument.asCall().arguments[0], builtins);
+        result.scale = -result.scale;
+        return result;
+    }
+    if (builtins.isCallTo(argument, BuiltinId::Divide)
+        && argument.asCall().arguments.size() == 2) {
+        const auto denominator = expression::exact::realRational(
+            argument.asCall().arguments[1]);
+        if (denominator && !denominator->isZero()) {
+            auto result = splitExponentialArgument(argument.asCall().arguments[0], builtins);
+            result.scale = result.scale / *denominator;
+            return result;
+        }
+    }
+    if (builtins.isCallTo(argument, BuiltinId::Multiply)) {
+        numeric::Rational scale{numeric::BigInt{1}};
+        std::vector<Expr> factors;
+        for (const Expr& factor : argument.asCall().arguments) {
+            if (const auto value = expression::exact::realRational(factor))
+                scale = scale * *value;
+            else
+                factors.push_back(factor);
+        }
+        Expr core = factors.empty() ? expression::exact::integer(1)
+            : factors.size() == 1 ? factors.front()
+            : Expr::call(builtins.symbol(BuiltinId::Multiply), std::move(factors));
+        return {std::move(scale), std::move(core)};
+    }
+    return {numeric::Rational{numeric::BigInt{1}}, argument};
+}
+
+class ExponentialNormalizer final {
+public:
+    ExponentialNormalizer(
+        const evaluation::BuiltinRegistry& builtins,
+        DifferentialTowerRecognitionOptions options)
+        : builtins_(builtins), options_(options) {}
+
+    [[nodiscard]] Expr normalize(const Expr& input) {
+        collect(input);
+        if (limited_)
+            return input;
+        for (Family& family : families_) {
+            numeric::BigInt numerator;
+            numeric::BigInt denominator{1};
+            for (const auto& scale : family.scales) {
+                numerator = numeric::gcd(numerator, scale.numerator().abs());
+                denominator = numeric::lcm(denominator, scale.denominator());
+                if (denominator.bitLength() > 4096) {
+                    family.enabled = false;
+                    break;
+                }
+            }
+            if (!family.enabled || numerator.isZero())
+                continue;
+            family.commonScale = numeric::Rational{numerator, denominator};
+            for (const auto& scale : family.scales) {
+                const auto exponent = numeric::tryToUint64(
+                    (scale / family.commonScale).numerator().abs());
+                if (!exponent || *exponent > options_.maximumGeneratorExponent) {
+                    family.enabled = false;
+                    break;
+                }
+            }
+        }
+        return rewrite(input);
+    }
+
+private:
+    struct Family final {
+        Expr core;
+        std::vector<numeric::Rational> scales;
+        numeric::Rational commonScale{numeric::BigInt{1}};
+        bool enabled = true;
+    };
+
+    void collect(const Expr& expression) {
+        if (limited_ || ++nodes_ > options_.maximumNormalizationNodes) {
+            limited_ = true;
+            return;
+        }
+        if (!expression.isCall())
+            return;
+        if (builtins_.isCallTo(expression, BuiltinId::Exp)
+            && expression.asCall().arguments.size() == 1) {
+            const auto argument = splitExponentialArgument(
+                expression.asCall().arguments[0], builtins_);
+            if (!argument.scale.isZero()
+                && argument.scale.numerator().bitLength() <= 4096
+                && argument.scale.denominator().bitLength() <= 4096) {
+                auto found = std::find_if(families_.begin(), families_.end(),
+                    [&](const Family& family) { return family.core == argument.core; });
+                if (found == families_.end())
+                    families_.push_back({argument.core, {argument.scale}});
+                else
+                    found->scales.push_back(argument.scale);
+            }
+        }
+        for (const Expr& argument : expression.asCall().arguments)
+            collect(argument);
+    }
+
+    [[nodiscard]] Expr rewrite(const Expr& expression) const {
+        if (!expression.isCall())
+            return expression;
+        if (builtins_.isCallTo(expression, BuiltinId::Exp)
+            && expression.asCall().arguments.size() == 1) {
+            const auto argument = splitExponentialArgument(
+                expression.asCall().arguments[0], builtins_);
+            const auto found = std::find_if(families_.begin(), families_.end(),
+                [&](const Family& family) {
+                    return family.enabled && family.core == argument.core;
+                });
+            if (found != families_.end()) {
+                Expr commonArgument = rewrite(found->core);
+                if (found->commonScale != numeric::Rational{numeric::BigInt{1}})
+                    commonArgument = Expr::call(builtins_.symbol(BuiltinId::Multiply), {
+                        expression::exact::rational(found->commonScale),
+                        std::move(commonArgument)});
+                Expr exponential = Expr::call(builtins_.symbol(BuiltinId::Exp), {
+                    std::move(commonArgument)});
+                const auto exponent = argument.scale / found->commonScale;
+                if (exponent != numeric::Rational{numeric::BigInt{1}})
+                    return Expr::call(builtins_.symbol(BuiltinId::Power), {
+                        std::move(exponential), expression::exact::rational(exponent)});
+                return exponential;
+            }
+        }
+        std::vector<Expr> arguments;
+        for (const Expr& argument : expression.asCall().arguments)
+            arguments.push_back(rewrite(argument));
+        return Expr::rebuildCall(expression.asCall(), std::move(arguments));
+    }
+
+    const evaluation::BuiltinRegistry& builtins_;
+    DifferentialTowerRecognitionOptions options_;
+    std::vector<Family> families_;
+    std::size_t nodes_ = 0;
+    bool limited_ = false;
+};
 
 [[nodiscard]] bool isArithmeticCall(
     const Expr& expression,
@@ -242,10 +398,11 @@ DifferentialTowerRecognitionResult recognizeDifferentialTower(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     DifferentialTowerRecognitionOptions options) {
+    const Expr normalized = ExponentialNormalizer{builtins, options}.normalize(expression);
     TowerRecognizer recognizer{
         baseVariable, symbols, builtins, mathematics, angles,
-        options.maximumTowerDepth, expression};
-    Expr rewritten = recognizer.rewrite(expression);
+        options.maximumTowerDepth, normalized};
+    Expr rewritten = recognizer.rewrite(normalized);
     const bool depthLimit = recognizer.depthLimitReached();
     DifferentialTower tower = recognizer.takeTower();
     DifferentialTowerRecognitionStatus status;

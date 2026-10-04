@@ -52,6 +52,11 @@ public:
     [[nodiscard]] static std::optional<RealAlgebraicNumber> createFromMinimalPolynomialInterval(
         std::span<const numeric::Rational> polynomial,
         RationalRootInterval interval);
+    // square-freeな定義多項式でも，区間内の一意根と全体の根番号をSturmで証明する。
+    // 証明済みの因子へ縮約できれば，その根番号へ移す。
+    [[nodiscard]] static std::optional<RealAlgebraicNumber> createFromPolynomialInterval(
+        std::span<const numeric::Rational> polynomial,
+        RationalRootInterval interval);
 
     [[nodiscard]] static std::optional<std::vector<RealAlgebraicNumber>> isolateAll(
         std::span<const numeric::Rational> polynomial);
@@ -60,6 +65,7 @@ public:
     [[nodiscard]] std::size_t degree() const noexcept;
     [[nodiscard]] std::size_t rootIndex() const noexcept;
     [[nodiscard]] const RationalRootInterval& isolatingInterval() const noexcept;
+    [[nodiscard]] RealAlgebraicNumber reducedPolynomial() const;
 
     [[nodiscard]] RationalRootInterval refined(std::size_t precisionBits) const;
 
@@ -97,6 +103,7 @@ public:
     [[nodiscard]] std::size_t degree() const noexcept;
     [[nodiscard]] std::size_t rootIndex() const noexcept;
     [[nodiscard]] const RationalComplexDisk& isolatingDisk() const noexcept;
+    [[nodiscard]] ComplexAlgebraicNumber reducedPolynomial() const;
 
     // 実係数多項式の共役対称性とcertified isolating diskから，この根が実根か非実根かを判定する。
     // diskが実軸中心なら一意根性からexact real，実軸から離れていればnon-realである。
@@ -159,6 +166,9 @@ public:
         const AlgebraicNumber& lhs,
         const AlgebraicNumber& rhs,
         AlgebraicBinaryOperation operation);
+    // 同一実number fieldで計算済みの座標を，公開Rootへ一度だけ変換する。
+    [[nodiscard]] static std::optional<AlgebraicNumber> fromRealFieldElement(
+        AlgebraicElement element);
     // 複数のexact algebraic valueを，一度だけ構成した共通Q(theta)へ埋め込む。
     // 同じquery内の線形代数でpairごとのprimitive-element再構成を避けるための内部基盤。
     // 依存した拡大など，現行bounded primitive-element backendで共通体を証明できない場合はnullopt。
@@ -184,6 +194,10 @@ public:
     [[nodiscard]] AlgebraicNumber withArithmeticElement(
         std::shared_ptr<const AlgebraicElement> element) const;
     [[nodiscard]] AlgebraicNumber withGeneratorField() const;
+    // 明示的なminimalPolynomial要求に限り，bounded Q[x]因数分解で
+    // 選択根の既約因子を探索する。証明が得られなければnullopt。
+    [[nodiscard]] std::optional<std::vector<numeric::Rational>>
+        certifiedMinimalPolynomial() const;
     // root自体がRationalまたはRational+i Rationalへ退化する場合だけexact成分を返す。
     [[nodiscard]] std::optional<std::pair<numeric::Rational, numeric::Rational>>
         exactRationalParts() const;

@@ -27,9 +27,8 @@ namespace mmcal::symbolic {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles);
 
-// 高階微分を閉形式で構成できる既知family用のfast path。
-// quadratic exponential，exponential-trigonometric polynomial，LambertW，
-// direct-variable Polylogを扱い，非該当ならnulloptを返す。
+// 高階微分を閉形式で構成できる既知の函数族用の高速経路。二次指数函数，指数・三角多項式，LambertW，
+// 変数を直接引数とするPolylogを扱い，該当しなければnulloptを返す。
 [[nodiscard]] std::optional<expression::Expr> differentiateKnownRepeatedExpression(
     const expression::Expr& expression,
     const expression::Symbol& variable,

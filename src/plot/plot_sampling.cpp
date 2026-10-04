@@ -161,12 +161,11 @@ struct SampleFraction final {
     return static_cast<double>(std::ldexp(significand, static_cast<int>(exponent)));
 }
 
-// samplesPerInterval historically acted as a full density for every disconnected domain piece.
-// That makes periodic branch cuts O(pieceCount * density): tan[x]^(-1/2) over a wide viewport
-// receives hundreds of redundant coarse samples before adaptive refinement even starts.
-// Interpret the same value as the nominal density across the requested x span for generic
-// curves, and distribute it by each proven interval's physical parameter span. A small floor
-// preserves enough seeds for curvature/discontinuity detection; adaptive sampling supplies the rest.
+// 従来のsamplesPerIntervalは，切れた定義域の各区間へ全密度を割り当てていた。
+// 広い表示領域のtan[x]^(-1/2)などでは，適応精密化前に何百もの冗長な標本を生成する。
+// 一般の曲線では要求されたx範囲全体の標準密度と解釈し，
+// 証明済みの各区間のパラメータ幅に応じて配分する。小さい下限で曲率や不連続の検出に必要な種を保ち，
+// 残りは適応標本化で補う。
 [[nodiscard]] std::size_t distributedGenericSampleCount(
     const BigFloat& lower,
     const BigFloat& upper,

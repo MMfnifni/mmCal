@@ -1,4 +1,4 @@
-// Bareiss fraction-free elimination。中間Rational生成を避け、BigInt上で厳密消去する。
+// Bareissの分数を使わない消去法。中間のRational生成を避け，BigInt上で厳密に消去する。
 #include "fraction_free_elimination.hpp"
 
 #include "expression/array_utils.hpp"

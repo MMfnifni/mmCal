@@ -74,10 +74,16 @@ constexpr BuiltinSpec defaultBuiltins[] = {
         ArgumentEvaluation::HoldFirstAndIteratorSpec, true),
     fixed(builtins::names::seriesCoefficient, BuiltinId::SeriesCoefficient, 2,
         ArgumentEvaluation::HoldFirstAndIteratorSpec, true),
+    fixed(builtins::names::seriesCoefficients, BuiltinId::SeriesCoefficients, 1,
+        ArgumentEvaluation::All, true),
+    fixed(builtins::names::seriesTerms, BuiltinId::SeriesTerms, 1,
+        ArgumentEvaluation::All, true),
+    range(builtins::names::solutionValues, BuiltinId::SolutionValues, 1, 2,
+        ArgumentEvaluation::HoldSecond, true),
     fixed(builtins::names::residue, BuiltinId::Residue, 2,
         ArgumentEvaluation::HoldFirstAndIteratorSpec, true),
     range(builtins::names::seriesData, BuiltinId::SeriesData, 6, 7,
-        ArgumentEvaluation::All, false),
+        ArgumentEvaluation::HoldFirst, false),
     fixed(builtins::names::normal, BuiltinId::Normal, 1,
         ArgumentEvaluation::All, true),
     fixed(builtins::names::toNormal, BuiltinId::ToNormal, 1,
@@ -110,7 +116,8 @@ constexpr BuiltinSpec defaultBuiltins[] = {
     fixed(builtins::names::combination, BuiltinId::Combination, 2, ArgumentEvaluation::All, true),
     fixed(builtins::names::fibonacci, BuiltinId::Fibonacci, 1, ArgumentEvaluation::All, true),
 
-    // exact/symbolic signal processing. FFT uses radix-2 plus bounded cyclotomic quotient arithmetic, with generic exact DFT fallback.
+    // 厳密値と記号式の信号処理。FFTは基数2の処理と計算量を制限した円分商環の演算を使い，
+    // 必要なら一般の厳密なDFTへ戻る。
     fixed(builtins::names::dft, BuiltinId::DiscreteFourierTransform, 1, ArgumentEvaluation::All, true),
     fixed(builtins::names::fft, BuiltinId::FastFourierTransform, 1, ArgumentEvaluation::All, true),
     fixed(builtins::names::ifft, BuiltinId::InverseFourierTransform, 1, ArgumentEvaluation::All, true),
@@ -163,7 +170,7 @@ constexpr BuiltinSpec defaultBuiltins[] = {
     // 集約函数。単一配列または可変長scalarを受ける。
     variadic(builtins::names::sum, BuiltinId::Sum, 0, ArgumentEvaluation::All, true),
     variadic(builtins::names::product, BuiltinId::Product, 0, ArgumentEvaluation::All, true),
-    fixed(builtins::names::map, BuiltinId::Map, 2, ArgumentEvaluation::HoldFirst, true),
+    range(builtins::names::map, BuiltinId::Map, 2, 4, ArgumentEvaluation::HoldFirst, true),
     range(builtins::names::range, BuiltinId::Range, 1, 3, ArgumentEvaluation::All, true),
     fixed(builtins::names::table, BuiltinId::Table, 2, ArgumentEvaluation::HoldFirstAndTableIteratorSpec, true),
     variadic(builtins::names::min, BuiltinId::Min, 1, ArgumentEvaluation::All, true),

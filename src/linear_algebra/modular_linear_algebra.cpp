@@ -72,8 +72,8 @@ constexpr std::size_t maximumModularSolvePrimes = 8192;
         for (std::size_t column = 0; column < columns; ++column)
             nonzero += matrix(row, column).isZero() ? 0U : 1U;
 
-    // Sparse/diagonal systems are a particularly strong Bareiss case.
-    // At least 25% density is required before paying prime-image/CRT overhead.
+    // 疎な系や対角の系ではBareiss法が特に有利である。素数ごとの像と中国剰余定理の費用を払う前に，
+    // 少なくとも25%の密度を要求する。
     return nonzero >= (total + 3) / 4;
 }
 

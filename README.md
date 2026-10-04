@@ -400,7 +400,7 @@ If mmCal is used in an academic publication or product, attribution beyond the B
 
 ## 16. Tests and development environment
 
-v1.6.1 has been verified on a Release (LTO-off) validation build with **4269 / 4269** internal regression tests, **2559 / 2559** black-box tests, and **22 / 22** CLI automation contracts passing.
+v1.6.1 has been verified on a Linux Release (GCC, LTO-off) validation build with **5526 / 5526** internal regression tests, **2762 / 2762** black-box tests across all ten files, and **22 / 22** CLI automation contracts passing. The shape/health audit also passed 460 randomized arithmetic/numerical cases, 512 grammar-generated expression cases (maximum depth 8), 128 certification-boundary cases (seed `20261003`), and an eight-response Engine protocol session covering normalization and error recovery.
 They focus especially on exact arithmetic, boundary values, domains, error classification, formatter round-trip parsing, and certified numerical enclosures. A separate `mmCal.Benchmarks` project provides fixed-seed randomized correctness checks, algorithm-threshold sweeps, and performance comparisons without mixing benchmark workloads into the ordinary test suite.
 
 Primary Windows development environment:

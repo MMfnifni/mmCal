@@ -1,4 +1,4 @@
-// reduced SVD。exactな自明caseと，BigFloat Householder + one-sided Jacobi numerical backend。
+// 簡約特異値分解。厳密な自明な場合と，BigFloatのHouseholder変換・片側Jacobi法による数値計算基盤。
 #include "svd.hpp"
 
 #include "approximation/certification_error.hpp"
@@ -199,7 +199,7 @@ void bidiagonalize(
             column.push_back(matrix(row, k));
         if (const auto reflector = reflectorForValues(std::move(column), k, bits)) {
             applyHouseholderLeft(matrix, *reflector, k, bits);
-            applyHouseholderRight(left, *reflector, 0, bits); // left <- left H
+            applyHouseholderRight(left, *reflector, 0, bits); // 左側の更新：left <- left H。
             for (std::size_t row = k + 1; row < matrix.rows(); ++row)
                 matrix(row, k) = zero(bits);
         }
@@ -212,7 +212,7 @@ void bidiagonalize(
             rowValues.push_back(matrix(k, columnIndex));
         if (const auto reflector = reflectorForValues(std::move(rowValues), k + 1, bits)) {
             applyHouseholderRight(matrix, *reflector, k, bits);
-            applyHouseholderRight(right, *reflector, 0, bits); // right <- right G
+            applyHouseholderRight(right, *reflector, 0, bits); // 右側の更新：right <- right G。
             for (std::size_t columnIndex = k + 2; columnIndex < matrix.columns(); ++columnIndex)
                 matrix(k, columnIndex) = zero(bits);
         }

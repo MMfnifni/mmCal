@@ -1,5 +1,6 @@
 // 実代数数のSturm分離
 #include "algebraic_number.hpp"
+#include "polynomial.hpp"
 #include "evaluation/evaluation_budget.hpp"
 #include "number_field.hpp"
 #include "rational_linear_basis.hpp"
@@ -360,7 +361,7 @@ void subtractModX(ModPolynomial& polynomial, std::uint32_t prime) {
         factorCounts[k] = (commonDegree - accountedDegree) / k;
     }
 
-    std::uint64_t degreeMask = 1; // degree 0
+    std::uint64_t degreeMask = 1; // 次数0。
     const std::uint64_t keepMask = (std::uint64_t{1} << (halfDegree + 1)) - 1;
     for (std::size_t factorDegree = 1; factorDegree <= halfDegree; ++factorDegree)
         for (std::size_t count = 0; count < factorCounts[factorDegree]; ++count)
@@ -391,11 +392,11 @@ void subtractModX(ModPolynomial& polynomial, std::uint32_t prime) {
     const Rational b = polynomial[2] / polynomial[4];
     const Rational d = polynomial[0] / polynomial[4];
 
-    // p=0: q,s are rational roots of t^2-b t+d.
+    // p=0の場合，qとsはt^2-b t+dの有理根である。
     if (exactRationalSquareRoot(b * b - Rational{BigInt{4}} * d))
         return false;
 
-    // q=s: q^2=d and p^2=2q-b.
+    // q=sの場合，q^2=dかつp^2=2q-bである。
     if (const auto sqrtD = exactRationalSquareRoot(d)) {
         for (const Rational& q : {*sqrtD, -*sqrtD})
             if (exactRationalSquareRoot(Rational{BigInt{2}} * q - b))
@@ -405,9 +406,8 @@ void subtractModX(ModPolynomial& polynomial, std::uint32_t prime) {
 }
 
 [[nodiscard]] bool eisensteinIrreducibleOverQ(const Polynomial& polynomial) {
-    // Clear Rational denominators before applying Eisenstein. This is a
-    // sufficient certificate and avoids an expensive factor search for
-    // binomials such as x^13-3 whose reductions may split at small primes.
+    // Eisensteinの判定法を適用する前にRationalの分母を払う。これは十分な証明条件であり，
+    // 小さい素数での剰余が分解するx^13-3などの二項式に対して，高価な因数探索を避けられる。
     BigInt denominatorLcm{1};
     for (const Rational& coefficient : polynomial) {
         denominatorLcm = numeric::lcm(denominatorLcm, coefficient.denominator());
@@ -842,6 +842,27 @@ struct ReducedRealRoot final {
     bool minimalPolynomialProven = false;
 };
 
+[[nodiscard]] std::optional<RationalPolynomialFactorization> factorSparseHigherDegree(
+    const Polynomial& polynomial) {
+    if (polynomial.size() - 1 <= maximumMinimalPolynomialDegree)
+        return std::nullopt;
+    // 通常のRoot演算では，密な終結式を比較的高価な一般のQ[x]因数分解経路へ入れない。
+    const std::size_t terms = static_cast<std::size_t>(std::count_if(
+        polynomial.begin(), polynomial.end(),
+        [](const Rational& value) { return !value.isZero(); }));
+    const bool smallCoefficients = std::all_of(
+        polynomial.begin(), polynomial.end(), [](const Rational& value) {
+            return value.numerator().bitLength() <= 128
+                && value.denominator().bitLength() <= 128;
+        });
+    if (terms > 8 || !smallCoefficients)
+        return std::nullopt;
+    auto factored = factorRationalPolynomialOverQ(RationalPolynomial{polynomial});
+    if (factored.factors.size() < 2)
+        return std::nullopt;
+    return factored;
+}
+
 [[nodiscard]] std::optional<std::pair<std::size_t, RationalRootInterval>>
 findRealRootInFactor(
     const Polynomial& factor,
@@ -852,8 +873,18 @@ findRealRootInFactor(
     }
     else {
         const auto sturm = sturmSequence(factor);
-        if (rootsBetween(sturm, target.lower, target.upper) != 1)
+        if (evaluate(factor, target.lower).isZero()
+            || evaluate(factor, target.upper).isZero()
+            || rootsBetween(sturm, target.lower, target.upper) != 1)
             return std::nullopt;
+        Rational bound = cauchyBound(factor);
+        Rational lowerBound = -bound;
+        while (evaluate(factor, lowerBound).isZero()) {
+            bound += Rational{BigInt{1}};
+            lowerBound = -bound;
+        }
+        return std::pair<std::size_t, RationalRootInterval>{
+            rootsBetween(sturm, lowerBound, target.lower) + 1, target};
     }
 
     const auto intervals = isolateIntervals(factor);
@@ -879,10 +910,25 @@ findRealRootInFactor(
     Polynomial polynomial,
     std::size_t rootIndex,
     RationalRootInterval interval) {
-    while (polynomial.size() > 2 && polynomial.size() - 1 <= maximumMinimalPolynomialDegree) {
+    while (polynomial.size() > 2) {
         if (provenIrreducibleOverQ(polynomial))
             return ReducedRealRoot{
                 std::move(polynomial), rootIndex, std::move(interval), true};
+        if (polynomial.size() - 1 > maximumMinimalPolynomialDegree) {
+            const auto factored = factorSparseHigherDegree(polynomial);
+            if (!factored)
+                break;
+            for (const RationalPolynomial& factor : factored->factors) {
+                Polynomial coefficients = factor.coefficients();
+                if (!factored->complete && !provenIrreducibleOverQ(coefficients))
+                    continue;
+                if (auto selected = findRealRootInFactor(coefficients, interval))
+                    return ReducedRealRoot{
+                        std::move(coefficients), selected->first,
+                        std::move(selected->second), true};
+            }
+            break;
+        }
         const auto split = kroneckerSplit(polynomial);
         if (!split)
             break;
@@ -921,10 +967,9 @@ struct RealRootRefinementState final {
         : interval(std::move(initial)) {}
 };
 
-// Bounded process-local cache keyed by the exact polynomial and real root
-// index. It reuses Sturm and certified intervals even after an expression is
-// reparsed, while retaining no unbounded per-root state. Evicted objects stay
-// alive for any callers currently refining them.
+// 厳密な多項式と実根の添字をキーとする，容量を制限したプロセス内キャッシュ。
+// 式を再解析してもSturm列と保証区間を再利用し，根ごとの状態は無制限に保持しない。
+// 追い出したオブジェクトも，精密化中の呼出側があれば存続する。
 [[nodiscard]] std::shared_ptr<RealRootRefinementState> realRefinementState(
     const Polynomial& polynomial,
     std::size_t index,
@@ -944,8 +989,8 @@ struct RealRootRefinementState final {
     return state;
 }
 
-// Interval Newton is an inclusion theorem: when 0 is excluded from P'(X),
-// X intersect (m-P(m)/P'(X)) still contains the unique root in X.
+// 区間Newton法は包含定理である。P'(X)が零を含まない場合，
+// Xとm-P(m)/P'(X)の共通部分にもX内の一意な根が含まれる。
 [[nodiscard]] std::optional<RationalRootInterval> intervalNewtonStep(
     const Polynomial& slope,
     const RationalRootInterval& current,
@@ -1049,6 +1094,43 @@ std::optional<RealAlgebraicNumber> RealAlgebraicNumber::createFromMinimalPolynom
         std::move(normalizedPolynomial), rootIndex, std::move(interval)};
 }
 
+std::optional<RealAlgebraicNumber> RealAlgebraicNumber::createFromPolynomialInterval(
+    std::span<const Rational> polynomial,
+    RationalRootInterval interval) {
+    if (interval.upper < interval.lower)
+        return std::nullopt;
+    Polynomial normalizedPolynomial = normalized(polynomial);
+    if (normalizedPolynomial.size() > 1)
+        evaluation::checkEvaluationAlgebraicDegree(normalizedPolynomial.size() - 1);
+    if (normalizedPolynomial.size() <= 1
+        || normalizedPolynomial.size() - 1 > maximumSupportedAlgebraicDegree)
+        return std::nullopt;
+    normalizedPolynomial = canonicalPolynomial(normalizedPolynomial);
+    if (interval.isPoint()) {
+        if (!evaluate(normalizedPolynomial, interval.lower).isZero())
+            return std::nullopt;
+        Polynomial linear{-interval.lower, Rational{BigInt{1}}};
+        return RealAlgebraicNumber{std::move(linear), 1, std::move(interval)};
+    }
+    if (evaluate(normalizedPolynomial, interval.lower).isZero()
+        || evaluate(normalizedPolynomial, interval.upper).isZero())
+        return std::nullopt;
+    const auto sturm = sturmSequence(normalizedPolynomial);
+    if (rootsBetween(sturm, interval.lower, interval.upper) != 1)
+        return std::nullopt;
+    Rational bound = cauchyBound(normalizedPolynomial);
+    Rational lowerBound = -bound;
+    while (evaluate(normalizedPolynomial, lowerBound).isZero()) {
+        bound += Rational{BigInt{1}};
+        lowerBound = -bound;
+    }
+    const std::size_t rootIndex = rootsBetween(sturm, lowerBound, interval.lower) + 1;
+    ReducedRealRoot reduced = reduceRealRootPolynomial(
+        std::move(normalizedPolynomial), rootIndex, std::move(interval));
+    return RealAlgebraicNumber{
+        std::move(reduced.polynomial), reduced.rootIndex, std::move(reduced.interval)};
+}
+
 std::optional<std::vector<RealAlgebraicNumber>> RealAlgebraicNumber::isolateAll(
     std::span<const Rational> polynomial) {
     Polynomial normalizedPolynomial = normalized(polynomial);
@@ -1080,6 +1162,13 @@ std::size_t RealAlgebraicNumber::rootIndex() const noexcept { return rootIndex_;
 
 const RationalRootInterval& RealAlgebraicNumber::isolatingInterval() const noexcept {
     return interval_;
+}
+
+RealAlgebraicNumber RealAlgebraicNumber::reducedPolynomial() const {
+    ReducedRealRoot reduced = reduceRealRootPolynomial(
+        polynomial_, rootIndex_, interval_);
+    return RealAlgebraicNumber{
+        std::move(reduced.polynomial), reduced.rootIndex, std::move(reduced.interval)};
 }
 
 RationalRootInterval RealAlgebraicNumber::refined(std::size_t precisionBits) const {
@@ -1893,10 +1982,30 @@ findComplexRootInFactor(
     Polynomial polynomial,
     std::size_t rootIndex,
     RationalComplexDisk disk) {
-    while (polynomial.size() > 2 && polynomial.size() - 1 <= maximumMinimalPolynomialDegree) {
+    while (polynomial.size() > 2) {
         if (provenIrreducibleOverQ(polynomial))
             return ReducedComplexRoot{
                 std::move(polynomial), rootIndex, std::move(disk), true};
+        if (polynomial.size() - 1 > maximumMinimalPolynomialDegree) {
+            const auto factored = factorSparseHigherDegree(polynomial);
+            if (!factored)
+                break;
+            std::optional<ReducedComplexRoot> selected;
+            std::size_t matches = 0;
+            for (const RationalPolynomial& factor : factored->factors) {
+                Polynomial coefficients = factor.coefficients();
+                const auto root = findComplexRootInFactor(coefficients, disk);
+                if (!root)
+                    continue;
+                ++matches;
+                if (factored->complete || provenIrreducibleOverQ(coefficients))
+                    selected = ReducedComplexRoot{
+                        std::move(coefficients), root->first, root->second, true};
+            }
+            if (matches == 1 && selected)
+                return *selected;
+            break;
+        }
         const auto split = kroneckerSplit(polynomial);
         if (!split)
             break;
@@ -2045,6 +2154,13 @@ std::size_t ComplexAlgebraicNumber::degree() const noexcept { return polynomial_
 std::size_t ComplexAlgebraicNumber::rootIndex() const noexcept { return rootIndex_; }
 const RationalComplexDisk& ComplexAlgebraicNumber::isolatingDisk() const noexcept { return disk_; }
 
+ComplexAlgebraicNumber ComplexAlgebraicNumber::reducedPolynomial() const {
+    ReducedComplexRoot reduced = reduceComplexRootPolynomial(
+        polynomial_, rootIndex_, disk_);
+    return ComplexAlgebraicNumber{
+        std::move(reduced.polynomial), reduced.rootIndex, std::move(reduced.disk)};
+}
+
 ComplexRootClassification ComplexAlgebraicNumber::classifyReality() const {
     const auto classify = [](const RationalComplexDisk& disk) -> ComplexRootClassification {
         // 実係数多項式で実軸中心のdiskが根を1個だけ含むなら，共役根も同じdiskに入るため
@@ -2098,9 +2214,8 @@ RationalComplexDisk ComplexAlgebraicNumber::refined(std::size_t precisionBits) c
 
 namespace {
 
-// Root isolation has a separate degree bound. A primitive-element construction
-// uses dense Rational tensor linear algebra, so prefer it only for small fields;
-// larger cross-field operations use a modular resultant with a work budget.
+// 根の分離には別の次数上限がある。原始元の構成は密なRationalのテンソル線形代数を使うため，
+// 小さい体でだけ優先する。大きい体どうしの演算は，計算量を制限した剰余法の終結式を使う。
 constexpr std::size_t maximumPrimitiveElementDegree = 24;
 constexpr std::uint64_t maximumModularResultantWork = 40'000'000;
 constexpr std::size_t maximumModularResultantPrimes = 256;
@@ -2182,7 +2297,7 @@ constexpr std::size_t maximumModularResultantPrimes = 256;
 }
 
 [[nodiscard]] Polynomial multiplicationTransform(const Polynomial& polynomial, const Rational& value) {
-    // y^n q(value/y) = sum_j q_j value^j y^(n-j)
+    // 斉次化した式：y^n q(value/y)=sum_j q_j value^j y^(n-j)。
     const std::size_t degree = polynomial.size() - 1;
     Polynomial result(degree + 1);
     Rational valuePower{BigInt{1}};
@@ -2197,7 +2312,7 @@ constexpr std::size_t maximumModularResultantPrimes = 256;
 [[nodiscard]] Polynomial multiplyByLinearFactor(
     const Polynomial& polynomial,
     const Rational& constant) {
-    // polynomial * (x-constant)
+    // 多項式に(x-constant)を掛ける。
     Polynomial result(polynomial.size() + 1);
     for (std::size_t i = 0; i < polynomial.size(); ++i) {
         result[i] -= polynomial[i] * constant;
@@ -2289,8 +2404,8 @@ constexpr std::size_t maximumModularResultantPrimes = 256;
     const Polynomial& lhs,
     const Polynomial& rhs,
     AlgebraicBinaryOperation operation) {
-    // Integer scaling only changes a resultant by a nonzero Rational factor.
-    // Keep every sample integral so CRT can reconstruct the determinant exactly.
+    // 整数による拡大は，終結式を非零の有理数倍にするだけである。全標本値を整数で保ち，
+    // 中国剰余定理で行列式を厳密に復元する。
     const std::vector<BigInt> left = primitiveIntegerPolynomial(lhs).coefficients;
     const auto rightIntegers = primitiveIntegerPolynomial(rhs).coefficients;
     Polynomial right;
@@ -2325,8 +2440,8 @@ constexpr std::size_t maximumModularResultantPrimes = 256;
         samples.push_back(std::move(integral));
     }
 
-    // Each Sylvester row has at most size entries smaller than 2^height.
-    // Hadamard gives |det| < 2^(size*(height+ceil(log2(size)))).
+    // Sylvester行列の各行は高々size個の成分を持ち，各成分は2^height未満である。
+    // Hadamardの不等式から|det|<2^(size*(height+ceil(log2(size))))を得る。
     std::size_t logSize = 0;
     for (std::size_t count = size - 1; count != 0; count >>= 1)
         ++logSize;
@@ -2748,6 +2863,16 @@ private:
     const Rational scale{BigInt{multiplier}};
 
     if (domain == AlgebraicRootDomain::Real) {
+        for (const std::size_t bits : std::array<std::size_t, 7>{
+                 32,64,128,256,512,1024,2048}) {
+            const RationalComplexDisk target = addDisks(
+                asDisk(lhs, bits), scaleDisk(asDisk(rhs, bits), scale), false);
+            auto root = RealAlgebraicNumber::createFromMinimalPolynomialInterval(
+                polynomial, RationalRootInterval{
+                    target.real - target.radius, target.real + target.radius});
+            if (root)
+                return AlgebraicNumber::fromRealRoot(std::move(*root));
+        }
         const auto roots = RealAlgebraicNumber::isolateAll(polynomial);
         if (!roots)
             return std::nullopt;
@@ -2756,7 +2881,7 @@ private:
             const RationalComplexDisk target = addDisks(
                 asDisk(lhs, bits), scaleDisk(asDisk(rhs, bits), scale), false);
             std::size_t match = 0;
-            std::size_t matchIndex = 0;
+            const RealAlgebraicNumber* matchRoot = nullptr;
             for (const RealAlgebraicNumber& root : *roots) {
                 const RationalRootInterval interval = root.refined(bits);
                 const Rational two{BigInt{2}};
@@ -2766,11 +2891,11 @@ private:
                     (interval.upper - interval.lower) / two};
                 if (disksIntersect(disk, target)) {
                     ++match;
-                    matchIndex = root.rootIndex();
+                    matchRoot = &root;
                 }
             }
             if (match == 1)
-                return AlgebraicNumber::create(polynomial, matchIndex, domain);
+                return AlgebraicNumber::fromRealRoot(*matchRoot);
         }
         return std::nullopt;
     }
@@ -2783,15 +2908,15 @@ private:
         const RationalComplexDisk target = addDisks(
             asDisk(lhs, bits), scaleDisk(asDisk(rhs, bits), scale), false);
         std::size_t match = 0;
-        std::size_t matchIndex = 0;
+        const ComplexAlgebraicNumber* matchRoot = nullptr;
         for (const ComplexAlgebraicNumber& root : *roots) {
             if (disksIntersect(root.refined(bits), target)) {
                 ++match;
-                matchIndex = root.rootIndex();
+                matchRoot = &root;
             }
         }
         if (match == 1)
-            return AlgebraicNumber::create(polynomial, matchIndex, domain);
+            return AlgebraicNumber::fromComplexRoot(*matchRoot);
     }
     return std::nullopt;
 }
@@ -2928,22 +3053,19 @@ private:
         return std::nullopt;
 
     if (domain == AlgebraicRootDomain::Real) {
-        // An irreducible resultant is already the minimal polynomial. Locate
-        // just the arithmetic result with a certified image interval and a
-        // Sturm root count instead of enumerating every high-degree root.
-        if (provenIrreducibleOverQ(polynomial)) {
-            for (const std::size_t bits : std::array<std::size_t, 7>{
-                     32,64,128,256,512,1024,2048}) {
-                const auto target = imageDisk(lhs, rhs, operation, bits);
-                if (!target)
-                    continue;
-                auto root = RealAlgebraicNumber::createFromMinimalPolynomialInterval(
-                    polynomial, RationalRootInterval{
-                        target->real - target->radius,
-                        target->real + target->radius});
-                if (root)
-                    return AlgebraicNumber::fromRealRoot(std::move(*root));
-            }
+        // 終結式の一意な根は，多項式を因数分解したり，
+        // 他の全実根を列挙・精密化したりせずに保証できる。
+        for (const std::size_t bits : std::array<std::size_t, 7>{
+                 32,64,128,256,512,1024,2048}) {
+            const auto target = imageDisk(lhs, rhs, operation, bits);
+            if (!target)
+                continue;
+            auto root = RealAlgebraicNumber::createFromPolynomialInterval(
+                polynomial, RationalRootInterval{
+                    target->real - target->radius,
+                    target->real + target->radius});
+            if (root)
+                return AlgebraicNumber::fromRealRoot(std::move(*root));
         }
         const auto roots = RealAlgebraicNumber::isolateAll(polynomial);
         if (!roots)
@@ -2953,15 +3075,15 @@ private:
             if (!target)
                 continue;
             std::size_t match = 0;
-            std::size_t matchIndex = 0;
+            const RealAlgebraicNumber* matchRoot = nullptr;
             for (const RealAlgebraicNumber& root : *roots) {
                 if (disksIntersect(intervalDisk(root.refined(bits)), *target)) {
                     ++match;
-                    matchIndex = root.rootIndex();
+                    matchRoot = &root;
                 }
             }
             if (match == 1)
-                return AlgebraicNumber::create(polynomial, matchIndex, domain);
+                return AlgebraicNumber::fromRealRoot(matchRoot->reducedPolynomial());
         }
         return std::nullopt;
     }
@@ -2974,15 +3096,15 @@ private:
         if (!target)
             continue;
         std::size_t match = 0;
-        std::size_t matchIndex = 0;
+        const ComplexAlgebraicNumber* matchRoot = nullptr;
         for (const ComplexAlgebraicNumber& root : *roots) {
             if (disksIntersect(root.refined(bits), *target)) {
                 ++match;
-                matchIndex = root.rootIndex();
+                matchRoot = &root;
             }
         }
         if (match == 1)
-            return AlgebraicNumber::create(polynomial, matchIndex, domain);
+            return AlgebraicNumber::fromComplexRoot(matchRoot->reducedPolynomial());
     }
     return std::nullopt;
 }
@@ -3108,10 +3230,8 @@ private:
     return primitiveElementReduction(alpha, beta, left, right, lhs, rhs);
 }
 
-// Q(beta)=0 and beta=u*alpha+v are proven by comparing every coefficient of
-// Q(x) with u^d P((x-v)/u).  The root index check then proves which embedding
-// of Q is meant; an accidental match between unrelated number fields cannot
-// enter the shared-field arithmetic path.
+// Q(beta)=0とbeta=u*alpha+vは，Q(x)とu^d P((x-v)/u)の全係数を比較して証明する。
+// その後の根の添字の検査でQの埋込みを特定し，無関係な数体の偶然の一致が共通体の演算へ入ることを防ぐ。
 [[nodiscard]] std::optional<std::pair<Rational, Rational>> affineRealRootRelation(
     const AlgebraicNumber& lhs,
     const AlgebraicNumber& rhs) {
@@ -3373,6 +3493,28 @@ std::optional<AlgebraicNumber> AlgebraicNumber::fromComplexRational(
     return std::nullopt;
 }
 
+std::optional<AlgebraicNumber> AlgebraicNumber::fromRealFieldElement(
+    AlgebraicElement element) {
+    if (element.field()->domain() != AlgebraicRootDomain::Real)
+        return std::nullopt;
+    const auto minimal = element.minimalPolynomial();
+    if (!minimal || minimal->size() <= 1
+        || (minimal->size() > 2 && !provenIrreducibleOverQ(*minimal)))
+        return std::nullopt;
+
+    for (const std::size_t bits : std::array<std::size_t, 7>{32,64,128,256,512,1024,2048}) {
+        auto interval = element.refinedRealInterval(bits);
+        if (!interval)
+            break;
+        auto root = RealAlgebraicNumber::createFromMinimalPolynomialInterval(
+            *minimal, std::move(*interval));
+        if (root)
+            return AlgebraicNumber::fromRealRoot(std::move(*root)).withArithmeticElement(
+                std::make_shared<const AlgebraicElement>(std::move(element)));
+    }
+    return std::nullopt;
+}
+
 std::optional<AlgebraicNumber> AlgebraicNumber::integerPowerInField(
     const AlgebraicNumber& base,
     std::uint64_t exponent,
@@ -3479,9 +3621,9 @@ std::optional<AlgebraicNumber> AlgebraicNumber::combine(
             leftElement = rightElement;
     }
 
-    // A prior primitive-element proof recorded both operand embeddings.
-    // Reuse one when a later expression combines a field result with an
-    // original operand; its defining Root is then already known in that field.
+    // 以前の原始元の証明で，両演算項の埋込みを記録済みである。
+    // 体内の結果と元の演算項を後から組み合わせる時は，その埋込みを再利用する。
+    // 定義するRootは既に同じ体内で既知である。
     if (leftElement && (!rightElement
             || leftElement->field().get() != rightElement->field().get())) {
         if (auto embedded = primitiveElementReductionCache().findEmbedded(
@@ -3820,6 +3962,68 @@ AlgebraicNumber AlgebraicNumber::withGeneratorField() const {
         return *this;
     return withArithmeticElement(
         std::make_shared<const AlgebraicElement>(std::move(*element)));
+}
+
+std::optional<std::vector<Rational>> AlgebraicNumber::certifiedMinimalPolynomial() const {
+    evaluation::checkEvaluationCancellation();
+    Polynomial defining(polynomial().begin(), polynomial().end());
+    if (defining.size() <= 1)
+        return std::nullopt;
+    if (defining.size() == 2 || provenIrreducibleOverQ(defining))
+        return defining;
+
+    RationalPolynomialFactorOptions options;
+    options.maximumPrimeTrials = 12;
+    options.maximumGoodPrimes = 6;
+    options.maximumCombinations = 20'000;
+    options.maximumKroneckerDegree = 32;
+    const auto factored = factorRationalPolynomialOverQ(
+        RationalPolynomial{defining}, options);
+    if (factored.factors.empty())
+        return std::nullopt;
+    if (factored.complete && factored.factors.size() == 1)
+        return factored.factors.front().coefficients();
+    if (factored.factors.size() < 2)
+        return std::nullopt;
+
+    if (const RealAlgebraicNumber* real = asReal()) {
+        for (const RationalPolynomial& factor : factored.factors) {
+            const Polynomial coefficients = factor.coefficients();
+            if ((!factored.complete && !provenIrreducibleOverQ(coefficients))
+                || !findRealRootInFactor(coefficients, real->isolatingInterval()))
+                continue;
+            return coefficients;
+        }
+        return std::nullopt;
+    }
+
+    const ComplexAlgebraicNumber* complex = asComplex();
+    if (!complex)
+        return std::nullopt;
+    for (const std::size_t bits : std::array<std::size_t, 5>{128,256,512,1024,2048}) {
+        const RationalComplexDisk target = complex->refined(bits);
+        std::size_t matches = 0;
+        std::optional<Polynomial> selected;
+        bool failed = false;
+        for (const RationalPolynomial& factor : factored.factors) {
+            const Polynomial coefficients = factor.coefficients();
+            const auto disks = isolateComplexDisks(coefficients, bits);
+            if (!disks) {
+                failed = true;
+                break;
+            }
+            for (const RationalComplexDisk& disk : *disks) {
+                if (disksDisjoint(target, disk))
+                    continue;
+                ++matches;
+                if (factored.complete || provenIrreducibleOverQ(coefficients))
+                    selected = coefficients;
+            }
+        }
+        if (!failed && matches == 1 && selected)
+            return selected;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::pair<Rational, Rational>> AlgebraicNumber::exactRationalParts() const {

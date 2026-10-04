@@ -8,6 +8,8 @@
 #include "mathematics/math_registry.hpp"
 
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace mmcal::symbolic {
 
@@ -15,17 +17,29 @@ namespace mmcal::symbolic {
 // 未評価積分の理由を、数学的な「閉形式がない」と現在の実装能力不足で混同しないための分類。
 // KnownNoFiniteClosedForm は一般的不可能性の証明ではなく、mmCalが明示的に認識している
 // familyについて「現在採用している有限個の標準函数では閉形式を持たない」と判断した場合だけ使う。
+// NoRationalRdeSolutionは係数体内だけの判定である。ProvenNonElementaryは
+// 完全な還元または留数の障害を証明した場合に限る。ResourceLimitは未判定である。
 enum class IntegrationDisposition {
     Solved,
     Partial,
     UnsupportedByEngine,
+    ResourceLimit,
+    NoRationalRdeSolution,
+    ProvenNonElementary,
     KnownNoFiniteClosedForm,
     ConditionsRequired
+};
+
+struct IntegrationUnresolvedReason final {
+    expression::Expr integral;
+    IntegrationDisposition disposition = IntegrationDisposition::UnsupportedByEngine;
+    std::string explanation;
 };
 
 struct IntegrationResult final {
     expression::Expr expression;
     IntegrationDisposition disposition = IntegrationDisposition::Solved;
+    std::vector<IntegrationUnresolvedReason> unresolvedReasons = {};
 };
 
 [[nodiscard]] IntegrationResult integrateExpressionDetailed(

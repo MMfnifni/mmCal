@@ -438,6 +438,19 @@ void runExactAlgebraTests(TestRunner& tests) {
         tests.expect(restored && quadratic && restored->hasSameRootIdentity(*quadratic),
             "Algebraic: a compositum reuses the certified operand embedding across a chain");
 
+        const auto seventeenth = symbolic::AlgebraicNumber::create(
+            binomial(17, -3), 1, symbolic::AlgebraicRootDomain::Real);
+        const auto degree34Sum = quadratic && seventeenth
+            ? symbolic::AlgebraicNumber::combine(
+                *quadratic, *seventeenth, symbolic::AlgebraicBinaryOperation::Add)
+            : std::nullopt;
+        tests.expect(degree34Sum && degree34Sum->polynomial().size() == 35
+                && degree34Sum->rootIndex() == 2
+                && degree34Sum->asReal()
+                && Rational{BigInt{2}} < degree34Sum->asReal()->isolatingInterval().lower
+                && degree34Sum->asReal()->isolatingInterval().upper < Rational{BigInt{3}},
+            "Algebraic: a degree-34 resultant selects the certified real image without enumerating conjugates");
+
         const auto imaginary = symbolic::AlgebraicNumber::create(
             binomial(2, 1), 2, symbolic::AlgebraicRootDomain::Complex);
         const auto complexSum = imaginary && eleventh ? symbolic::AlgebraicNumber::combine(
@@ -451,8 +464,8 @@ void runExactAlgebraTests(TestRunner& tests) {
                 && complexRestored->hasSameRootIdentity(*imaginary),
             "Algebraic: degree-22 complex arithmetic retains the selected embedding");
 
-        // The degree-27 path uses CRT-reconstructed integer resultants. The
-        // coefficients are independently characterized by Res_y(y^3-2,(x-y)^9-3).
+        // 次数27の経路は，中国剰余定理で復元した整数の終結式を使う。
+        // 係数はRes_y(y^3-2,(x-y)^9-3)で独立に特徴付けられる。
         const auto cubic = symbolic::AlgebraicNumber::create(
             binomial(3, -2), 1, symbolic::AlgebraicRootDomain::Real);
         const auto ninth = symbolic::AlgebraicNumber::create(
@@ -500,6 +513,28 @@ void runExactAlgebraTests(TestRunner& tests) {
                     == Rational{BigInt{-32759}, BigInt{4}}
                 && scaledSum->rootIndex() == 2,
             "Algebraic: Eisenstein certification and integer-scaled modular samples handle Rational coefficients");
+
+        // (x^13-3)(x^13-5)は実根を二つ持つ。定義多項式が可約でも，
+        // 保証された像の区間から一つを直接選ぶ。
+        std::vector<Rational> sparseProduct(27);
+        sparseProduct[0] = Rational{BigInt{15}};
+        sparseProduct[13] = Rational{BigInt{-8}};
+        sparseProduct[26] = Rational{BigInt{1}};
+        const Rational separator{BigInt{11}, BigInt{10}};
+        const auto lowerRoot = symbolic::RealAlgebraicNumber::createFromPolynomialInterval(
+            sparseProduct, symbolic::RationalRootInterval{Rational{BigInt{1}}, separator});
+        const auto upperRoot = symbolic::RealAlgebraicNumber::createFromPolynomialInterval(
+            sparseProduct, symbolic::RationalRootInterval{separator, Rational{BigInt{2}}});
+        const auto noRoot = symbolic::RealAlgebraicNumber::createFromPolynomialInterval(
+            sparseProduct, symbolic::RationalRootInterval{
+                Rational{BigInt{2}}, Rational{BigInt{3}}});
+        tests.expect(lowerRoot && lowerRoot->degree() == 13
+                && lowerRoot->polynomial()[0] == Rational{BigInt{-3}}
+                && lowerRoot->rootIndex() == 1
+                && upperRoot && upperRoot->degree() == 13
+                && upperRoot->polynomial()[0] == Rational{BigInt{-5}}
+                && upperRoot->rootIndex() == 1 && !noRoot,
+            "Algebraic: a direct Sturm interval selects and reduces either degree-26 product root");
     }
 
     {

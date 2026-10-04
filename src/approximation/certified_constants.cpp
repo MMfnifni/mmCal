@@ -1,6 +1,7 @@
 // Piなど定数の保証付き評価
 #include "certified_constants.hpp"
 #include "certified_precision.hpp"
+#include "certified_series.hpp"
 #include "certified_exponential.hpp"
 #include "certified_sqrt.hpp"
 #include "evaluation/evaluation_budget.hpp"
@@ -46,14 +47,14 @@ struct AtanEnclosure final {
         throw std::invalid_argument("Certified atan precision must be at least one bit");
 
     // Machin公式で使う atan(1/q) は 0 < 1/q < 1 なので、
-    //
+
     //   atan(1/q) = 1/q - 1/(3q^3) + 1/(5q^5) - ...
-    //
+
     // は項の絶対値が単調減少する交代級数になる。
     // したがって真値は、隣り合う2つの部分和 S_k と S_(k+1) の間に必ず存在する。
     // この性質を使えば「項が小さくなったように見える」という経験則ではなく、
     // 厳密な包含区間として収束を判定できる。
-    //
+
     // 各級数項そのものは Rational として定義し、それをBigFloatへ下向き/上向きに
     // 変換してからRealIntervalへ足す。つまり級数の打切り誤差だけでなく、
     // BigFloatの各演算丸めも区間の外向き丸めに吸収される。
@@ -218,18 +219,14 @@ struct ChudnovskySplit final {
     const ChudnovskySplit split = chudnovskySplit(0, terms);
     const ChudnovskySplit nextLeaf = chudnovskySplit(terms, terms + 1);
 
-    const Rational partial{split.t, split.q};
-    const Rational nextTerm{
-        split.p * nextLeaf.t,
-        split.q * nextLeaf.q};
-    const Rational nextPartial = partial + nextTerm;
-    const Rational lowerSum = nextPartial < partial ? nextPartial : partial;
-    const Rational upperSum = nextPartial < partial ? partial : nextPartial;
-
     const std::size_t workBits = checkedPrecisionAdd(
         precisionBits, 32, "Certified Pi precision is too large");
-    const RealInterval sum = RealInterval::fromRationalBounds(
-        lowerSum, upperSum, workBits);
+    // 隣り合う部分和による同じ証明は，正規化したRationalを必要としない。
+    // 方向付き除算で両方の厳密な和を保ち，最後の巨大な最大公約数計算を避ける。
+    const auto partial = series::integerRatio(split.t, split.q, workBits);
+    const auto nextTerm = series::integerRatio(split.p * nextLeaf.t,
+        split.q * nextLeaf.q, workBits);
+    const RealInterval sum = hull(partial, add(partial, nextTerm, workBits));
     const RealInterval root10005 = encloseSqrt(
         Rational{BigInt{10005}}, workBits).interval;
     const RealInterval scale = RealInterval::fromRational(
@@ -247,9 +244,9 @@ struct ChudnovskySplit final {
         throw std::invalid_argument("Certified Pi precision must be at least one bit");
 
     // Machinの公式:
-    //
+
     //   pi = 16 atan(1/5) - 4 atan(1/239)
-    //
+
     // 1/5, 1/239はいずれも絶対値が小さいためatan交代級数が速く収束する。
     // 初期Pi実装としてChudnovskyより遅いが、
     //   * 証明が短い

@@ -2,6 +2,7 @@
 #include "certified_transcendental_tests.hpp"
 
 #include "approximation/certified_exponential.hpp"
+#include "approximation/certified_atan.hpp"
 #include "approximation/certified_logarithm.hpp"
 #include "approximation/certified_special_functions.hpp"
 #include "approximation/certified_trigonometry.hpp"
@@ -11,11 +12,102 @@
 #include "numeric/rational.hpp"
 #include "test_framework.hpp"
 
+#include <stdexcept>
+
 namespace mmcal::tests {
 
 void runCertifiedTranscendentalTests(TestRunner& tests) {
     const numeric::Rational one{numeric::BigInt{1}};
     const numeric::Rational two{numeric::BigInt{2}};
+
+    const auto highSin = approximation::encloseSinRadian(one, 1024);
+    const auto lowSin = approximation::encloseSinRadian(one, 1023);
+    const auto highCos = approximation::encloseCosRadian(one, 1024);
+    const auto lowCos = approximation::encloseCosRadian(one, 1023);
+    tests.expect(highSin.interval.lower() >= lowSin.interval.lower()
+            && highSin.interval.upper() <= lowSin.interval.upper()
+            && highCos.interval.lower() >= lowCos.interval.lower()
+            && highCos.interval.upper() <= lowCos.interval.upper(),
+        "Certified Trig: binary-split small-rational enclosures refine the interval recurrence at the backend boundary");
+    const auto highNegativeSin = approximation::encloseSinRadian(-one, 1024);
+    tests.expect(highNegativeSin.interval.lower() == -highSin.interval.upper()
+            && highNegativeSin.interval.upper() == -highSin.interval.lower(),
+        "Certified Trig: binary splitting preserves exact odd symmetry for negative arguments");
+
+    {
+        const auto value = approximation::encloseSinRadian(two, 1100);
+        tests.expect(value.interval.lower().toRational() > numeric::Rational::parse("0.9092974268256816953960198659117448427022")
+                && value.interval.upper().toRational() < numeric::Rational::parse("0.9092974268256816953960198659117448427023"),
+            "Certified Trig: moderate exact argument and reduction cutoff agree with independent decimal bounds");
+    }
+    {
+        const auto value = approximation::encloseSinRadian(numeric::Rational{numeric::BigInt{11}}, 1100);
+        tests.expect(value.interval.lower().toRational() > numeric::Rational::parse("-0.9999902065507034570515648990255221068430")
+                && value.interval.upper().toRational() < numeric::Rational::parse("-0.9999902065507034570515648990255221068429"),
+            "Certified Trig: moderate exact argument and reduction cutoff agree with independent decimal bounds");
+    }
+    {
+        const auto value = approximation::encloseCosRadian(numeric::Rational{numeric::BigInt{64}}, 1100);
+        tests.expect(value.interval.lower().toRational() > numeric::Rational::parse("0.3918572304295500051617098585131229420985")
+                && value.interval.upper().toRational() < numeric::Rational::parse("0.3918572304295500051617098585131229420986"),
+            "Certified Trig: moderate exact argument and reduction cutoff agree with independent decimal bounds");
+    }
+    {
+        const auto value = approximation::encloseCosRadian(numeric::Rational{numeric::BigInt{65}}, 1100);
+        tests.expect(value.interval.lower().toRational() > numeric::Rational::parse("-0.5624538512381720310621218104845290531512")
+                && value.interval.upper().toRational() < numeric::Rational::parse("-0.5624538512381720310621218104845290531511"),
+            "Certified Trig: moderate exact argument and reduction cutoff agree with independent decimal bounds");
+    }
+
+    // 非常に小さい増分ではTaylorの初期項だけで足りる場合がある。
+    // 隣り合う厳密な部分和で包含を証明し，停止性を検査する。
+    const numeric::Rational tiny{numeric::BigInt{1}, numeric::BigInt{1} << 2048};
+    const auto tinySin = approximation::encloseSinRadian(tiny, 1100);
+    const auto tinyCos = approximation::encloseCosRadian(tiny, 1100);
+    tests.expect(tinySin.interval.contains(tiny)
+            && tinySin.interval.contains(tiny - tiny * tiny * tiny / numeric::Rational{numeric::BigInt{6}})
+            && tinyCos.interval.contains(one)
+            && tinyCos.interval.contains(one - tiny * tiny / two),
+        "Certified Trig: one-term dyadic increments terminate and enclose adjacent exact partial sums");
+    const numeric::Rational shift{numeric::BigInt{1}, numeric::BigInt{1} << 500};
+    const auto shiftedSin = approximation::encloseSinRadian(two + shift, 1100);
+    const auto baseSin = approximation::encloseSinRadian(two, 1100);
+    tests.expect(shiftedSin.interval.upper() < baseSin.interval.lower(),
+        "Certified Trig: the dyadic increment is retained across cancellation at sin(2)");
+    const auto shiftedCos = approximation::encloseCosRadian(two + shift, 1100);
+    const auto baseCos = approximation::encloseCosRadian(two, 1100);
+    tests.expect(shiftedCos.interval.upper() < baseCos.interval.lower(),
+        "Certified Trig: reduced-precision cosine corrections retain the exact dyadic increment");
+    const numeric::Rational fifth{numeric::BigInt{2}, numeric::BigInt{5}};
+    const auto atanPositive = approximation::encloseAtan(fifth, 1100);
+    const auto atanNegative = approximation::encloseAtan(-fifth, 1100);
+    tests.expect(atanNegative.interval.lower() == -atanPositive.interval.upper()
+            && atanNegative.interval.upper() == -atanPositive.interval.lower(),
+        "Certified Atan: rational angle reduction preserves exact odd symmetry");
+    const auto logFifth = approximation::encloseLogPositive(fifth, 1100);
+    tests.expect(approximation::encloseExp(logFifth.interval, 1080).interval.contains(fifth),
+        "Certified Exp/Log: composition encloses the original non-dyadic rational");
+    const auto atanInput = approximation::RealInterval::fromRationalBounds(fifth - shift, fifth + shift, 1100);
+    const auto expBox = approximation::encloseExp(atanInput, 1100);
+    const auto expCenter = approximation::encloseExp(fifth, 1100);
+    const auto expLower = approximation::encloseExp(fifth - shift, 1100);
+    const auto expUpper = approximation::encloseExp(fifth + shift, 1100);
+    tests.expect(expBox.interval.lower() <= expLower.interval.upper()
+            && expBox.interval.upper() >= expUpper.interval.lower()
+            && expBox.interval.lower() < expCenter.interval.lower()
+            && expBox.interval.upper() > expCenter.interval.upper(),
+        "Certified Exp: exact width correction retains both endpoints of the full input box");
+    const auto atanBox = approximation::encloseAtan(atanInput, 1100);
+    const auto atanLower = approximation::encloseAtan(fifth - shift, 1100);
+    const auto atanUpper = approximation::encloseAtan(fifth + shift, 1100);
+    tests.expect(atanBox.interval.lower() <= atanLower.interval.upper()
+            && atanBox.interval.upper() >= atanUpper.interval.lower()
+            && atanBox.interval.lower() < atanPositive.interval.lower()
+            && atanBox.interval.upper() > atanPositive.interval.upper(),
+        "Certified Atan: endpoint monotonicity retains full input-box width");
+    tests.expectThrows<std::domain_error>([&] {
+        static_cast<void>(approximation::encloseLogPositive(-one, 1100));
+    }, "Certified Log: rational fast path retains the positive-real domain contract");
 
     const auto expOne = approximation::encloseExp(
         approximation::RealInterval::fromRational(one, 192), 192);

@@ -12,12 +12,12 @@
 namespace mmcal::numeric {
 
 // 有限な2進任意精度浮動小数点数。
-//
+
 // 値は常に
 //     significand * 2^exponent
 // として保持する。significand は符号付きBigIntで、0以外では末尾の2の因子を取り除いた奇数に正規化する。
 // precisionBits は、この値を生成したときの目標有効ビット数を表す。
-//
+
 // NaN / ±Infinity はまだ持たない。数学的domain errorは上位層で明示的に扱う。
 class BigFloat final {
 public:

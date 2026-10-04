@@ -93,11 +93,11 @@ Expr scaleExactExpression(
     // 最も頻出する「有理係数 × 既に分母を持つ記号式」はここで一度に約分する。
     // 例:
     //   2 * ((sqrt[6] - sqrt[2]) / 4)
-    //     coefficient = 2
-    //     denominator = 4
-    //     combined    = 1/2
+    //     係数 coefficient = 2
+    //     分母 denominator = 4
+    //     合成係数 combined = 1/2
     //   -> (sqrt[6] - sqrt[2]) / 2
-    //
+
     // この処理は式の数学的内容を推測していない。分母が厳密実有理数である場合だけRationalの四則演算を使うため、近似誤差や不正な恒等変形は発生しない。
     if (isHead(expression, builtins, evaluation::BuiltinId::Divide)) {
         const auto& arguments = expression.asCall().arguments;

@@ -108,7 +108,7 @@ ComplexInterval divide(
     std::size_t precisionBits) {
     // (a+bI)/(c+dI)
     //   = ((ac+bd) + (bc-ad)I) / (c^2+d^2)
-    //
+
     // denominatorの区間が0を含む場合は、現precisionでは「分母が0でない」と
     // 証明できない。この関数は無理に巨大値を返さずdomain_errorとする。
     // 上位のcertified evaluatorは必要なら作業precisionを増やして再試行できる。

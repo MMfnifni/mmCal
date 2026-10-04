@@ -187,34 +187,34 @@ lerp(0,10,1)=>10
 lerp(10,0,0.25)=>7.5
 
 
-# vadd()
+# ベクトル加算vadd()。
 vadd({1,2},{3,4})=>{4,6}
 vadd({1},{2})=>{3}
 vadd({},{})=>{}
 
-# vsub()
+# ベクトル減算vsub()。
 vsub({5,6},{1,2})=>{4,4}
 vsub({1,2},{3,4})=>{-2,-2}
 vsub({1},{2})=>{-1}
 vsub({},{})=>{}
 
-# vscalar()
+# スカラー倍vscalar()。
 vscalar({1,2},3)=>{3,6}
 vscalar({1,2},0)=>{0,0}
 vscalar({1,2},-1)=>{-1,-2}
 vscalar({},{})=>Error
 
-# vdot()
+# 内積vdot()。
 vdot({1,2},{3,4})=>11
 vdot({1,2},{3,4})=>11
 vdot({1},{2})=>2
 vdot({},{})=>0
 
-# vcross()
+# 外積vcross()。
 vcross({1,0,0},{0,1,0})=>{0,0,1}
 vcross({1,2,3},{4,5,6})=>{-3,6,-3}
 
-# vnorm()
+# ノルムvnorm()。
 vnorm({3,4})=>5
 vnorm({0,0})=>0
 vnorm({1,2,3})=>3.7416573867739413
@@ -222,34 +222,34 @@ vnorm({})=>0
 vnorm({1})=>1
 vnorm({1,2,3,4})=>5.477225575051661
 
-# vmanhattan()
+# マンハッタン距離vmanhattan()。
 vmanhattan({0,0},{3,4})=>7
 vmanhattan({1,2},{3,4})=>4
 vmanhattan({},{})=>0
 
-# veuclidean()
+# Euclid距離veuclidean()。
 veuclidean({0,0},{3,4})=>5
 veuclidean({1,2},{3,4})=>2.8284271247461903
 veuclidean({},{})=>0
 
-# vdistance()
+# 距離vdistance()。
 vdistance({0,0},{3,4})=>5
 vdistance({1,2},{3,4})=>2.8284271247461903
 vdistance({},{})=>0
 
-# vnormalize()
+# 正規化vnormalize()。
 vnormalize({3,4})=>{0.6,0.8}
 vnormalize({1,0})=>{1,0}
 vnormalize({0,1})=>{0,1}
 vnormalize({1,2,3})=>{0.2672612419124244, 0.5345224838248488, 0.8017837257372732}
 
-# vproject()
+# 射影vproject()。
 vproject({1,2},{0,1})=>{0,2}
 vproject({1,2},{1,0})=>{1,0}
 vproject({1,2},{1,1})=>{1.5,1.5}
 vproject({1,2},{3,4})=>{1.32, 1.76}
 
-# vangle()
+# 角度vangle()。
 vangle({1,0},{0,1})=>90
 vangle({1,0},{1,0})=>0
 vangle({1,0},{-1,0})=>180
@@ -273,7 +273,7 @@ vreflect_axis({1,2},{0,1})=>{-1,2}
 vreflect_axis({1,1},{1,1})=>{1,1}
 vreflect_axis({1,2},{3,4})=>{1.64,1.52}
 
-# vunit()
+# 単位ベクトルvunit()。
 vunit({3,4})=>{0.6,0.8}
 vunit({1,0})=>{1,0}
 vunit({0,1})=>{0,1}
@@ -422,12 +422,12 @@ fin_effective_rate(0.06,12)=>0.061677811864
 fin_nominal_rate(0.0617,12)=>0.060021003418
 
 fin_cagr(1000,2000,10)=>0.071773462536
-#fin_cagr(2000,1000,10)=>-0.071773462536
+# 無効化した例：fin_cagr(2000,1000,10)=>-0.071773462536。
 
 
 
 
-# integer factorization
+# 整数の素因数分解。
 factorint(1) => {1}
 factorint(2) => {2}
 factorint(360) => {2,2,2,3,3,5}
@@ -446,7 +446,7 @@ factorint(3.5) => Error
 
 
 
-# alias / supplemental statistics
+# 別名と補助的な統計函数。
 ave(1,2,3)=>2
 geomean(1,4,16)=>4
 harmmean(1,2,4)=>1.7142857142857142
@@ -457,7 +457,7 @@ winsor(0.2,1,2,100,101,102)=>61.2
 winsorR(0.2,1,2,100,101,102)=>61.2
 percentrank(3,1,2,3,4,5)=>60
 
-# special functions
+# 特殊函数。
 ibeta(1,1,0)=>0
 ibeta(1,1,1)=>1
 ibeta(1,1,0.25)=>0.25
@@ -470,7 +470,7 @@ zeta(1.5)=>2.612375348685488
 zeta(2)=>1.6449340668482264
 polylog(1,0.5)=>0.6931471805599453
 
-# number theory / misc deterministic
+# 数論とその他の決定的な函数。
 nextpow2(1)=>0
 nextpow2(9)=>4
 nextprime(14)=>17
@@ -478,7 +478,7 @@ prevprime(14)=>13
 totient(1)=>1
 totient(9)=>6
 
-# complex aliases / hyperbolic reciprocals
+# 複素数の別名と双曲線函数の逆数。
 real(3+4I)=>3
 imag(3+4I)=>4
 mag(3+4I)=>5
@@ -488,7 +488,7 @@ csch(1)=>0.8509181282393216
 sech(1)=>0.6480542736638855
 coth(1)=>1.3130352854993315
 
-# vector aliases / supplemental vector stats
+# ベクトルの別名と補助的なベクトル統計。
 vlength({3,4})=>5
 vsum({1,2,3,4})=>10
 dot({1,2},{3,4})=>11

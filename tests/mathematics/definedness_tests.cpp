@@ -4,6 +4,7 @@
 #include "evaluation/builtin_registry.hpp"
 #include "expression/expr.hpp"
 #include "mathematics/definedness.hpp"
+#include "mathematics/knowledge_context.hpp"
 #include "mathematics/math_registry.hpp"
 #include "mathematics/predicate.hpp"
 #include "numeric/big_int.hpp"
@@ -216,9 +217,21 @@ void runDefinednessTests(TestRunner& tests) {
     tests.expect(digammaHalfConditions && digammaHalfConditions->empty(),
         "Definedness: exact noninteger Gamma-family arguments are known to avoid poles");
 
-    const Expr digammaPole = call(builtins, BuiltinId::Digamma, {integer(0)});
-    tests.expect(!mathematics::expressionDomainConditions(digammaPole, builtins, mathematics),
-        "Definedness: exact Gamma-family poles are not certified as defined");
+    const mathematics::AssumptionSet none;
+    const mathematics::KnowledgeContext knowledge{builtins, mathematics, none};
+    for (const BuiltinId id : {BuiltinId::Gamma, BuiltinId::LogGamma,
+            BuiltinId::Digamma, BuiltinId::Trigamma}) {
+        for (const std::int64_t pole : {0, -1, -2}) {
+            const auto conditions = mathematics::expressionDomainConditions(
+                call(builtins, id, {integer(pole)}), builtins, mathematics);
+            bool knownUndefined = false;
+            if (conditions)
+                for (const auto& predicate : conditions->predicates())
+                    knownUndefined |= knowledge.prove(predicate) == mathematics::TruthValue::False;
+            tests.expect(knownUndefined,
+                "Definedness: exact Gamma-family poles have a provably empty domain, distinct from an unsupported rule");
+        }
+    }
 
     const Expr zetaY = call(builtins, BuiltinId::Zeta, {y});
     const auto zetaConditions = mathematics::expressionDomainConditions(

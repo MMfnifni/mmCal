@@ -117,8 +117,8 @@ public:
         if (!center)
             return std::nullopt;
 
-        // Relative-to-origin steps become enormous after a translated viewport
-        // (x=1e9 made the old step 2000). Use an absolute floor plus local ulps.
+        // 表示領域を平行移動すると原点基準の刻みが巨大になる。従来はx=1e9で刻みが2000となったため，
+        // 絶対値の下限と局所的な最小刻み幅を使う。
         const double step = finiteDifferenceStep(x);
         const auto left = value(x - step);
         const auto right = value(x + step);
@@ -205,10 +205,9 @@ private:
     }) ? std::optional{result} : std::nullopt;
 }
 
-// This is deliberately an exact comparison after dominant-coefficient normalization.
-// A tolerance based on |c| would merge distinct lines separated by only a few
-// representable units after a large translation. Rank analysis handles merely
-// near-dependent constraints; this preflight is only for truly repeated input.
+// 最大係数で正規化した後に，意図的に厳密な比較をする。|c|に基づく許容誤差では，
+// 大きく平行移動した後の数単位しか離れていない別の直線を統合してしまう。
+// ほぼ従属する制約は階数解析で扱い，この事前判定では完全に重複した入力だけを扱う。
 [[nodiscard]] bool equivalentConstraint(
     const NumericCircleConstraint& lhs,
     const NumericCircleConstraint& rhs) {
@@ -233,7 +232,7 @@ private:
     if (const auto* lhsRadius = std::get_if<NumericCircleRadiusConstraint>(&lhs)) {
         return lhsRadius->radius == std::get<NumericCircleRadiusConstraint>(rhs).radius;
     }
-    // Compiled programs intentionally have no semantic equality operation.
+    // コンパイル済みのプログラムには，意味の等価性を判定する操作を設けていない。
     return false;
 }
 
@@ -938,9 +937,8 @@ struct FormulaFamilyEvaluation final {
     if (equationIndex != result.equations.size())
         return std::nullopt;
 
-    // Use one homogeneous scale for the 2x2 system. Normalizing rows separately
-    // makes a row that genuinely vanishes at a contact point discontinuous and
-    // used to discard extrema such as the missing sin(x) contacts.
+    // 2x2の系には共通のスケールを使う。行を別々に正規化すると，
+    // 接点で実際に零になる行が不連続となり，sin(x)の接点などの極値を捨ててしまう。
     const double equationScale = std::max(equationNorms[0], equationNorms[1]);
     if (equationScale > 0.0) {
         for (OffsetEquation& equation : result.equations) {
@@ -1423,9 +1421,9 @@ struct PolishedFormulaSolution final {
         }
     }
 
-    // Repeated primitive support plus rank < 2 throughout the sampled real
-    // domain proves that one equation is redundant. Validate a witness against
-    // the original constraints before reporting the resulting continuous family.
+    // 同じ基本支持図形が重複し，標本化した実領域全体で階数が2未満なら，
+    // 一つの方程式が冗長であると証明できる。連続な解族を報告する前に，
+    // 元の制約に対して具体的な解を検証する。
     if (samplingComplete) {
         for (std::size_t familyIndex = 0; familyIndex < families.size(); ++familyIndex) {
             const RankSummary& summary = rankSummaries[familyIndex];

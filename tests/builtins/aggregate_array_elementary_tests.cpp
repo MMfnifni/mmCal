@@ -1,11 +1,14 @@
 // aggregate・array・elementaryの回帰テスト
 #include "aggregate_array_elementary_tests.hpp"
+#include "builtins/aggregate.hpp"
+#include "numeric/decimal_approximation.hpp"
 
 #include "error/error_message.hpp"
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
 #include "test_framework.hpp"
 
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,7 +31,7 @@ error::CalcError evalError(kernel::KernelSession& session, std::string_view sour
 void runAggregateArrayElementaryTests(TestRunner& tests) {
     kernel::KernelSession session;
 
-    // exact-first aggregate functions.
+    // 厳密値を優先する集約函数。
     tests.expectEqual(eval(session, "sum[]"), std::string{"0"},
         "empty sum uses the additive identity");
     tests.expectEqual(eval(session, "prod[]"), std::string{"1"},
@@ -50,7 +53,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "min[x,3]"), std::string{"min[x, 3]"},
         "min stays symbolic when ordering cannot be proved");
 
-    // Finite symbolic sums/products share table's held local iterator semantics.
+    // 有限の記号和と積は，tableと同じ保持引数の局所反復子の意味を共有する。
     tests.expectEqual(eval(session, "fact[k]"), std::string{"k!"},
         "factorial holds a symbolic argument for hypergeometric summation");
     tests.expect(evalError(session, "fact[1/2]").type() == error::CalcErrorType::Type,
@@ -114,7 +117,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "aggregateIteratorShadow"), std::string{"99"},
         "sum restores the shadowed session definition");
 
-    // Exact sequence generation and explicit element-wise iteration.
+    // 厳密な列生成と，明示的な成分ごとの反復。
     tests.expectEqual(eval(session, "range[5]"), std::string{"{1, 2, 3, 4, 5}"},
         "range[n] constructs an exact inclusive integer sequence");
     tests.expectEqual(eval(session, "range[0,1,1/3]"), std::string{"{0, 1/3, 2/3, 1}"},
@@ -130,6 +133,113 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "map[mapSquare,{{1,2},{3}}]"),
         std::string{"{{2, 5}, {10}}"},
         "map preserves ragged brace structure while visiting scalar leaves");
+    // 階層mapと有限値列iteratorの合成を既存の葉mapと独立sessionで検査する。
+    kernel::KernelSession collectionSession;
+    tests.expectEqual(eval(collectionSession, "map[sum,{{1,2},{3,4}},1]"),
+        std::string{"{3, 7}"}, "map selects matrix rows at level one");
+    tests.expectEqual(eval(collectionSession, "map[sum,{{1,2},{3}},1]"),
+        std::string{"{3, 3}"}, "map applies at an explicit ragged level");
+    tests.expectEqual(eval(collectionSession, "map[sum,{1,2,3},0]"),
+        std::string{"6"}, "map level zero applies to the whole container");
+    tests.expectEqual(eval(collectionSession, "map[sum,{{1,2},{3,4}},2]"),
+        std::string{"{{1, 2}, {3, 4}}"}, "map selects scalar entries at positive levels");
+    tests.expectEqual(eval(collectionSession, "map[sum,{{1,2},{3,4}},10]"),
+        std::string{"{{1, 2}, {3, 4}}"}, "map leaves branches shorter than the requested level unchanged");
+    tests.expectEqual(eval(collectionSession, "map[dot,{{1,2},{3,4}},1,{{1,1}}]"),
+        std::string{"{3, 7}"}, "map appends array arguments to row-wise calls");
+    tests.expectEqual(eval(collectionSession, "map[transpose,{{{1,2},{3,4}},{{5,6},{7,8}}},1]"),
+        std::string{"{{{1, 3}, {2, 4}}, {{5, 7}, {6, 8}}}"}, "map passes complete matrix blocks to the target function");
+    tests.expectEqual(eval(collectionSession, "map[sum,transpose[{{1,2},{3,4}}],1]"),
+        std::string{"{4, 6}"}, "map slices noncontiguous transposed storage correctly");
+    tests.expectEqual(eval(collectionSession, "map[factorint,{2,6}]"),
+        std::string{"{{{2, 1}}, {{2, 1}, {3, 1}}}"}, "map retains differently shaped function results as a general brace");
+    tests.expectEqual(eval(collectionSession, "map[D,{x^2,x^3},{x}]"),
+        std::string{"{2x, 3x^2}"}, "map extra arguments use the target held evaluation rules");
+    tests.expectEqual(eval(collectionSession, "map[sum,reshape[{}, {2,0}],1]"),
+        std::string{"{0, 0}"}, "map still visits empty rows when the selected level exists");
+    tests.expectEqual(eval(collectionSession, "dimensions[map[sin,reshape[{}, {0,3}]]]"),
+        std::string{"{0, 3}"}, "leaf mapping preserves hidden dimensions of empty arrays");
+    tests.expectEqual(eval(collectionSession, "table[v^2,{v,{1,Pi,sqrt[2]}}]"),
+        std::string{"{1, Pi^2, 2}"}, "table supports arbitrary exact scalar values");
+    tests.expectEqual(eval(collectionSession, "table[v,{v,range[3]}]"),
+        std::string{"{1, 2, 3}"}, "table evaluates a generated finite value list once");
+    tests.expectEqual(eval(collectionSession, "table[at[p,0]+at[p,1],{p,{{1,2},{3,4}}}]"),
+        std::string{"{3, 7}"}, "table iterates over dense first-axis array rows");
+    tests.expectEqual(eval(collectionSession, "table[p,{p,{{1},{2,3}}}]"),
+        std::string{"{{1}, {2, 3}}"}, "table iterates over ragged values without flattening them");
+    tests.expectEqual(eval(collectionSession, "table[v^2,{v,{I,-I}}]"),
+        std::string{"{-1, -1}"}, "finite value iterators accept complex exact values");
+    tests.expectEqual(eval(collectionSession, "table[i+j,{{i,{1,3}},{j,range[i]}}]"),
+        std::string{"{{2}, {4, 5, 6}}"}, "mixed value/range iterators preserve outer-to-inner dependent scopes");
+    tests.expectEqual(eval(collectionSession, "table[log[0],{i,{}}]"),
+        std::string{"{}"}, "empty value iterators never evaluate the body");
+    tests.expectEqual(eval(collectionSession, "sum[i^2,{i,{1,3,5}}]"),
+        std::string{"35"}, "finite value iterators compose with sum");
+    tests.expectEqual(eval(collectionSession, "prod[i,{i,{2,3,5}}]"),
+        std::string{"30"}, "finite value iterators compose with prod");
+    tests.expectEqual(eval(collectionSession, "sum[log[0],{i,{}}]"),
+        std::string{"0"}, "empty value sums preserve the identity without evaluating the body");
+    tests.expectEqual(eval(collectionSession, "prod[log[0],{i,{}}]"),
+        std::string{"1"}, "empty value products preserve the identity without evaluating the body");
+    tests.expectEqual(eval(collectionSession, "D[table[x,{x,{x,2x}}],x]"),
+        std::string{"{1, 2}"}, "value expressions read the outer binder while table bodies shadow it");
+    static_cast<void>(eval(collectionSession, "scale[t,a]:=a t"));
+    tests.expectEqual(eval(collectionSession, "map[scale,{1,2},{3}]"),
+        std::string{"{3, 6}"}, "map appends extra arguments to delayed user functions");
+    tests.expectEqual(eval(collectionSession, "map[solve,{x==1,x^2==4},{x,Real}]"),
+        eval(collectionSession, "{solve[x==1,x,Real],solve[x^2==4,x,Real]}"),
+        "map keeps solver variables and domains in held extra arguments");
+    static_cast<void>(eval(collectionSession, "v:=99"));
+    tests.expectEqual(eval(collectionSession, "table[D[x^v,x],{v,{1,2,3}}]"),
+        std::string{"{1, 2x, 3x^2}"}, "value iterators pass local values into held calculus");
+    tests.expectEqual(eval(collectionSession, "table[v,{v,{v,1}}]"),
+        std::string{"{99, 1}"}, "value lists resolve the caller definition before the body scope");
+    tests.expectEqual(eval(collectionSession, "v"), std::string{"99"},
+        "value iterators restore the caller definition");
+    tests.expect(evalError(collectionSession, "table[log[0],{v,{1,2}}]").type()
+            == error::CalcErrorType::Domain,
+        "value iterators propagate body diagnostics");
+    tests.expectEqual(eval(collectionSession, "v"), std::string{"99"},
+        "value iterator scopes unwind after failed evaluation");
+    tests.expect(evalError(collectionSession, "map[sin,{1,2},-2]").type()
+            == error::CalcErrorType::Domain, "map rejects unsupported negative levels");
+    tests.expect(evalError(collectionSession, "map[sin,{1,2},1/2]").type()
+            == error::CalcErrorType::Type, "map rejects nonintegral levels");
+    tests.expect(evalError(collectionSession, "map[sin,{1,2},1,3]").type()
+            == error::CalcErrorType::Type, "map requires a brace value for extra arguments");
+    tests.expect(evalError(collectionSession, "map[sin,3]").type()
+            == error::CalcErrorType::Type, "map retains the container input requirement");
+    kernel::KernelSession snapshotSession;
+    tests.expectEqual(eval(snapshotSession, "table[v,{v,{v,2v}}]"),
+        std::string{"{v, 2v}"}, "symbolic iterator values remain caller-scope snapshots");
+    tests.expectEqual(eval(snapshotSession, "table[v,{v,{\"a\",\"b\"}}]"),
+        std::string{"{\"a\", \"b\"}"}, "finite iterators accept string values");
+    tests.expectEqual(eval(snapshotSession, "table[sum[p],{p,transpose[{{1,2},{3,4}}]}]"),
+        std::string{"{4, 6}"}, "value iteration respects noncontiguous first-axis slices");
+    tests.expectEqual(eval(snapshotSession, "dimensions[map[sin,reshape[{}, {2,0,3}]]]"),
+        std::string{"{2, 0, 3}"}, "leaf map preserves zero-sized inner axes and trailing shape");
+    tests.expectEqual(eval(snapshotSession, "map[sum,reshape[{}, {0,3}],0]"),
+        std::string{"0"}, "level zero map still applies to an empty whole value");
+    static_cast<void>(eval(snapshotSession, "counter:=0"));
+    tests.expectEqual(eval(snapshotSession,
+        "table[counter:=counter+1,{v,{counter:=counter+1,counter:=counter+1}}]"),
+        std::string{"{3, 4}"}, "finite values are evaluated once before all table bodies");
+    tests.expectEqual(eval(snapshotSession, "counter"), std::string{"4"},
+        "finite value generation does not repeat side effects");
+    static_cast<void>(eval(snapshotSession, "x:=7"));
+    tests.expectEqual(eval(snapshotSession, "map[D,{y^2},{x}]"),
+        std::string{"{0}"}, "held map extras do not substitute a defined control variable");
+
+    kernel::KernelSession valueBudgetSession;
+    auto valueLimits = valueBudgetSession.evaluationLimits();
+    valueLimits.maxDenseArrayElements = 20;
+    valueBudgetSession.setEvaluationLimits(valueLimits);
+    tests.expect(evalError(valueBudgetSession, "table[i,{i,range[30]}]").type()
+            == error::CalcErrorType::ResourceLimit, "value iterators share the request allocation budget");
+    tests.expectEqual(eval(valueBudgetSession, "table[i,{i,{1,2}}]"), std::string{"{1, 2}"},
+        "failed value iteration does not corrupt a later request");
+
+
     tests.expectEqual(eval(session, "table[i^2,{i,5}]"), std::string{"{1, 4, 9, 16, 25}"},
         "table evaluates a held body over an exact local iterator");
     tests.expectEqual(eval(session, "table[i/2,{i,0,2,1/2}]"),
@@ -152,7 +262,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "i"), std::string{"99"},
         "table unwinds its local iterator scope when the body throws");
 
-    // shared array shape layer and exact vector/matrix utilities.
+    // 共有する配列形状の層と，厳密なベクトル・行列の補助函数。
     tests.expectEqual(eval(session, "identity[2]"), std::string{"{{1, 0}, {0, 1}}"},
         "identity constructs an exact matrix");
     tests.expectEqual(eval(session, "zeros[2,3]"), std::string{"{{0, 0, 0}, {0, 0, 0}}"},
@@ -189,10 +299,10 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "{arrayPair[1],arrayPair[3]}"),
         std::string{"{{1, 2}, {3, 4}}"},
         "evaluated nested arrays are flattened into one rectangular Array");
-    tests.expect(evalError(session, "{identity[1],2}").type() == error::CalcErrorType::Type,
-        "evaluated arrays reject mixed scalar and array leaves");
-    tests.expect(evalError(session, "{identity[1],identity[2]}").type() == error::CalcErrorType::Type,
-        "evaluated arrays reject inconsistent child shapes");
+    tests.expectEqual(eval(session, "{identity[1],2}"), std::string{"{{{1}}, 2}"},
+        "evaluated braces retain mixed scalar and array values");
+    tests.expectEqual(eval(session, "{identity[1],identity[2]}"), std::string{"{{{1}}, {{1, 0}, {0, 1}}}"},
+        "evaluated braces retain inconsistent child shapes as a general brace");
     tests.expectEqual(eval(session, "{{1,2},{3,4}}+{{5,6},{7,8}}"),
         std::string{"{{6, 8}, {10, 12}}"}, "same-shape Array addition is elementwise");
     tests.expectEqual(eval(session, "2*{{1,2},{3,4}}"),
@@ -311,7 +421,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expect(evalError(session, "grad[x^2,{x,x}]").type() == error::CalcErrorType::Domain,
         "vector-calculus coordinate lists require distinct symbols");
 
-    // stable elementary/cardinal functions remain explicit until certified evaluation.
+    // 安定な初等函数と基数函数は，保証付き評価まで明示的に保つ。
     tests.expectEqual(eval(session, "expm1[0]"), std::string{"0"},
         "expm1 has an exact zero value");
     tests.expectEqual(eval(session, "log1p[0]"), std::string{"0"},
@@ -388,7 +498,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
         std::string{"cases[{x == -1/log1p[y]} if log1p[y] != 0; {} if log1p[y] == 0] if y != -1"},
         "Solver receives log1p definedness from MathRegistry");
 
-    // Angle migration and generalized suffix syntax.
+    // 角度の移行と，一般化した後置構文。
     tests.expectEqual(eval(session, "sin[Pi/6]"), std::string{"1/2"},
         "Angle semantics: Radian is the session default");
     tests.expectEqual(eval(session, "sin[Pi/6 Rad]"), std::string{"1/2"},
@@ -406,6 +516,250 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     gradianSession.setDefaultAngleUnit(mathematics::AngleUnit::Gradian);
     tests.expectEqual(eval(gradianSession, "sin[100]"), std::string{"1"},
         "Angle semantics: a session can still select Gradian as its default");
+    tests.expectEqual(eval(session, "min[table[sqrt[i],{i,2,4}]]"), std::string{"sqrt[2]"},
+        "min connects generated exact algebraic observations to the common comparison proof");
+    tests.expectEqual(eval(session, "max[table[-sqrt[i],{i,2,4}]]"), std::string{"-sqrt[2]"},
+        "max uses exact negative algebraic order");
+    tests.expectEqual(eval(session, "min[{Pi,4,sqrt[2]}]"), std::string{"sqrt[2]"},
+        "mixed rational algebraic and transcendental observations have proved extrema");
+    tests.expectEqual(eval(session, "min[{root[{-2,0,0,1},1],2}]==root[{-2,0,0,1},1]"), std::string{"True"},
+        "min retains an exact root certificate instead of displaying a decimal approximation");
+    tests.expectEqual(eval(session, "Pi<4"), std::string{"True"},
+        "ordinary comparison and statistics share the same real constant proof");
+    tests.expectEqual(eval(session, "Pi<=3"), std::string{"False"},
+        "shared comparison proves the negative weak-order result");
+    tests.expectEqual(eval(session, "sin[1]<1"), std::string{"True"},
+        "ordinary comparison uses bounded certified enclosures of exact real calls");
+    tests.expectEqual(eval(session, "map[min,table[{sqrt[i],-sqrt[i]},{i,1,3}],1]"),
+        std::string{"{-1, -sqrt[2], -sqrt[3]}"}, "row map connects table to algebraic min");
+    const auto sourceApproximation = session.evaluate("N[sqrt[2],8]");
+    const auto selectedApproximation = session.evaluate("min[{N[sqrt[2],8],2}]");
+    tests.expect(selectedApproximation.isDecimalApproximation() && selectedApproximation == sourceApproximation,
+        "min selects the original approximation with both enclosures and requested precision intact");
+    const auto heldMinimum = session.evaluate("min[{N[1,2],N[1001/1000,2]}]");
+    tests.expect(session.builtinRegistry().isCallTo(heldMinimum, evaluation::BuiltinId::Min)
+        && heldMinimum.asCall().arguments.size() == 1 && heldMinimum.asCall().arguments[0].isArray(),
+        "an unproved extremum preserves the original vector call rather than dropping its shape");
+    bool warned = false;
+    for (const auto& diagnostic : session.diagnostics())
+        warned = warned || diagnostic.code == "statistics::unproved";
+    tests.expect(warned, "unproved extrema emit the shared explicit warning");
+    tests.expectEqual(eval(session, "min[{N[1,2],N[1001/1000,2],0}]"), std::string{"0"},
+        "overlap between nonminimal inputs does not prevent a globally proved minimum");
+    tests.expectEqual(eval(session, "max[{N[1,2],N[1001/1000,2],3}]"), std::string{"3"},
+        "overlap between nonmaximal inputs does not prevent a globally proved maximum");
+    const auto notOrdered = session.evaluate("N[1,2]<N[1001/1000,2]");
+    tests.expect(session.builtinRegistry().isCallTo(notOrdered, evaluation::BuiltinId::Less),
+        "shared comparisons do not order overlapping input information by displayed digits");
+    tests.expect(evalError(session, "min[{I,1}]").type() == error::CalcErrorType::Type,
+        "known complex extrema are rejected without projecting real parts");
+    tests.expectEqual(eval(session, "mean[{I,-I}]"), std::string{"0"},
+        "mean retains its arithmetic complex-value contract");
+    tests.expectEqual(eval(session, "sum[{{1,2},{3,4}}]"), std::string{"10"},
+        "sum explicitly retains dense all-element reduction");
+    tests.expectEqual(eval(session, "prod[{{1,2},{3,4}}]"), std::string{"24"},
+        "prod explicitly retains dense all-element reduction");
+    tests.expectEqual(eval(session, "map[mean,{{1,3},{2,4}},1]"), std::string{"{2, 3}"},
+        "mean row reduction is explicit and preserves the row axis");
+    tests.expectEqual(eval(session, "map[mean,transpose[{{1,2},{3,4}}],1]"), std::string{"{2, 3}"},
+        "column statistics operate on transposed first-axis views");
+    tests.expectEqual(eval(session, "mean[reshape[{{1,2},{3,4}},{4}]]"), std::string{"5/2"},
+        "an explicit flatten preserves the former all-element mean result");
+    tests.expectEqual(eval(session, "var[reshape[{{1,2},{3,4}},{4}]]"), std::string{"5/4"},
+        "variance shares the explicit flattened observation vector");
+    for (const std::string_view source : {
+            "mean[{{1,2},{3,4}}]", "min[{{1,2},{3,4}}]", "max[{{1,2},{3,4}}]",
+            "var[{{1,2},{3,4}}]", "median[{{1,2},{3,4}}]", "mode[{{1,2},{3,4}}]",
+            "quantile[1/2,{{1,2},{3,4}}]", "cov[{{1,2},{3,4}},{{1,2},{3,4}}]",
+            "sum[{{1,2},{3}}]", "prod[{{1,2},{3}}]", "mean[{{1,2},{3}}]",
+            "min[{1,2},3]", "var[{1,2},3]", "mean[{1,2},3]"})
+        tests.expect(evalError(session, source).type() == error::CalcErrorType::Type,
+            "shared shape validation rejects implicit matrix/ragged/mixed observations");
+    for (const std::string_view source : {"mean[{}]", "min[{}]", "max[{}]", "var[{}]", "median[{}]"})
+        tests.expect(evalError(session, source).type() == error::CalcErrorType::Domain,
+            "empty observation vectors consistently reject undefined reductions");
+    tests.expectEqual(eval(session, "sum[zeros[0,3]]"), std::string{"0"},
+        "empty dense matrices retain the sum identity");
+    tests.expectEqual(eval(session, "prod[zeros[0,3]]"), std::string{"1"},
+        "empty dense matrices retain the product identity");
+    tests.expectEqual(eval(session, "dimensions[map[mean,zeros[0,3],1]]"), std::string{"{0, 3}"},
+        "an empty map retains its input shape when no mapped element can establish the output shape");
+    tests.expectEqual(eval(session, "mean[1,2,3]"), std::string{"2"},
+        "shape errors restore the session for subsequent scalar observations");
+
+    const auto verifiedA = expression::Expr{numeric::DecimalApproximation::fromVerifiedValueSignificant(
+        numeric::RealNumber{numeric::BigInt{1}}, 8)};
+    const auto verifiedB = expression::Expr{numeric::DecimalApproximation::fromVerifiedValueSignificant(
+        numeric::RealNumber{numeric::BigInt{2}}, 8)};
+    const std::array<expression::Expr,2> candidates{verifiedA,verifiedB};
+    const auto verifiedMinimum = builtins::evaluateMin(candidates,
+        session.builtinRegistry(),session.mathRegistry(),session.angleSemantics());
+    tests.expect(session.builtinRegistry().isCallTo(verifiedMinimum,evaluation::BuiltinId::Min),
+        "verified candidates never establish an order through nonrigorous bounds");
+
+    // リテラル，生成結果，保存結果で，密配列と一般の波括弧の同じ規約を共有する。
+    {
+        kernel::KernelSession shapes;
+        tests.expectEqual(eval(shapes, "{range[0],range[2]}"), std::string{"{{}, {1, 2}}"},
+            "shape composition: {range[0],range[2]}");
+        tests.expectEqual(eval(shapes, "{range[1],range[2]}"), std::string{"{{1}, {1, 2}}"},
+            "shape composition: {range[1],range[2]}");
+        tests.expectEqual(eval(shapes, "{7,zeros[0,3]}"), std::string{"{7, reshape[{}, {0, 3}]}"},
+            "shape composition: {7,zeros[0,3]}");
+        tests.expectEqual(eval(shapes, "dimensions[{zeros[0,3],zeros[0,3]}]"), std::string{"{2, 0, 3}"},
+            "shape composition: dimensions[{zeros[0,3],zeros[0,3]}]");
+        tests.expectEqual(eval(shapes, "dimensions[{zeros[0,3],zeros[0,4]}]"), std::string{"{2, 0}"},
+            "shape composition: dimensions[{zeros[0,3],zeros[0,4]}]");
+        tests.expectEqual(eval(shapes, "arrayRank[{zeros[0,3],zeros[0,4]}]"), std::string{"2"},
+            "shape composition: arrayRank[{zeros[0,3],zeros[0,4]}]");
+        tests.expectEqual(eval(shapes, "dimensions[{{{1},{2}},{{3,4},{5,6}}}]"), std::string{"{2, 2}"},
+            "shape composition: dimensions[{{{1},{2}},{{3,4},{5,6}}}]");
+        tests.expectEqual(eval(shapes, "arrayRank[{{{1},{2}},{{3,4},{5,6}}}]"), std::string{"2"},
+            "shape composition: arrayRank[{{{1},{2}},{{3,4},{5,6}}}]");
+        tests.expectEqual(eval(shapes, "dimensions[{{{1},{2}},3}]"), std::string{"{2}"},
+            "shape composition: dimensions[{{{1},{2}},3}]");
+        tests.expectEqual(eval(shapes, "at[{{{1},{2}},{{3,4},{5,6}}},1,1,0]"), std::string{"5"},
+            "shape composition: at[{{{1},{2}},{{3,4},{5,6}}},1,1,0]");
+        tests.expectEqual(eval(shapes, "{{range[1],range[2]},{3,4}}"), std::string{"{{{1}, {1, 2}}, {3, 4}}"},
+            "shape composition: {{range[1],range[2]},{3,4}}");
+        tests.expectEqual(eval(shapes, "{{range[0],range[0]},{range[1],range[2]}}"), std::string{"{{{}, {}}, {{1}, {1, 2}}}"},
+            "shape composition: {{range[0],range[0]},{range[1],range[2]}}");
+        tests.expectEqual(eval(shapes, "transpose[{range[1],range[2]}]"), std::string{"transpose[{{1}, {1, 2}}]"},
+            "shape composition: transpose[{range[1],range[2]}]");
+        tests.expectEqual(eval(shapes, "map[length,{range[0],range[2]},1]"), std::string{"{0, 2}"},
+            "shape composition: map[length,{range[0],range[2]},1]");
+        tests.expectEqual(eval(shapes, "map[length,{factorint[2],factorint[6]},1]"), std::string{"{1, 2}"},
+            "shape composition: map[length,{factorint[2],factorint[6]},1]");
+        tests.expectEqual(eval(shapes, "dimensions[map[sin,reshape[{}, {2,0,3}]]]"), std::string{"{2, 0, 3}"},
+            "shape composition: dimensions[map[sin,reshape[{}, {2,0,3}]]]");
+        tests.expectEqual(eval(shapes, "map[length,reshape[{}, {2,0,3}],1]"), std::string{"{0, 0}"},
+            "shape composition: map[length,reshape[{}, {2,0,3}],1]");
+        tests.expectEqual(eval(shapes, "dimensions[map[length,reshape[{}, {2,0,3}],2]]"), std::string{"{2, 0, 3}"},
+            "shape composition: dimensions[map[length,reshape[{}, {2,0,3}],2]]");
+        tests.expectEqual(eval(shapes, "dimensions[map[length,zeros[0,3],1]]"), std::string{"{0, 3}"},
+            "shape composition: dimensions[map[length,zeros[0,3],1]]");
+        tests.expectEqual(eval(shapes, "map[length,zeros[0,3],0]"), std::string{"0"},
+            "shape composition: map[length,zeros[0,3],0]");
+        tests.expectEqual(eval(shapes, "dimensions[table[zeros[0,3],{i,2}]]"), std::string{"{2, 0, 3}"},
+            "shape composition: dimensions[table[zeros[0,3],{i,2}]]");
+        tests.expectEqual(eval(shapes, "dimensions[table[table[log[0],{j,0}],{i,2}]]"), std::string{"{2, 0}"},
+            "shape composition: dimensions[table[table[log[0],{j,0}],{i,2}]]");
+        tests.expectEqual(eval(shapes, "table[log[0],{{i,0},{j,log[0]}}]"), std::string{"{}"},
+            "shape composition: table[log[0],{{i,0},{j,log[0]}}]");
+        tests.expectEqual(eval(shapes, "dimensions[table[zeros[0,3],{i,0}]]"), std::string{"{0}"},
+            "shape composition: dimensions[table[zeros[0,3],{i,0}]]");
+        tests.expectEqual(eval(shapes, "D[{range[1],range[2]},x]"), std::string{"{{0}, {0, 0}}"},
+            "shape composition: D[{range[1],range[2]},x]");
+        tests.expectEqual(eval(shapes, "integrate[{table[i*x,{i,1}],table[i*x,{i,2}]},x]"), std::string{"{{x^2/2}, {x^2/2, x^2}}"},
+            "shape composition: integrate[{table[i*x,{i,1}],table[i*x,{i,2}]},x]");
+        tests.expectEqual(eval(shapes, "{seriesCoefficients[series[x,{x,0,1}]],seriesCoefficients[series[x,{x,0,2}]]}"), std::string{"{{0, 1}, {0, 1, 0}}"},
+            "shape composition: {seriesCoefficients[series[x,{x,0,1}]],seriesCoefficients[series[x,{x,0,2}]]}");
+        tests.expectEqual(eval(shapes, "{solutionValues[solve[x==1,x]],solutionValues[solve[x^2==4,x]]}"), std::string{"{{1}, {2, -2}}"},
+            "shape composition: {solutionValues[solve[x==1,x]],solutionValues[solve[x^2==4,x]]}");
+        tests.expectEqual(eval(shapes, "N[{range[1],range[2]},8]"), std::string{"{{1}, {1, 2}}"},
+            "shape composition: N[{range[1],range[2]},8]");
+        tests.expectEqual(eval(shapes, "dimensions[transpose[zeros[0,3]]]"), std::string{"{3, 0}"},
+            "shape composition: dimensions[transpose[zeros[0,3]]]");
+        tests.expectEqual(eval(shapes, "at[reshape[{}, {2,0,3}],1]"), std::string{"reshape[{}, {0, 3}]"},
+            "shape composition: at[reshape[{}, {2,0,3}],1]");
+        tests.expectEqual(eval(shapes, "reshape[{}, {10000000000,10000000000,0}]"), std::string{"reshape[{}, {10000000000, 10000000000, 0}]"},
+            "shape composition: reshape[{}, {10000000000,10000000000,0}]");
+        tests.expectEqual(eval(shapes, "dimensions[map[sin,reshape[{}, {10000000000,10000000000,0}]]]"), std::string{"{10000000000, 10000000000, 0}"},
+            "shape composition: dimensions[map[sin,reshape[{}, {10000000000,10000000000,0}]]]");
+        tests.expectEqual(eval(shapes, "dimensions[map[length,reshape[{}, {10000000000,10000000000,0}],3]]"), std::string{"{10000000000, 10000000000, 0}"},
+            "shape composition: dimensions[map[length,reshape[{}, {10000000000,10000000000,0}],3]]");
+        tests.expectEqual(eval(shapes, "zeros[10000000000,0]"), std::string{"reshape[{}, {10000000000, 0}]"},
+            "shape composition: zeros[10000000000,0]");
+        tests.expectEqual(eval(shapes,"D[zeros[0,3],x]"),std::string{"reshape[{}, {0, 3}]"},
+            "D retains empty shape even without variable-dependent leaves");
+        tests.expectEqual(eval(shapes,"D[{{x,1},{2,3}},x]"),std::string{"{{1, 0}, {0, 0}}"},
+            "D preserves constant rows within a partially variable matrix");
+        tests.expectEqual(eval(shapes,"D[{range[1],range[2]},{x,1000000}]"),std::string{"{{0}, {0, 0}}"},
+            "higher derivatives terminate on constant containers without erasing their shape");
+        tests.expectEqual(eval(shapes,"D[{range[1],range[2]},{x,0}]"),std::string{"{{1}, {1, 2}}"},
+            "order zero does not differentiate a generated general brace");
+        // 階数4までの小さい形状を列挙する。往復変換と空配列の変換により，
+        // 長さ零の軸の全位置で公開の規約を確認する。
+        for (std::size_t rank = 1; rank <= 4; ++rank) {
+            std::size_t combinations = 1;
+            for (std::size_t i = 0; i < rank; ++i) combinations *= 3;
+            for (std::size_t code = 0; code < combinations; ++code) {
+                std::size_t digits = code;
+                bool empty = false;
+                std::string shape = "{";
+                for (std::size_t axis = 0; axis < rank; ++axis) {
+                    const auto extent = digits % 3;
+                    digits /= 3;
+                    empty = empty || extent == 0;
+                    if (axis) shape += ",";
+                    shape += std::to_string(extent);
+                }
+                shape += "}";
+                if (!empty) continue;
+                const auto request = "reshape[{}," + shape + "]";
+                const auto original = shapes.evaluate(request);
+                const auto displayed = formatting::formatExpr(original);
+                const auto restored = shapes.evaluate(displayed);
+                tests.expect(restored == original,
+                    "empty shape formatter/evaluator round trip: " + shape);
+                for (const auto& wrapped : {
+                        "map[sin," + request + "]", "N[" + request + ",8]",
+                        "D[" + request + ",x]", "integrate[" + request + ",x]",
+                        "normal[series[" + request + ",{x,0,2}]]"}) {
+                    const auto transformed = shapes.evaluate(wrapped);
+                    tests.expect(transformed.isArray()
+                        && transformed.asArray().shape == original.asArray().shape,
+                        "empty transformations retain known shape: " + wrapped);
+                }
+            }
+        }
+        tests.expectEqual(eval(shapes,"D[identity[2],x]"),std::string{"{{0, 0}, {0, 0}}"},
+            "constant matrix constructors materialize before componentwise differentiation");
+        tests.expectEqual(eval(shapes,"D[reshape[{x,1},{2,1}],x]"),std::string{"{{1}, {0}}"},
+            "D preserves reshaped symbolic matrix axes");
+        std::string deepEmptyRequest = "reshape[{}, {";
+        for (std::size_t i = 0; i < 127; ++i) deepEmptyRequest += "1,";
+        deepEmptyRequest += "0}]";
+        const auto deepEmpty = shapes.evaluate(deepEmptyRequest);
+        const auto deepEmptyDisplay = formatting::formatExpr(deepEmpty);
+        tests.expect(deepEmptyDisplay.starts_with("reshape[{}, {"),
+            "deeply ranked empty arrays have a compact display");
+        tests.expect(shapes.evaluate(deepEmptyDisplay) == deepEmpty,
+            "deeply ranked empty metadata round trips within the default parser budget");
+        const auto literal = shapes.evaluate("{range[0],range[1],range[2]}");
+        const auto generated = shapes.evaluate("table[range[n],{n,0,2}]");
+        const auto mapped = shapes.evaluate("map[range,{0,1,2}]");
+        tests.expect(literal.isList() && literal == generated && literal == mapped,
+            "literal/table/map produce identical values for variable-length and empty results");
+        static_cast<void>(shapes.evaluate("savedShapes:={range[0],range[1],range[2]}"));
+        tests.expect(shapes.evaluate("savedShapes") == literal,
+            "stored variable-shape braces retain their representation on reevaluation");
+        static_cast<void>(shapes.evaluate("counter:=0"));
+        static_cast<void>(shapes.evaluate("varying[n]:=table[counter:=counter+1,{j,n}]"));
+        tests.expectEqual(eval(shapes,"{varying[0],varying[1],varying[2]}"),
+            std::string{"{{}, {1}, {2, 3}}"},
+            "brace rebuilding preserves caller order and evaluates each function once");
+        tests.expectEqual(eval(shapes,"counter"),std::string{"3"},
+            "shape normalization never repeats side effects");
+        static_cast<void>(shapes.evaluate("counter:=0"));
+        tests.expectEqual(eval(shapes,"map[varying,reshape[{}, {2,0,3}]]"),
+            std::string{"reshape[{}, {2, 0, 3}]"},
+            "leaf map keeps an empty higher-rank input without invoking its function");
+        tests.expectEqual(eval(shapes,"counter"),std::string{"0"},
+            "empty map does not infer return shape by executing a sample call");
+        static_cast<void>(shapes.evaluate("i:=99"));
+        tests.expect(evalError(shapes,"table[if[i==0,{},log[0]],{i,0,1}]").type()
+            == error::CalcErrorType::Domain,
+            "a variable-shape table propagates a later leaf error");
+        tests.expectEqual(eval(shapes,"i"),std::string{"99"},
+            "variable-shape failure restores the outer iterator definition");
+        tests.expectEqual(eval(shapes,"map[length,{range[0],range[2]},1]"),std::string{"{0, 2}"},
+            "the session remains usable after a failed shape-generating request");
+        tests.expect(evalError(shapes,"map[length,zeros[10000000000,0],1]").type()
+            == error::CalcErrorType::ResourceLimit,
+            "selected empty rows are bounded before a huge result allocation");
+    }
+
 }
 
 } // namespace mmcal::tests

@@ -215,9 +215,9 @@ void runLowererTests(TestRunner& tests) {
         const expression::Expr generated = generatedExpression(random, 4, builtins, symbolTable);
         const std::string formatted = formatting::formatExpr(generated);
         try {
-            // Display-only polynomial ordering can canonicalize a deliberately noncanonical
-            // generated AST on its first parse. Require the normalized textual form to be
-            // a fixed point, rather than requiring every synthetic raw AST to already be normalized.
+            // 表示用の多項式順序は，意図的に非標準とした生成ASTを最初の解析で標準化する場合がある。
+            // 合成した全ての生ASTが最初から標準であることを要求せず，
+            // 正規化した文字列が再解析の不動点になることを要求する。
             const std::string normalized = formatting::formatExpr(lower(formatted));
             const std::string reformatted = formatting::formatExpr(lower(normalized));
             if (reformatted != normalized) {

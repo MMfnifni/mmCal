@@ -544,6 +544,16 @@ BigInt gcd(BigInt lhs, BigInt rhs) {
     lhs = lhs.abs();
     rhs = rhs.abs();
 
+    if (lhs.isZero())
+        return rhs;
+    if (rhs.isZero())
+        return lhs;
+    // 二進有理数の区間端点は2の冪と繰り返し出会う。最大公約数は末尾の零の数だけで決まり，
+    // Euclid法の全反復は必要ない。
+    if (lhs.bitLength() == lhs.trailingZeroBits() + 1
+        || rhs.bitLength() == rhs.trailingZeroBits() + 1)
+        return BigInt{1} << std::min(lhs.trailingZeroBits(), rhs.trailingZeroBits());
+
     // binary GCDも比較したが、現BigIntでは巨大random operandでEuclid法より大幅に遅かった。
     // Knuth除算の改善前に置き換えるのは逆効果なので、既存Euclid法を維持する。
     while (!rhs.isZero()) {

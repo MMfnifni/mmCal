@@ -1,5 +1,6 @@
 // 安定初等函数の保証付き評価
 #include "certified_elementary_functions.hpp"
+#include "certified_trigonometry.hpp"
 #include "certified_precision.hpp"
 
 #include "certification_error.hpp"
@@ -213,15 +214,15 @@ enum class PrincipalInverseKind {
     case PrincipalInverseKind::Asin:
     case PrincipalInverseKind::Acos:
     case PrincipalInverseKind::Atanh:
-        // principal cut: (-infinity,-1] U [1,infinity)
+        // 主値の分岐切断：(-infinity,-1] U [1,infinity)。
         return excludesZero(value.imaginary())
             || (realLower > rational(-1) && realUpper < rational(1));
     case PrincipalInverseKind::Acosh:
-        // principal cut: (-infinity,1]
+        // 主値の分岐切断：(-infinity,1]。
         return excludesZero(value.imaginary()) || realLower > rational(1);
     case PrincipalInverseKind::Atan:
     case PrincipalInverseKind::Asinh:
-        // principal cut: -I[infinity,1] U I[1,infinity)
+        // 主値の分岐切断：-I[infinity,1] U I[1,infinity)。
         return excludesZero(value.real())
             || (imagLower > rational(-1) && imagUpper < rational(1));
     }
@@ -609,16 +610,46 @@ ComplexInterval encloseComplexTanh(
 }
 
 ComplexInterval encloseComplexSinRadian(
-    const ComplexInterval& value,
-    std::size_t precisionBits) {
-    return multiplyByNegativeI(
-        encloseComplexSinh(multiplyByI(value), precisionBits));
+    const ComplexInterval& value, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified complex sin precision is too large");
+    const auto [sine, cosine] = encloseSinCosRadianInterval(value.real(), bits);
+    const auto [sinh, cosh] = encloseSinhCoshReal(value.imaginary(), bits);
+    // 複素正弦の恒等式：sin(x+iy)=sin(x)cosh(y)+i cos(x)sinh(y)。
+    return ComplexInterval{multiply(sine, cosh, bits), multiply(cosine, sinh, bits)}
+        .roundedOutward(precisionBits);
 }
 
 ComplexInterval encloseComplexCosRadian(
-    const ComplexInterval& value,
-    std::size_t precisionBits) {
-    return encloseComplexCosh(multiplyByI(value), precisionBits);
+    const ComplexInterval& value, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified complex cos precision is too large");
+    const auto [sine, cosine] = encloseSinCosRadianInterval(value.real(), bits);
+    const auto [sinh, cosh] = encloseSinhCoshReal(value.imaginary(), bits);
+    return ComplexInterval{multiply(cosine, cosh, bits), negate(multiply(sine, sinh, bits))}
+        .roundedOutward(precisionBits);
+}
+
+ComplexInterval encloseComplexSinRadian(
+    const Rational& real, const Rational& imaginary, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified complex sin precision is too large");
+    const auto sine = encloseSinRadian(real, bits).interval;
+    const auto cosine = encloseCosRadian(real, bits).interval;
+    const auto [sinh, cosh] = encloseSinhCoshReal(imaginary, bits);
+    return ComplexInterval{multiply(sine, cosh, bits), multiply(cosine, sinh, bits)}
+        .roundedOutward(precisionBits);
+}
+
+ComplexInterval encloseComplexCosRadian(
+    const Rational& real, const Rational& imaginary, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified complex cos precision is too large");
+    const auto sine = encloseSinRadian(real, bits).interval;
+    const auto cosine = encloseCosRadian(real, bits).interval;
+    const auto [sinh, cosh] = encloseSinhCoshReal(imaginary, bits);
+    return ComplexInterval{multiply(cosine, cosh, bits), negate(multiply(sine, sinh, bits))}
+        .roundedOutward(precisionBits);
 }
 
 ComplexInterval encloseComplexTanRadian(
@@ -628,38 +659,46 @@ ComplexInterval encloseComplexTanRadian(
         encloseComplexTanh(multiplyByI(value), precisionBits));
 }
 
-RealInterval encloseSinhReal(
-    const RealInterval& value,
-    std::size_t precisionBits) {
-    const std::size_t workBits = checkedPrecisionAdd(
-        precisionBits, 24, "Certified sinh working precision is too large");
-    const RealInterval positive = encloseExp(value, workBits).interval;
-    const RealInterval negative = encloseExp(negate(value), workBits).interval;
-    return multiply(
-        subtract(positive, negative, workBits),
-        exactReal(rational(1, 2), workBits), workBits).roundedOutward(precisionBits);
+namespace {
+[[nodiscard]] std::pair<RealInterval, RealInterval> sinhCoshFromExp(
+    const RealInterval& positive, std::size_t bits, std::size_t precisionBits) {
+    // exp(-x)=1/exp(x)は全入力点で成立するため，逆数の端点により，
+    // 情報幅を含む入力区間全体を包含できる。
+    const auto negative = divide(exactReal(rational(1), bits), positive, bits);
+    const auto half = exactReal(rational(1, 2), bits);
+    return {multiply(subtract(positive, negative, bits), half, bits).roundedOutward(precisionBits),
+        multiply(add(positive, negative, bits), half, bits).roundedOutward(precisionBits)};
+}
+} // namespace
+
+std::pair<RealInterval, RealInterval> encloseSinhCoshReal(
+    const RealInterval& value, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified hyperbolic precision is too large");
+    const auto positive = encloseExp(value, bits).interval;
+    return sinhCoshFromExp(positive, bits, precisionBits);
 }
 
-RealInterval encloseCoshReal(
-    const RealInterval& value,
-    std::size_t precisionBits) {
-    const std::size_t workBits = checkedPrecisionAdd(
-        precisionBits, 24, "Certified cosh working precision is too large");
-    const RealInterval positive = encloseExp(value, workBits).interval;
-    const RealInterval negative = encloseExp(negate(value), workBits).interval;
-    return multiply(
-        add(positive, negative, workBits),
-        exactReal(rational(1, 2), workBits), workBits).roundedOutward(precisionBits);
+std::pair<RealInterval, RealInterval> encloseSinhCoshReal(
+    const Rational& value, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified hyperbolic precision is too large");
+    return sinhCoshFromExp(encloseExp(value, bits).interval, bits, precisionBits);
 }
 
-RealInterval encloseTanhReal(
-    const RealInterval& value,
-    std::size_t precisionBits) {
-    const std::size_t workBits = checkedPrecisionAdd(
-        precisionBits, 24, "Certified tanh working precision is too large");
-    return divide(
-        encloseSinhReal(value, workBits),
-        encloseCoshReal(value, workBits), workBits).roundedOutward(precisionBits);
+RealInterval encloseSinhReal(const RealInterval& value, std::size_t precisionBits) {
+    return encloseSinhCoshReal(value, precisionBits).first;
+}
+
+RealInterval encloseCoshReal(const RealInterval& value, std::size_t precisionBits) {
+    return encloseSinhCoshReal(value, precisionBits).second;
+}
+
+RealInterval encloseTanhReal(const RealInterval& value, std::size_t precisionBits) {
+    const auto bits = checkedPrecisionAdd(precisionBits, 24,
+        "Certified tanh precision is too large");
+    const auto [sinh, cosh] = encloseSinhCoshReal(value, bits);
+    return divide(sinh, cosh, bits).roundedOutward(precisionBits);
 }
 
 RealInterval encloseAsinRealRadian(

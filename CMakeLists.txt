@@ -72,7 +72,7 @@ else()
             $<$<CONFIG:Release>:-O3>)
     endforeach()
 
-    # Keep floating-point semantics conservative. No -ffast-math is used.
+    # 浮動小数点演算の意味を保つため，-ffast-mathは使用しない。
     if(MMCAL_NATIVE_OPTIMIZATION)
         foreach(target IN LISTS MMCAL_TARGETS)
             target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:-march=native>)

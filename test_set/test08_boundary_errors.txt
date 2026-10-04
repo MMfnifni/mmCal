@@ -1,14 +1,14 @@
-# mmCal V1.5 consolidated black-box regression
-# Each # @session block runs in a fresh mmCal process.
+# mmCal V1.5の統合した外部回帰検査。各# @sessionブロックを新しいmmCalプロセスで実行する。
+#
 
-# ============================================================================
-# Former file: test15_boundary_errors_detailed.txt
-# ============================================================================
+# 旧ファイル：test15_boundary_errors_detailed.txt。
+#
+#
 # @session
-# Detailed boundary/error contract tests.
-# Unlike older ErrorType-only cases, these pin both category and first-line message.
+# 境界とエラーの詳細な契約検査。種類だけを確認する従来の検査に加え，分類と先頭行のメッセージも確認する。
+#
 
-# Arithmetic exceptional values and domain boundaries.
+# 算術の例外値と定義域の境界。
 1/0==>ComplexInfinity
 0/0==>Indeterminate
 0^0==>Indeterminate
@@ -27,7 +27,7 @@ atan2[0,0]==>DomainError: atan2 is undefined at (0, 0)
 atanh[1]==>DomainError: atanh is undefined at +/-1
 atanh[-1]==>DomainError: atanh is undefined at +/-1
 
-# Exact integer/combinatoric type and domain boundaries.
+# 厳密な整数・組合せ函数の型と定義域の境界。
 fact[-1]==>DomainError: Factorial is undefined for negative integers
 fact[1/2]==>TypeError: Factorial requires a non-negative integer
 999999999999999999999999999999999999999999!==>OverflowError: Factorial argument is too large for exact evaluation
@@ -40,7 +40,7 @@ perm[1/2,1]==>TypeError: perm requires integer arguments
 fib[1/2]==>TypeError: fib requires an integer argument
 fib[-1]==>DomainError: fib requires non-negative n
 
-# Arity/type contracts.
+# 引数の個数と型の契約。
 sqrt[]==>TypeError: sqrt expects 1 argument(s)
 sqrt[1,2]==>TypeError: sqrt expects 1 argument(s)
 round[]==>TypeError: round expects between 1 and 2 arguments
@@ -53,7 +53,7 @@ N[Pi,-1]==>TypeError: N precision must be a positive integer
 N[Pi,1/2]==>TypeError: N precision must be a positive integer
 rationalize[N[Pi,10],-1]==>TypeError: rationalize tolerance must be a nonnegative exact real number
 
-# Parser/lexer errors.
+# 構文解析と字句解析のエラー。
 1+==>SyntaxError: Expected a value
 (==>SyntaxError: Expected a value
 )==>SyntaxError: Expected a value
@@ -61,11 +61,11 @@ rationalize[N[Pi,10],-1]==>TypeError: rationalize tolerance must be a nonnegativ
 1<==>SyntaxError: Expected a value
 1===2==>SyntaxError: Assignment uses ':='; equality uses '=='
 
-# Name errors are distinct from free symbols.
+# 名前のエラーは自由記号と区別する。
 unknown[1]==>NameError: Unknown function: unknown
 foo==>foo
 
-# Protected/session symbols must not be silently overwritten or undefined.
+# 保護された記号やセッションの記号を，暗黙に上書き・未定義化してはならない。
 Pi:=3==>SyntaxError: Protected names cannot be assignment targets
 E:=3==>SyntaxError: Protected names cannot be assignment targets
 I:=3==>SyntaxError: Protected names cannot be assignment targets
@@ -73,13 +73,13 @@ UnDef[Pi]==>NameError: Cannot undefine protected symbol: Pi
 UnDef[E]==>NameError: Cannot undefine protected symbol: E
 UnDef[I]==>NameError: Cannot undefine protected symbol: I
 
-# Exact trigonometric singularities.
+# 厳密な三角函数の特異点。
 tan[Pi/2]==>DomainError: tan is undefined where cos is zero
 cot[0]==>DomainError: cot is undefined where sin is zero
 sec[Pi/2]==>DomainError: sec is undefined where cos is zero
 csc[0]==>DomainError: csc is undefined where sin is zero
 
-# Aggregate / array / matrix boundaries.
+# 集約，配列，行列の境界。
 mean[]==>TypeError: mean expects at least 1 argument(s)
 vars[1]==>DomainError: vars requires more observations
 stddevs[1]==>DomainError: stddevs requires more observations
@@ -93,11 +93,11 @@ minverse[{{1,2},{2,4}}]==>DomainError: Matrix is singular
 normalize[{0,0}]==>DomainError: normalize requires a nonzero vector
 vectorAngle[{0,0},{1,0}]==>DomainError: vectorAngle is undefined for the zero vector
 
-# Session / calculus / solver contract boundaries.
+# セッション，微積分，求解器の契約の境界。
 angleMode[foo]==>DomainError: angleMode expects one of Rad, Deg, Grad
 angleMode[1]==>TypeError: angleMode expects no argument or one of Rad, Deg, Grad
 D[x,x,-1]==>TypeError: D derivative specification must be a symbol or {symbol, nonnegative integer}
-D[x,{x,-1}]==>TypeError: D derivative specification must be a symbol or {symbol, nonnegative integer}
+D[x,{x,-1}]==>DomainError: D derivative order must be a nonnegative integer that fits in uint64
 integrate[x,{x,0}]==>TypeError: integrate expects a symbol or {variable, lower, upper} as the second argument
 integrate[x,{x,0,1,2}]==>TypeError: integrate expects a symbol or {variable, lower, upper} as the second argument
 limit[x,x,0,0]==>DomainError: limit direction must be -1 for left or 1 for right
@@ -108,7 +108,7 @@ nintegrate[x,{x,0},8]==>TypeError: nintegrate iterator must be {variable, lower,
 diff[x^2,x]==>TypeError: diff expects between 3 and 4 arguments
 diff[x^2,x,0,0]==>TypeError: diff precision must be a positive integer
 
-# Finite-precision pole ambiguity must not be promoted to an exact pole or enter expensive recurrence planning.
+# 有限精度による極の不確定性を厳密な極へ昇格させず，高価な漸化式の計画にも入れない。
 N[gamma[N[-1,5]],50]==>gamma[-1.0]
 N[lgamma[N[-1,5]],50]==>lgamma[-1.0]
 N[digamma[N[-1,5]],50]==>digamma[-1.0]

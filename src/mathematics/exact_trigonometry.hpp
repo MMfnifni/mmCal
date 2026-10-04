@@ -11,7 +11,7 @@
 namespace mmcal::mathematics {
 
 struct ExactAngle final {
-    // 1 turn = 360 Deg = 2 Pi Rad = 400 Grad。
+    // 一周の換算：1 turn=360 Deg=2 Pi Rad=400 Grad。
     numeric::Rational turns;
 };
 

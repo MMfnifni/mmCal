@@ -14,6 +14,8 @@ namespace mmcal::symbolic::risch {
 
 struct DifferentialTowerRecognitionOptions final {
     std::size_t maximumTowerDepth = 16;
+    std::size_t maximumNormalizationNodes = 2048;
+    std::size_t maximumGeneratorExponent = 64;
 };
 
 enum class DifferentialTowerRecognitionStatus {
@@ -37,7 +39,8 @@ struct DifferentialTowerRecognitionResult final {
     [[nodiscard]] bool complete() const noexcept;
 };
 
-// Log[u] を primitive，Exp[u] を exponential generator としてbottom-upに認識する。
+// exact Rational倍の同じargumentを持つExpを，branch-safeな整数冪として
+// 共通generatorへ正規化した後，Log/Expをbottom-upに認識する。
 // differential coefficient が既に構築済みの下位有理函数体へ属す場合だけtowerへ加える。
 // これは構文的なtower候補の構築であり，generatorの超越独立性は証明しない。
 // したがって認識結果だけを非初等性certificateとして使ってはならない。
