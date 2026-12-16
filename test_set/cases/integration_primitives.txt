@@ -1,0 +1,265 @@
+# mmCal public CLI回帰検査：不定積分，置換と原始函数の接続。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# の三角函数とFresnelの積分知識。
+integrate[sin[2x]^(-2),x] ==> -cot[2x]/2
+integrate[cos[4x^2],x] ==> fresnelc[x sqrt[8/Pi]]/sqrt[8/Pi]
+integrate[sin[2x^2]^4,x] ==> 3x/8+fresnelc[x sqrt[16/Pi]]/(8sqrt[16/Pi])-fresnelc[x sqrt[8/Pi]]/sqrt[8/Pi]/2
+# の1F1と三角函数の逆数の簡約。
+integrate[exp[x^6],x] ==> x hypergeometric1F1[1/6, 7/6, x^6]
+integrate[exp[x^4097],x] ==> x hypergeometric1F1[1/4097, 4098/4097, x^4097]
+integrate[exp[-2*x^1000000],x] ==> x hypergeometric1F1[1/1000000, 1000001/1000000, -2x^1000000]
+integrate[sec[x]^3,x] ==> sec[x]tan[x]/2+log[sec[x]+tan[x]]/2
+integrate[csc[x]^3,x] ==> -cot[x]csc[x]/2-log[cot[x]+csc[x]]/2
+integrate[tan[x]^4,x] ==> tan[x]^3/3-tan[x]+x
+integrate[cot[x]^4,x] ==> -cot[x]^3/3+cot[x]+x
+integrate[log[x]/x,x] ==> log[x]^2/2
+integrate[1/(x log[x]),x] ==> log[log[x]]
+integrate[exp[2x^3],x] ==> x hypergeometric1F1[1/3, 4/3, 2x^3]
+# の2F1，楕円積分，保守的なSolve。
+integrate[sqrt[1+2x^3],x] ==> x hypergeometric2F1[-1/2, 1/3, 4/3, -2x^3]
+integrate[1/(1+x^5),x] ==> x hypergeometric2F1[1, 1/5, 6/5, -x^5]
+integrate[1/(1+x^4),x] ==> (2atan[1+x sqrt[2]]-2atan[1-x sqrt[2]]+log[1+x sqrt[2]+x^2]-log[1-x sqrt[2]+x^2])/(4sqrt[2])
+integrate[1/sqrt[1-(1/3)sin[x]^2],x] ==> ellipticF[x, 1/3]
+integrate[sqrt[1-(1/3)sin[x]^2],x] ==> ellipticE[x, 1/3]
+integrate[1/((1-(1/5)sin[x]^2)*sqrt[1-(1/3)sin[x]^2]),x] ==> ellipticPi[1/5, x, 1/3]
+integrate[1/sqrt[1-x^4],x] ==> ellipticF[asin[x], -1]
+# の古典的な特殊積分函数の知識。
+integrate[sin[x]/x,x] ==> Si[x]
+integrate[cos[x]/x,x] ==> Ci[x]
+integrate[exp[x]/x,x] ==> Ei[x]
+integrate[1/log[x],x] ==> li[x]
+integrate[1/log[x]^2,x] ==> -x/log[x]+li[x]
+integrate[log[1-x]/x,x] ==> -polylog[2,x]
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# 記号計算と厳密な積分。
+integrate[x^2,x] ==> x^3/3
+integrate[(2x+3)^5,x] ==> (2x+3)^6/12
+integrate[1/(2x+3),x] ==> log[2x+3]/2
+integrate[exp[2x+1],x] ==> exp[2x+1]/2
+integrate[sin[2x],x] ==> -cos[2x]/2
+integrate[x exp[x],x] ==> x exp[x]-exp[x]
+integrate[E^x cos[x],x] ==> (cos[x]+sin[x])exp[x]/2
+integrate[E^x cos[x],x]==(cos[x]+sin[x])/2exp[x] ==> True
+integrate[sin[2x]^6,x] ==> 5x/16-sin[12x]/384-15sin[4x]/128+3sin[8x]/128
+integrate[sin[2x]*cos[3x],x] ==> (cos[x]-cos[5x]/5)/2
+# の積分知識の不足に関する回帰検査。
+integrate[2*x*(x^2+1)^5,x] ==> (x^2+1)^6/6
+integrate[3*x^2*sqrt[x^3+1],x] ==> 2(x^3+1)^(3/2)/3
+integrate[x*sqrt[x^2+1],x] ==> (x^2+1)^(3/2)/3
+integrate[sqrt[x]/(1+x),x] ==> -2atan[sqrt[x]]+2sqrt[x]
+integrate[x/(1+x^4),x] ==> atan[x^2]/2
+integrate[x/sqrt[1-x^4],x] ==> asin[x^2]/2
+integrate[sqrt[4-x^2],x] ==> x sqrt[4-x^2]/2+2asin[x/2]
+integrate[sqrt[x^2+4],x] ==> x sqrt[x^2+4]/2+2log[2x+2sqrt[x^2+4]]
+integrate[sqrt[x^2-4],x] ==> x sqrt[x^2-4]/2-2log[2x+2sqrt[x^2-4]]
+integrate[1/(x*(x+1)),x] ==> -2atanh[2x+1]
+integrate[cos[Pi*x^2/2],x] ==> fresnelc[x]
+integrate[sin[Pi*x^2/2],x] ==> fresnels[x]
+integrate[log[1+x]/x,x] ==> -polylog[2,-x]
+integrate[log[1+x^2]/x,x] ==> -polylog[2,-x^2]/2
+integrate[exp[-x^4],x] ==> x hypergeometric1F1[1/4,5/4,-x^4]
+integrate[1/(1+sin[x]),x] ==> -cos[x]/(1+sin[x])
+integrate[1/(1-cos[x]),x] ==> -1/tan[x/2]
+integrate[1/(2+cos[x]),x] ==> 2atan[tan[x/2]/sqrt[3]]sqrt[3]/3
+integrate[(3x^2+1)exp[x^3+x],x] ==> exp[x^3+x]
+# 未リリースの標準的なGaussian積分と実代数的Root。
+integrate[exp[-x^2],x] ==> erf[x]sqrt[Pi]/2
+integrate[exp[-2*x^2],x] ==> erf[x sqrt[2]]sqrt[Pi]/(2sqrt[2])
+integrate[x^n,x] ==> x^(n+1)/(n+1)
+integrate[log[log[x]],x] ==> x log[log[x]]-li[x]
+integrate[li[x],x] ==> x li[x]-Ei[2log[x]]
+
+# @session
+# 不定積分，置換と原始函数の接続。
+integrate[series[exp[x],{x,0,5}],x] ==> seriesData[x, 0, {1, 1/2, 1/6, 1/24, 1/120, 1/720}, 1, 7, 1]
+integrate[series[sqrt[x],{x,0,4}],x] ==> seriesData[x, 0, {2/3, 0, 0, 0, 0, 0, 0, 0}, 3, 11, 2]
+integrate[series[1/sqrt[x],{x,0,3}],x] ==> seriesData[x, 0, {2, 0, 0, 0, 0, 0, 0, 0}, 1, 9, 2]
+integrate[series[1/x,{x,0,3}],x] ==> seriesData[x, 0, {0, 0, 0, 0, 0}, 0, 5, 1, {{1, 0, 0, 0, 0}}]
+integrate[seriesData[x,0,{0},-1,0,1,{{2}}],x] ==> seriesData[x, 0, {0}, 0, 1, 1, {{0}, {1}}]
+integrate[series[1/x,{x,Infinity,3}],x] ==> seriesData[x, Infinity, {0, 0, 0}, 0, 3, 1, {{-1, 0, 0}}]
+# の原始有理型Risch簡約と，一次引数の有理三角函数の冪。
+integrate[log[x]/(log[x]+1)^2,x] ==> x/(1+log[x])
+integrate[(4+3log[x])/(x*(2+3log[x]+log[x]^2)),x] ==> log[1+log[x]]+2log[2+log[x]]
+integrate[sin[x]^(9/5),x] ==> -cos[x]hypergeometric2F1[1/2, -2/5, 3/2, cos[x]^2]
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# の配列の微積分，有限値列のtableとの合成，SeriesDataの正規化。
+integrate[{x,x^2},x] ==> {x^2/2, x^3/3}
+integrate[{{x},{x^2,x^3}},x] ==> {{x^2/2}, {x^3/3, x^4/4}}
+integrate[table[x^i,{i,{1,2,3}}],x] ==> {x^2/2, x^3/3, x^4/4}
+dimensions[integrate[reshape[{}, {0,3}],x]] ==> {0, 3}
+integrate[integrate[{x,x^2},x],x] ==> {x^3/6, x^4/12}
+normal[integrate[series[table[x^i,{i,{1,2}}],{x,0,3}],x]] ==> {x^2/2, x^3/3}
+integrate[{x,gamma[x]},x,a>0] ==> {x^2/2, integrate[gamma[x], x, a > 0]}
+integrate[{x+gamma[x],x},x,a>0] ==> {x^2/2+integrate[gamma[x], x, a > 0], x^2/2}
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# の下位の塔のHermite簡約，高次根号，代数的なlog/expの合成。
+integrate[8*log[x]^7*exp[x]/x+log[x]^8*exp[x],x] ==> log[x]^8*exp[x]
+integrate[(1+1/x+exp[x])/(x+log[x]+exp[x]),x] ==> log[x+exp[x]+log[x]]
+integrate[((x+1)*(3*x^2+1)*(1+x+x^3)^(-2/3)/3-(1+x+x^3)^(1/3))/(x+1)^2,x] ==> (x^3+x+1)^(1/3)/(x+1)
+integrate[((x+1)*(4*x^3+1)*(1+x+x^4)^(-3/4)/4-(1+x+x^4)^(1/4))/(x+1)^2,x] ==> (x^4+x+1)^(1/4)/(x+1)
+integrate[-(1/(x*log[x])+exp[x])/(1+log[log[x]]+exp[x])^2,x] ==> 1/(1+exp[x]+log[log[x]])
+dimensions[integrate[table[D[(1+x+x^3)^(k/3)/(x+1),x],{k,{1,2}}],x]] ==> {2}
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# の保証されたRDEの上限と，厳密な保持積分の分類。
+integrate[D[exp[x]*log[x]^12,x],x] ==> log[x]^12*exp[x]
+integrate[exp[x]/log[x],x] ==> integrate[exp[x]/log[x], x]
+integrate[exp[x]/log[x]+x,x] ==> x^2/2+integrate[exp[x]/log[x], x]
+integrate[sin[exp[x]],x] ==> integrate[sin[exp[x]], x]
+integrate[1/(1+log[x]^10000+exp[x]),x] ==> integrate[1/(1+log[x]^10000+exp[x]), x]
+dimensions[integrate[table[exp[x]/log[x],{j,{1,2}}],x]] ==> {2}
+
+# @session
+# 不定積分，置換と原始函数の接続。
+# の厳密な原始函数の組合せと，収束を証明したMellin核。
+integrate[((3x+1)sqrt[x+log[x]]+(x+1)^2)/(x*(x+sqrt[x+log[x]])sqrt[x+log[x]]),x] ==> 2log[x+sqrt[x+log[x]]]+2sqrt[x+log[x]]
+integrate[D[3sqrt[x+log[x]]-5log[x+sqrt[x+log[x]]],x],x] ==> 3sqrt[x+log[x]]-5log[x+sqrt[x+log[x]]]
+integrate[D[log[(x+sqrt[x+log[x]])/(1+x)],x],x] ==> -log[x+1]+log[x+sqrt[x+log[x]]]
+
+# @session
+# 不定積分，置換と原始函数の接続。
+integrate[(x*cos[x]-sin[x])/x^2,x] ==> sin[x]/x
+integrate[exp[x^3]/x,x] ==> Ei[x^3]/3
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+# 条件付き初等族とA〜Eの横断回帰。
+integrate[1/(a*x^2+b),x,{a>0,b>0}] ==> atan[x sqrt[a]/sqrt[b]]/(sqrt[a]sqrt[b])
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[a*x^2+b],x,{a>0,b>0}] ==> asinh[x sqrt[a]/sqrt[b]]/sqrt[a]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sqrt[a*x^2+b],x,{a>0,b>0}] ==> (b asinh[x sqrt[a]/sqrt[b]]/sqrt[a]+x sqrt[b+a x^2])/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[3/sqrt[a*x^2+b],x,{a>0,b>0}] ==> 3asinh[x sqrt[a]/sqrt[b]]/sqrt[a]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[(a*x^2+b)^(-1/2),x,{a>0,b>0}] ==> asinh[x sqrt[a]/sqrt[b]]/sqrt[a]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[(a*x^2+b)^(1/2),x,{a>0,b>0}] ==> (b asinh[x sqrt[a]/sqrt[b]]/sqrt[a]+x sqrt[b+a x^2])/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[x^2+2*b*x+c],x,{element[b,Real],c>b^2}] ==> asinh[(b+x)/sqrt[c-b^2]]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sqrt[x^2+2*b*x+c],x,{element[b,Real],c>b^2}] ==> ((b+x)sqrt[c+2b x+x^2]+(c-b^2)asinh[(b+x)/sqrt[c-b^2]])/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(x^2+2*b*x+c),x,{element[b,Real],c>b^2}] ==> atan[(b+x)/sqrt[c-b^2]]/sqrt[c-b^2]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sqrt[a*x^2+b*x+c],x,{a>0,element[b,Real],c>b^2/(4*a)}] ==> ((c-b^2/(4a))asinh[(x+b/(2a))sqrt[a]/sqrt[c-b^2/(4a)]]/sqrt[a]+(x+b/(2a))sqrt[c+a x^2+b x])/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[a*x^2+b*x+c],x,{a>0,element[b,Real],c>b^2/(4*a)}] ==> asinh[(x+b/(2a))sqrt[a]/sqrt[c-b^2/(4a)]]/sqrt[a]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(a*x^2+b*x+c),x,{a>0,element[b,Real],c>b^2/(4*a)}] ==> atan[(x+b/(2a))sqrt[a]/sqrt[c-b^2/(4a)]]/(sqrt[a]sqrt[c-b^2/(4a)])
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[c-(x-h)^2],x,{c>0,element[h,Real]}] ==> asin[(-h+x)/sqrt[c]]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sqrt[c-(x-h)^2],x,{c>0,element[h,Real]}] ==> (c asin[(-h+x)/sqrt[c]]+(-h+x)sqrt[c-(x-h)^2])/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(c-(x-h)^2),x,{c>0,element[h,Real]}] ==> atanh[(-h+x)/sqrt[c]]/sqrt[c]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(1+x)^2,x] ==> -1/(x+1)
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(1+x)^64,x] ==> -1/(63(x+1)^63)
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(1+x)^10000,x] ==> -1/(9999(x+1)^9999)
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[3/(a*x+b)^64,x,a!=0] ==> -1/(21a*(b+a x)^63)
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(a*x+b)^(1/2),x,a>0] ==> 2sqrt[b+a x]/a
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[log[1-a*x]/x,x,element[a,Real]] ==> -polylog[2, a x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[log[1+a*x^2]/x,x,element[a,Real]] ==> -polylog[2, -a x^2]/2
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[log[1-a*x^3]/x,x,element[a,Real]] ==> -polylog[2, a x^3]/3
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[a*x^2+b],x] ==> integrate[1/sqrt[b+a x^2], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/sqrt[a*x^2+b],x,{a>=0,b>0}] ==> integrate[1/sqrt[b+a x^2], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sqrt[a*x^2+b*x+c],x,{a>0,element[b,Real],element[c,Real]}] ==> integrate[sqrt[c+a x^2+b x], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(a*x+b)^64,x] ==> integrate[1/(b+a x)^64, x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[exp[x^2]/(1+x^2),x] ==> integrate[exp[x^2]/(x^2+1), x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[gamma[x],x] ==> integrate[gamma[x], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[sin[exp[x]],x] ==> integrate[sin[exp[x]], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[(2+log[x])*exp[x*log[x]],x] ==> integrate[exp[x log[x]]log[x], x]+2integrate[exp[x log[x]], x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[1/(1+log[x]^10000+exp[x]),x] ==> integrate[1/(1+log[x]^10000+exp[x]), x]
+
+# @session --angle Rad
+# 不定積分，置換と原始函数の接続。
+integrate[exp[x]/log[x]+x,x] ==> x^2/2+integrate[exp[x]/log[x], x]

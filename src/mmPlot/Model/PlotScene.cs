@@ -5,7 +5,8 @@ public readonly record struct PlotViewRange(double XMinimum, double XMaximum, do
     public bool IsValid =>
         double.IsFinite(XMinimum) && double.IsFinite(XMaximum)
         && double.IsFinite(YMinimum) && double.IsFinite(YMaximum)
-        && XMinimum < XMaximum && YMinimum < YMaximum;
+        && XMinimum < XMaximum && YMinimum < YMaximum
+        && double.IsFinite(XSpan) && double.IsFinite(YSpan);
 
     public double XSpan => XMaximum - XMinimum;
     public double YSpan => YMaximum - YMinimum;

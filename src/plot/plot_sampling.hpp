@@ -27,7 +27,9 @@ enum class PlotPointTag : std::uint32_t {
     LocalExtremum = 1u << 4,
     CurveIntersection = 1u << 5,
     FresnelCStationary = 1u << 6,
-    FresnelSStationary = 1u << 7
+    FresnelSStationary = 1u << 7,
+    // 表示範囲の上下端との交点。数値的な曲線頂点として保持し，意味点へは昇格しない。
+    ViewportBoundary = 1u << 8
 };
 
 [[nodiscard]] constexpr PlotPointTag operator|(PlotPointTag lhs, PlotPointTag rhs) noexcept {
@@ -147,6 +149,8 @@ struct SampledCurveSegment2D final {
     // sin[1/x]のようなoscillatory holeへ無意味に近づいて性能を落とさない。
     bool approachLowerBoundary = false;
     bool approachUpperBoundary = false;
+    bool lowerBoundaryDiverges = false;
+    bool upperBoundaryDiverges = false;
 };
 
 struct SampledCurve2D final {

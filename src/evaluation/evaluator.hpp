@@ -14,6 +14,7 @@
 #include "random/random_engine.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <span>
@@ -40,6 +41,10 @@ public:
         const expression::Expr& expression,
         const expression::OriginMap& origins,
         EvaluationContext context);
+    // 描画変数を保護し，保持された計算要求だけを具体化する。外側の約分は行わない。
+    [[nodiscard]] expression::Expr preparePlotExpression(
+        const expression::Expr& expression,
+        const expression::Symbol& variable);
 
     void setDepthLimit(std::size_t limit);
     [[nodiscard]] std::size_t depthLimit() const noexcept;
@@ -55,10 +60,20 @@ private:
         [[nodiscard]] bool operator==(const ActiveFunctionCall&) const = default;
     };
 
+    using BinderName = std::pair<expression::Symbol, expression::Symbol>;
+    struct PreparedBinder final {
+        expression::Expr expression;
+        std::vector<BinderName> names;
+    };
+    [[nodiscard]] std::optional<PreparedBinder> prepareUserFunctionBinder(
+        const expression::Expr& source, BuiltinId id) const;
+    void restoreUserFunctionBinderNames(expression::Expr& value, std::span<const BinderName> names) const;
+
     struct ActiveUserFunctionFrame final {
         ActiveFunctionCall call;
         const UserFunctionDefinition* definition = nullptr;
         std::optional<source::SourceReference> callOrigin;
+        std::vector<BinderName> heldBinderNames;
     };
 
     Environment& environment_;
@@ -66,7 +81,7 @@ private:
     UserFunctionRegistry* userFunctions_ = nullptr;
     const symbols::SymbolRegistry& symbolRegistry_;
     const mathematics::MathRegistry& mathematics_;
-    const mathematics::AngleSemantics& angleSemantics_;
+    std::reference_wrapper<const mathematics::AngleSemantics> angleSemantics_;
     random::RandomEngine randomEngine_;
     builtins::FourierTransformCache fourierTransformCache_;
     const expression::OriginMap* origins_ = nullptr;
@@ -74,6 +89,7 @@ private:
     EvaluationLimits limits_{};
     std::vector<expression::Symbol> resolvingSymbols_;
     std::vector<ActiveUserFunctionFrame> activeUserFunctions_;
+    std::vector<std::size_t> replayedInputs_;
     // 外側のsymbolic binderを内側frontendの先行materializeから保護する。
     // Environmentそのものを書き換えず，この評価器の再入時だけ自由記号として扱う。
     struct HeldSymbolProtection final {
@@ -83,6 +99,7 @@ private:
     std::vector<HeldSymbolProtection> materializationProtectedSymbols_;
     // Dへ渡す有限和は，小さい確定区間を先に展開して可除特異点の分岐を避ける。
     bool preferExplicitFiniteSums_ = false;
+    bool preparingPlotExpression_ = false;
     // 逆行列の特異点条件は成分の微分で消え得るため，D全体の結果へ付け直す。
     std::vector<expression::Expr>* derivativeDomainConditions_ = nullptr;
     std::size_t activeEvaluationDepth_ = 0;
@@ -95,7 +112,8 @@ private:
     [[nodiscard]] expression::Expr evaluateMachine(
         const expression::Expr& expression,
         const expression::OriginMap* origins,
-        const EvaluationContext* context);
+        const EvaluationContext* context,
+        const mathematics::AngleSemantics* plotAngles = nullptr);
 
     [[nodiscard]] expression::Expr dispatchBuiltin(
         const BuiltinDefinition& definition,
@@ -108,9 +126,8 @@ private:
         std::span<const expression::Expr> arguments);
     [[nodiscard]] expression::Expr evaluateHistory(
         std::span<const expression::Expr> arguments);
-    [[nodiscard]] expression::Expr evaluateIndexedHistory(
-        std::span<const expression::Expr> arguments,
-        bool input);
+    [[nodiscard]] std::size_t inputHistoryNumber(const expression::Expr& index) const;
+    [[nodiscard]] expression::Expr evaluateOutputHistory(const expression::Expr& index) const;
     [[nodiscard]] expression::Expr resolveHeldHistoryReferences(
         const expression::Expr& expression);
     [[nodiscard]] expression::Expr materializeSafeHeldFrontends(

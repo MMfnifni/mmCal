@@ -118,6 +118,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\..\tests\test_framework.hpp" />
+    <ClInclude Include="..\..\tests\test_working_directory.hpp" />
     <ClInclude Include="..\..\tests\numeric\big_uint_tests.hpp" />
     <ClInclude Include="..\..\tests\numeric\big_int_tests.hpp" />
     <ClInclude Include="..\..\tests\numeric\decimal_approximation_tests.hpp" />

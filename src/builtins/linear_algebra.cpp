@@ -677,7 +677,8 @@ Expr evaluateDot(
     const std::size_t rhsColumns = rhs.rank() == 1 ? 1 : rhs.shape[1];
     if (lhsColumns != rhsRows)
         error::throwCalcError(error::CalcErrorType::Domain,
-            "dot inner dimensions do not agree");
+            "dot inner dimensions do not agree (left " + std::to_string(lhsColumns)
+                + ", right " + std::to_string(rhsRows) + ")");
 
     const bool numericInputs = allNumbers(lhs) && allNumbers(rhs);
     const std::size_t outputShape[] = {lhsRows, rhsColumns};

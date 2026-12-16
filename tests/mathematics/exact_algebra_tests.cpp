@@ -1,4 +1,4 @@
-// exact代数計算の回帰テスト
+// Regression tests for exact algebra.
 #include "exact_algebra_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"
@@ -85,8 +85,8 @@ void runExactAlgebraTests(TestRunner& tests) {
         "NumberField: creates the selected exact generator embedding");
 
     {
-        // (x^4-2^40)(x^4-2^-40): 4根ずつが半径2^-10と2^10へ分かれる。
-        // Newton-polygon初期値を使っても，最終結果は従来どおりRoucheで全根を分離する。
+        // For (x^4-2^40)(x^4-2^-40), four roots lie at each radius 2^-10 and 2^10.
+        // Newton-polygon starting points still require final Rouche certification isolating all roots.
         const numeric::BigInt scale = numeric::BigInt{1} << 40;
         std::vector<numeric::Rational> polynomial(9);
         polynomial.front() = numeric::Rational{numeric::BigInt{1}};
@@ -464,8 +464,8 @@ void runExactAlgebraTests(TestRunner& tests) {
                 && complexRestored->hasSameRootIdentity(*imaginary),
             "Algebraic: degree-22 complex arithmetic retains the selected embedding");
 
-        // 次数27の経路は，中国剰余定理で復元した整数の終結式を使う。
-        // 係数はRes_y(y^3-2,(x-y)^9-3)で独立に特徴付けられる。
+        // The degree-27 path uses an integer resultant reconstructed by the Chinese remainder theorem.
+        // The coefficients are independently characterized by Res_y(y^3-2,(x-y)^9-3).
         const auto cubic = symbolic::AlgebraicNumber::create(
             binomial(3, -2), 1, symbolic::AlgebraicRootDomain::Real);
         const auto ninth = symbolic::AlgebraicNumber::create(
@@ -514,8 +514,8 @@ void runExactAlgebraTests(TestRunner& tests) {
                 && scaledSum->rootIndex() == 2,
             "Algebraic: Eisenstein certification and integer-scaled modular samples handle Rational coefficients");
 
-        // (x^13-3)(x^13-5)は実根を二つ持つ。定義多項式が可約でも，
-        // 保証された像の区間から一つを直接選ぶ。
+        // The polynomial (x^13-3)(x^13-5) has two real roots. Even with a reducible defining polynomial,
+        // select a root directly from its certified image interval.
         std::vector<Rational> sparseProduct(27);
         sparseProduct[0] = Rational{BigInt{15}};
         sparseProduct[13] = Rational{BigInt{-8}};
@@ -656,8 +656,8 @@ void runExactAlgebraTests(TestRunner& tests) {
                 && limitedProduct.coefficients() == input.coefficients(),
             "Polynomial factor: a CLD lattice budget stop remains an exact partial factorization");
 
-        // p=3は重根を持つbad reduction，p=5では各Q-irreducible quadraticが
-        // 二本のlinear modular factorへ分かれる。CLDが4本を2 blockへ戻す必要がある。
+        // At p=3 the reduction has repeated roots; at p=5 each Q-irreducible quadratic splits into
+        // two linear modular factors. CLD must recover two blocks from the four factors.
         const symbolic::RationalPolynomial cldFirst{{q(1), q(0), q(1)}};
         const symbolic::RationalPolynomial cldSecond{{q(10), q(9), q(1)}};
         const symbolic::RationalPolynomial fourLocalFactors =

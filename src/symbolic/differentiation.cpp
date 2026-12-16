@@ -9,17 +9,22 @@
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
 #include "mathematics/assumption_parser.hpp"
+#include "mathematics/definedness.hpp"
+#include "mathematics/knowledge_context.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
 #include "evaluation/evaluation_budget.hpp"
+#include "evaluation/builtin_categories.hpp"
 #include "evaluation/iterator_spec.hpp"
 #include "expression/array_utils.hpp"
 #include "expression/exact_value.hpp"
 #include "symbolic/algebra_transforms.hpp"
 #include "symbolic/integration.hpp"
 #include "symbolic/polynomial.hpp"
+#include "symbolic/risch_core.hpp"
 #include "symbolic/substitution.hpp"
 #include "symbolic/series.hpp"
+#include "symbolic/regularity.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,6 +40,7 @@ namespace {
 using evaluation::BuiltinId;
 using expression::Expr;
 using expression::exact::integer;
+using expression::exact::rational;
 using numeric::BigInt;
 using numeric::Number;
 using numeric::Rational;
@@ -126,14 +132,68 @@ using numeric::Rational;
     }
 }
 
+[[nodiscard]] bool containsVariable(const Expr& root, const expression::Symbol& variable);
+
 [[nodiscard]] Expr simplify(
     Expr expression,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions = {}) {
+    auto scoped = assumptions;
+    if (!assumptions.empty()) {
+        std::vector<Expr> pending{expression};
+        std::vector<expression::Symbol> bound;
+        const auto appendVariable = [&](const Expr& spec) {
+            if (spec.isSymbol())
+                bound.push_back(spec.asSymbol());
+            else if (spec.isArray() && spec.asArray().size() > 0 && spec.asArray().element(0).isSymbol())
+                bound.push_back(spec.asArray().element(0).asSymbol());
+        };
+        while (!pending.empty()) {
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+            const Expr node = std::move(pending.back());
+            pending.pop_back();
+            if (node.isCall()) {
+                const auto& arguments = node.asCall().arguments;
+                const auto* definition = builtins.find(node.asCall().head);
+                if (definition && (definition->argumentEvaluation != evaluation::ArgumentEvaluation::All
+                        || definition->id == BuiltinId::Sum || definition->id == BuiltinId::Product)
+                    && definition->id != BuiltinId::Cases && definition->id != BuiltinId::CaseBranch
+                    && arguments.size() >= 2) {
+                    // 未評価の局所反復子や内側Dへ，同名の外側変数の仮定を漏らさない。
+                    const std::size_t end = definition->id == BuiltinId::Derivative
+                            || evaluation::isCurveDerivativeBuiltin(definition->id)
+                            || definition->id == BuiltinId::Sum || definition->id == BuiltinId::Product
+                            || definition->id == BuiltinId::Table
+                        ? arguments.size() : 2;
+                    for (std::size_t i = 1; i < end; ++i)
+                        if (!mathematics::isAssumptionExpression(arguments[i], builtins))
+                            appendVariable(arguments[i]);
+                }
+                pending.insert(pending.end(), arguments.begin(), arguments.end());
+            }
+            else if (node.isArray()) {
+                for (std::size_t i = 0; i < node.asArray().size(); ++i)
+                    pending.push_back(node.asArray().element(i));
+            }
+            else if (node.isList())
+                pending.insert(pending.end(), node.asList().elements.begin(), node.asList().elements.end());
+        }
+        scoped = {};
+        for (const auto& predicate : assumptions.predicates()) {
+            const bool shadowed = std::any_of(bound.begin(), bound.end(), [&](const expression::Symbol& variable) {
+                if (const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate))
+                    return containsVariable(relation->lhs, variable) || containsVariable(relation->rhs, variable);
+                return containsVariable(std::get<mathematics::DomainPredicate>(predicate).expression, variable);
+            });
+            if (!shadowed)
+                scoped.add(predicate);
+        }
+    }
     return simplification::Simplifier{}.simplify(
         expression,
-        simplification::SimplificationContext{builtins, mathematics, angles});
+        simplification::SimplificationContext{builtins, mathematics, angles, scoped});
 }
 
 [[nodiscard]] bool containsVariable(
@@ -253,7 +313,8 @@ using numeric::Rational;
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles);
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions = {});
 
 [[nodiscard]] Expr unresolvedDerivative(
     const Expr& expression,
@@ -262,16 +323,217 @@ using numeric::Rational;
     return call(builtins, BuiltinId::Derivative, {expression, Expr{variable}});
 }
 
+using detail::rationalCaseValue;
+using detail::rationalCaseRoots;
+using detail::rationalCasePointValue;
+using detail::rationalCaseJet;
+using detail::rationalCaseDomain;
+using detail::equalCaseValues;
+
+[[nodiscard]] Expr simplifyCaseDerivative(
+    const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions) {
+    const simplification::SimplificationContext context{builtins, mathematics, angles, assumptions};
+    const auto scalar = [&](const Expr& leaf) {
+        const auto normalized = normalizeRationalExpression(leaf, variable, builtins, mathematics, angles);
+        return simplification::Simplifier{}.simplify(normalized ? *normalized : leaf, context);
+    };
+    return value.isArray() || value.isList() ? expression::transformBraceLeaves(value, scalar) : scalar(value);
+}
+
+[[nodiscard]] bool polynomialCaseValue(
+    const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (value.isArray() || value.isList()) {
+        const std::size_t size = value.isArray() ? value.asArray().size() : value.asList().elements.size();
+        for (std::size_t i = 0; i < size; ++i)
+            if (!polynomialCaseValue(value.isArray() ? value.asArray().element(i) : value.asList().elements[i],
+                    variable, builtins, mathematics, angles))
+                return false;
+        return true;
+    }
+    const auto conversion = toExpressionPolynomialWithConditions(value, variable, builtins, mathematics, angles);
+    return conversion && conversion->domainConditions.empty();
+}
+
+[[nodiscard]] Expr polynomialCaseExtension(
+    const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    const auto scalar = [&](const Expr& leaf) {
+        if (!isHead(leaf, builtins, BuiltinId::Divide) || leaf.asCall().arguments.size() != 2)
+            return leaf;
+        const auto& arguments = leaf.asCall().arguments;
+        const auto numerator = toRationalPolynomial(arguments[0], variable, builtins);
+        const auto denominator = toRationalPolynomial(arguments[1], variable, builtins);
+        if (!numerator || !denominator || denominator->isZero())
+            return leaf;
+        const auto quotient = risch::divideRationalPolynomialsExactly(*numerator, *denominator);
+        return quotient ? polynomialToExpandedExpr(*quotient, variable, builtins) : leaf;
+    };
+    // 穴を埋めた多項式候補であり，採用前に元の定義域と各境界を再検証する。
+    return value.isArray() || value.isList() ? expression::transformBraceLeaves(value, scalar) : scalar(value);
+}
+
+[[nodiscard]] std::optional<Expr> differentiateRationalCases(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto partition = detail::partitionRealCases(expression, variable, builtins, mathematics);
+    if (!partition || partition->boundaries.empty())
+        return std::nullopt;
+    const auto& boundaries = partition->boundaries;
+    const auto& cells = partition->cells;
+    const auto& active = partition->active;
+    const bool ordered = partition->ordered;
+    std::vector<detail::CaseBranchView> views;
+    for (const Expr& branch : expression.asCall().arguments)
+        views.push_back(*detail::caseBranchView(branch, builtins));
+    std::vector<Expr> derivatives(views.size(), integer(0));
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        if (!active[i])
+            continue;
+        if (!rationalCaseValue(*views[i].value, builtins))
+            return std::nullopt;
+        auto branchAssumptions = assumptions;
+        if (views[i].condition) {
+            const auto branchConditions = mathematics::parseAssumptions(
+                *views[i].condition, builtins, mathematics);
+            for (const auto& predicate : branchConditions.predicates())
+                branchAssumptions.add(predicate);
+        }
+        const Expr rawDerivative = derivativeCore(*views[i].value, variable, builtins, mathematics, angles, branchAssumptions);
+        // 有理化で消える分母の穴が条件の境界外にある場合は，元の式に残す。
+        derivatives[i] = rationalCaseDomain(*views[i].value, variable, builtins, mathematics, angles, &boundaries)
+            ? simplifyCaseDerivative(rawDerivative, variable, builtins, mathematics, angles, branchAssumptions)
+            : simplification::Simplifier{}.simplify(rawDerivative,
+                simplification::SimplificationContext{builtins, mathematics, angles, branchAssumptions});
+    }
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::GeneratedNode,
+        4 * boundaries.size() + 2 * views.size());
+    std::vector<Expr> result;
+    std::vector<std::optional<Expr>> boundaryDerivatives;
+    bool allBoundariesSmooth = true;
+    for (std::size_t i = 0; i < boundaries.size(); ++i) {
+        const Expr point{Number{boundaries[i]}};
+        const auto atPoint = partition->points[i];
+        std::optional<Expr> certified;
+        if (const auto jet = realRegularityJet(expression, variable, point, 1,
+                builtins, mathematics, angles, assumptions))
+            certified = (*jet)[1];
+        boundaryDerivatives.push_back(certified);
+        allBoundariesSmooth = allBoundariesSmooth && certified.has_value();
+        if (!atPoint)
+            continue; // 元の函数に欠ける点へ値を追加しない。
+        const auto branchPointDerivative = certified && active[*atPoint]
+            ? rationalCasePointValue(derivatives[*atPoint], variable, point, builtins, mathematics, angles)
+            : std::nullopt;
+        if (branchPointDerivative
+            && equalCaseValues(*certified, *branchPointDerivative, builtins, mathematics, angles))
+            continue;
+        result.push_back(detail::makeCaseBranch(builtins,
+            certified ? *certified : unresolvedDerivative(expression, variable, builtins),
+            call(builtins, BuiltinId::Equal, {Expr{variable}, point})));
+    }
+
+    // ==/!=だけの条件では複素域にも有限の除外点しかない。
+    // 全点が接続し，残る極・未知の係数条件もない場合だけ通常の多項式へ戻す。
+    if (!ordered && allBoundariesSmooth && cells.front()
+        && std::all_of(cells.begin(), cells.end(), [](const auto& cell) { return cell.has_value(); })) {
+        mathematics::AssumptionSet away;
+        for (const Rational& boundary : boundaries)
+            away.add(mathematics::relation(mathematics::RelationKind::NotEqual,
+                Expr{variable}, Expr{Number{boundary}}));
+        const Expr candidate = polynomialCaseExtension(
+            simplifyCaseDerivative(derivatives[*cells.front()], variable,
+                builtins, mathematics, angles, away), variable, builtins);
+        bool same = polynomialCaseValue(candidate, variable, builtins, mathematics, angles);
+        for (std::size_t i = 0; same && i < views.size(); ++i) {
+            if (!active[i])
+                continue;
+            same = rationalCaseDomain(*views[i].value, variable, builtins, mathematics, angles, &boundaries)
+                && equalCaseValues(candidate,
+                    polynomialCaseExtension(simplifyCaseDerivative(derivatives[i], variable,
+                        builtins, mathematics, angles, away), variable, builtins),
+                    builtins, mathematics, angles, away);
+        }
+        for (std::size_t i = 0; same && i < boundaries.size(); ++i) {
+            const auto pointValue = rationalCasePointValue(candidate, variable, Expr{Number{boundaries[i]}},
+                builtins, mathematics, angles);
+            same = pointValue && equalCaseValues(*pointValue, *boundaryDerivatives[i],
+                builtins, mathematics, angles);
+        }
+        if (same)
+            return candidate;
+    }
+    for (std::size_t i = 0; i < views.size(); ++i)
+        if (active[i])
+            result.push_back(detail::makeCaseBranch(builtins, std::move(derivatives[i]),
+                views[i].condition ? std::optional<Expr>{*views[i].condition} : std::nullopt));
+    return detail::makeCases(builtins, std::move(result));
+}
+
 [[nodiscard]] Expr chain(
     Expr outerDerivative,
     const Expr& argument,
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
     Expr innerDerivative = derivativeCore(
-        argument, variable, builtins, mathematics, angles);
+        argument, variable, builtins, mathematics, angles, assumptions);
     return multiply(builtins, {std::move(outerDerivative), std::move(innerDerivative)});
+}
+
+// 実変数に沿って微分できる有理式・整函数の合成だけを共役と交換する。
+// logや根号の切断を横切る曲線では，形式的な複素微分を流用しない。
+[[nodiscard]] bool smoothRealCurve(
+    const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, std::size_t depth = 0) {
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+    if (depth > 64)
+        return false;
+    if (!containsVariable(value, variable))
+        return true;
+    if (value.isSymbol())
+        return true;
+    if (!value.isCall())
+        return false;
+    const auto* definition = builtins.find(value.asCall().head);
+    if (!definition)
+        return false;
+    const auto& arguments = value.asCall().arguments;
+    switch (definition->id) {
+    case BuiltinId::Add:
+    case BuiltinId::Subtract:
+    case BuiltinId::Negate:
+    case BuiltinId::Multiply:
+    case BuiltinId::Divide:
+        break;
+    case BuiltinId::Power:
+        return arguments.size() == 2 && arguments[1].isNumber()
+            && arguments[1].asNumber().isReal() && arguments[1].asNumber().asReal().isInteger()
+            && smoothRealCurve(arguments[0], variable, builtins, depth + 1);
+    case BuiltinId::Exp:
+    case BuiltinId::Sin:
+    case BuiltinId::Cos:
+    case BuiltinId::Sinh:
+    case BuiltinId::Cosh:
+    case BuiltinId::Conj:
+    case BuiltinId::Re:
+    case BuiltinId::Im:
+        if (arguments.size() != 1)
+            return false;
+        break;
+    default:
+        return false;
+    }
+    return std::all_of(arguments.begin(), arguments.end(), [&](const Expr& argument) {
+        return smoothRealCurve(argument, variable, builtins, depth + 1);
+    });
 }
 
 [[nodiscard]] Expr derivativeCore(
@@ -279,7 +541,8 @@ using numeric::Rational;
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
     if (expression.isSymbol())
         return expression.asSymbol().sameIdentity(variable) ? integer(1) : integer(0);
     if (expression.isNumber() || expression.isBoolean() || expression.isString())
@@ -292,7 +555,7 @@ using numeric::Rational;
         for (std::size_t i = 0; i < array.size(); ++i) {
             if (array.storedKindAt(i) == expression::ArrayStorageKind::Generic)
                 builder.append(derivativeCore(
-                    array.expressionAt(i), variable, builtins, mathematics, angles));
+                    array.expressionAt(i), variable, builtins, mathematics, angles, assumptions));
             else
                 builder.append(numeric::BigInt{0});
         }
@@ -303,7 +566,7 @@ using numeric::Rational;
         elements.reserve(expression.asList().elements.size());
         for (const Expr& element : expression.asList().elements)
             elements.push_back(derivativeCore(
-                element, variable, builtins, mathematics, angles));
+                element, variable, builtins, mathematics, angles, assumptions));
         return expression::braceValue(std::move(elements));
     }
 
@@ -321,25 +584,25 @@ using numeric::Rational;
         std::vector<Expr> terms;
         terms.reserve(a.size());
         for (const Expr& term : a)
-            terms.push_back(derivativeCore(term, variable, builtins, mathematics, angles));
+            terms.push_back(derivativeCore(term, variable, builtins, mathematics, angles, assumptions));
         return add(builtins, std::move(terms));
     }
     case BuiltinId::Subtract:
         if (a.size() == 2)
             return subtract(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles),
-                derivativeCore(a[1], variable, builtins, mathematics, angles));
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
+                derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions));
         break;
     case BuiltinId::Negate:
         if (a.size() == 1)
             return negate(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles));
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions));
         break;
     case BuiltinId::Multiply: {
         std::vector<Expr> sumTerms;
         sumTerms.reserve(a.size());
         for (std::size_t i = 0; i < a.size(); ++i) {
-            Expr di = derivativeCore(a[i], variable, builtins, mathematics, angles);
+            Expr di = derivativeCore(a[i], variable, builtins, mathematics, angles, assumptions);
             if (di.isNumber() && di.asNumber().isZero())
                 continue;
             std::vector<Expr> factors;
@@ -356,10 +619,10 @@ using numeric::Rational;
             // これにより d(f/c)=f'/c をそのまま保ち、不要な c/c^2 を生成しない。
             if (!containsVariable(a[1], variable))
                 return divide(builtins,
-                    derivativeCore(a[0], variable, builtins, mathematics, angles), a[1]);
+                    derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions), a[1]);
 
-            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
-            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles);
+            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
+            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
             Expr numerator = subtract(builtins,
                 multiply(builtins, {std::move(du), a[1]}),
                 multiply(builtins, {a[0], std::move(dv)}));
@@ -371,14 +634,54 @@ using numeric::Rational;
             const bool baseDepends = containsVariable(a[0], variable);
             const bool exponentDepends = containsVariable(a[1], variable);
             if (!exponentDepends) {
-                Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
+                const auto exponent = expression::exact::realRational(a[1]);
+                if (exponent && exponent->isInteger() && *exponent >= Rational{BigInt{2}}
+                    && isHead(a[0], builtins, BuiltinId::Abs)
+                    && a[0].asCall().arguments.size() == 1) {
+                    const Expr& inner = a[0].asCall().arguments[0];
+                    const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+                    if (knowledge.facts(inner).isProvablyReal()) {
+                        // 偶数冪は実数上でu^nに等しい。奇数冪もn>=3なら零点の傾きは0である。
+                        // 不明な函数の滑らかさを推測せず，既知の滑らかな合成にだけ零点を補う。
+                        if ((exponent->numerator() % BigInt{2}).isZero())
+                            return derivativeCore(power(builtins, inner, a[1]), variable,
+                                builtins, mathematics, angles, assumptions);
+                        if (smoothRealCurve(inner, variable, builtins)) {
+                            const Expr slope = multiply(builtins, {a[1],
+                                power(builtins, inner, rational(*exponent - Rational{BigInt{1}})),
+                                derivativeCore(inner, variable, builtins, mathematics, angles, assumptions)});
+                            return detail::makeCases(builtins, {
+                                detail::makeCaseBranch(builtins, slope,
+                                    call(builtins, BuiltinId::Greater, {inner, integer(0)})),
+                                detail::makeCaseBranch(builtins, negate(builtins, slope),
+                                    call(builtins, BuiltinId::Less, {inner, integer(0)})),
+                                detail::makeCaseBranch(builtins, integer(0),
+                                    call(builtins, BuiltinId::Equal, {inner, integer(0)}))});
+                        }
+                    }
+                }
+                if (exponent && exponent->isInteger() && *exponent >= Rational{BigInt{3}}
+                    && isHead(a[0], builtins, BuiltinId::Cbrt)
+                    && a[0].asCall().arguments.size() == 1) {
+                    // cbrt(u)^n (n>=3) はu=0でも微分可能である。
+                    // 根の導函数を先に作ると0/0を生むため，u=cbrt(u)^3で相殺を証明する。
+                    const Expr rootFactor = *exponent == Rational{BigInt{3}}
+                        ? integer(1)
+                        : power(builtins, a[0], rational(*exponent - Rational{BigInt{3}}));
+                    return multiply(builtins, {
+                        rational(*exponent / Rational{BigInt{3}}),
+                        rootFactor,
+                        derivativeCore(a[0].asCall().arguments[0], variable,
+                            builtins, mathematics, angles, assumptions)});
+                }
+                Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
                 return multiply(builtins, {
                     a[1],
                     power(builtins, a[0], subtract(builtins, a[1], integer(1))),
                     std::move(du)});
             }
             if (!baseDepends) {
-                Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles);
+                Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
                 return multiply(builtins, {
                     expression,
                     call(builtins, BuiltinId::Log, {a[0]}),
@@ -389,14 +692,14 @@ using numeric::Rational;
             // その領域ではd(u^u)=u^u u'(Log[u]+1)となり，u/uを作る必要はない。不要な商は，
             // 可除に見えても意味上慎重な扱いを要する出力を残す。
             if (a[0] == a[1]) {
-                Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
+                Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
                 return multiply(builtins, {
                     expression, std::move(du),
                     add(builtins, {call(builtins, BuiltinId::Log, {a[0]}), integer(1)})});
             }
 
-            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
-            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles);
+            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
+            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
             return multiply(builtins, {
                 expression,
                 add(builtins, {
@@ -409,7 +712,7 @@ using numeric::Rational;
     case BuiltinId::Cbrt:
         if (a.size() == 1)
             return divide(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles),
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
                 multiply(builtins, {
                     integer(3),
                     power(builtins, call(builtins, BuiltinId::Cbrt, {a[0]}), integer(2))}));
@@ -417,8 +720,8 @@ using numeric::Rational;
 
     case BuiltinId::Hypot:
         if (a.size() == 2) {
-            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles);
-            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles);
+            Expr du = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
+            Expr dv = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
             return divide(builtins,
                 add(builtins, {
                     multiply(builtins, {a[0], std::move(du)}),
@@ -438,7 +741,7 @@ using numeric::Rational;
                 imaginaryUnit(),
                 expression,
                 derivativeCore(
-                    differentialArgument, variable, builtins, mathematics, angles)});
+                    differentialArgument, variable, builtins, mathematics, angles, assumptions)});
         }
         break;
 
@@ -446,7 +749,7 @@ using numeric::Rational;
         if (a.size() == 2)
             return derivativeCore(
                 multiply(builtins, {a[0], call(builtins, BuiltinId::Cis, {a[1]})}),
-                variable, builtins, mathematics, angles);
+                variable, builtins, mathematics, angles, assumptions);
         break;
 
     case BuiltinId::DegreeToRadian:
@@ -458,14 +761,25 @@ using numeric::Rational;
         if (a.size() == 1)
             return multiply(builtins, {
                 angleConversionScale(definition->id, builtins, mathematics),
-                derivativeCore(a[0], variable, builtins, mathematics, angles)});
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions)});
         break;
 
     case BuiltinId::Sqrt:
-        if (a.size() == 1)
-            return divide(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles),
+        if (a.size() == 1) {
+            Expr derivative = divide(builtins,
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
                 multiply(builtins, {integer(2), call(builtins, BuiltinId::Sqrt, {a[0]})}));
+            const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+            if (!assumptions.empty() && knowledge.facts(Expr{variable}).isProvablyReal()
+                && knowledge.facts(a[0]).isProvablyNonNegativeReal()
+                && knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,
+                    a[0], integer(0))) != mathematics::TruthValue::True)
+                return detail::makeCases(builtins, {
+                    detail::makeCaseBranch(builtins, std::move(derivative),
+                        call(builtins, BuiltinId::Greater, {a[0], integer(0)})),
+                    detail::makeCaseBranch(builtins, unresolvedDerivative(expression, variable, builtins))});
+            return derivative;
+        }
         break;
 
     case BuiltinId::Sin:
@@ -511,7 +825,7 @@ using numeric::Rational;
                 scale,
                 std::move(outer),
                 derivativeCore(
-                    differentialArgument, variable, builtins, mathematics, angles)});
+                    differentialArgument, variable, builtins, mathematics, angles, assumptions)});
         }
         break;
 
@@ -529,15 +843,15 @@ using numeric::Rational;
                 integer(1), std::move(denominator), builtins, mathematics, angles);
             if (definition->id == BuiltinId::Acos)
                 outer = negate(builtins, std::move(outer));
-            return chain(std::move(outer), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(outer), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
 
     case BuiltinId::Atan2:
         if (a.size() == 2) {
             // 微分公式：atan2[y,x]'=unitScale*(x y'-y x')/(x^2+y^2)。
-            Expr dy = derivativeCore(a[0], variable, builtins, mathematics, angles);
-            Expr dx = derivativeCore(a[1], variable, builtins, mathematics, angles);
+            Expr dy = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
+            Expr dx = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
             Expr numerator = subtract(builtins,
                 multiply(builtins, {a[1], std::move(dy)}),
                 multiply(builtins, {a[0], std::move(dx)}));
@@ -553,68 +867,68 @@ using numeric::Rational;
     case BuiltinId::Sinh:
         if (a.size() == 1)
             return chain(call(builtins, BuiltinId::Cosh, {a[0]}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Cosh:
         if (a.size() == 1)
             return chain(call(builtins, BuiltinId::Sinh, {a[0]}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Tanh:
         if (a.size() == 1)
             return chain(power(builtins, call(builtins, BuiltinId::Sech, {a[0]}), integer(2)),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Csch:
         if (a.size() == 1)
             return chain(negate(builtins, multiply(builtins, {
                     call(builtins, BuiltinId::Csch, {a[0]}),
                     call(builtins, BuiltinId::Coth, {a[0]})})),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Sech:
         if (a.size() == 1)
             return chain(negate(builtins, multiply(builtins, {
                     call(builtins, BuiltinId::Sech, {a[0]}),
                     call(builtins, BuiltinId::Tanh, {a[0]})})),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Coth:
         if (a.size() == 1)
             return chain(negate(builtins,
                     power(builtins, call(builtins, BuiltinId::Csch, {a[0]}), integer(2))),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Asinh:
         if (a.size() == 1)
             return chain(divide(builtins, integer(1), call(builtins, BuiltinId::Sqrt, {
                     add(builtins, {power(builtins, a[0], integer(2)), integer(1)})})),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Acosh:
         if (a.size() == 1)
             return chain(divide(builtins, integer(1), multiply(builtins, {
                     call(builtins, BuiltinId::Sqrt, {subtract(builtins, a[0], integer(1))}),
                     call(builtins, BuiltinId::Sqrt, {add(builtins, {a[0], integer(1)})})})),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Atanh:
         if (a.size() == 1)
             return chain(divide(builtins, integer(1),
                     subtract(builtins, integer(1), power(builtins, a[0], integer(2)))),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Log:
         if (a.size() == 1)
             return divide(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles), a[0]);
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions), a[0]);
         if (a.size() == 2) {
             // 底が微分変数に依存しない通常ケースは直接 u'/(u Log[b]) とし、
             // 後段Simplifierへ不要な Log[b]/Log[b]^2 の約分を押し付けない。
             if (!containsVariable(a[0], variable))
                 return divide(
                     builtins,
-                    derivativeCore(a[1], variable, builtins, mathematics, angles),
+                    derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions),
                     multiply(builtins, {a[1], call(builtins, BuiltinId::Log, {a[0]})}));
 
             // 底も変数なら change-of-base へ一度だけ展開して既存規則へ委譲する。
@@ -622,7 +936,7 @@ using numeric::Rational;
                 builtins,
                 call(builtins, BuiltinId::Log, {a[1]}),
                 call(builtins, BuiltinId::Log, {a[0]}));
-            return derivativeCore(changeOfBase, variable, builtins, mathematics, angles);
+            return derivativeCore(changeOfBase, variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::Log2:
@@ -631,7 +945,7 @@ using numeric::Rational;
             const Expr base = integer(definition->id == BuiltinId::Log2 ? 2 : 10);
             return divide(
                 builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles),
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
                 multiply(builtins, {a[0], call(builtins, BuiltinId::Log, {base})}));
         }
         break;
@@ -682,7 +996,7 @@ using numeric::Rational;
             Expr ordinary = divide(builtins,
                 std::move(numerator), power(builtins, radians, integer(2)));
             const Expr innerDerivative = derivativeCore(
-                differentialArgument, variable, builtins, mathematics, angles);
+                differentialArgument, variable, builtins, mathematics, angles, assumptions);
             ordinary = multiply(builtins, {scale, innerDerivative, std::move(ordinary)});
             zeroDerivative = multiply(builtins, {innerDerivative, std::move(zeroDerivative)});
             Expr nonzero = call(builtins, BuiltinId::NotEqual, {radians, integer(0)});
@@ -718,7 +1032,7 @@ using numeric::Rational;
                 atZero = divide(builtins, integer(1), integer(2));
             }
             const Expr innerDerivative = derivativeCore(
-                u, variable, builtins, mathematics, angles);
+                u, variable, builtins, mathematics, angles, assumptions);
             Expr ordinary = multiply(builtins, {
                 innerDerivative,
                 divide(builtins, std::move(numerator), power(builtins, u, integer(2)))});
@@ -741,7 +1055,7 @@ using numeric::Rational;
                 negate(builtins, power(builtins, a[0], integer(2)))});
             return chain(
                 multiply(builtins, {std::move(scale), std::move(exponential)}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::FresnelC:
@@ -759,7 +1073,7 @@ using numeric::Rational;
                 builtins,
                 definition->id == BuiltinId::FresnelC ? BuiltinId::Cos : BuiltinId::Sin,
                 {std::move(radianPhase)});
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::Hypergeometric1F1:
@@ -775,7 +1089,7 @@ using numeric::Rational;
             Expr kernel = multiply(builtins, {
                 divide(builtins, a[0], a[1]),
                 std::move(shifted)});
-            return chain(std::move(kernel), a[2], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[2], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::Hypergeometric2F1:
@@ -792,7 +1106,7 @@ using numeric::Rational;
             Expr kernel = multiply(builtins, {
                 divide(builtins, multiply(builtins, {a[0], a[1]}), a[2]),
                 std::move(shifted)});
-            return chain(std::move(kernel), a[3], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[3], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::EllipticF:
@@ -809,7 +1123,7 @@ using numeric::Rational;
             Expr kernel = definition->id == BuiltinId::EllipticF
                 ? divide(builtins, integer(1), std::move(root))
                 : std::move(root);
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::EllipticPi:
@@ -827,14 +1141,14 @@ using numeric::Rational;
             Expr denominator = multiply(builtins, {
                 std::move(characteristic), call(builtins, BuiltinId::Sqrt, {std::move(radicand)})});
             return chain(divide(builtins, integer(1), std::move(denominator)),
-                a[1], variable, builtins, mathematics, angles);
+                a[1], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::ExponentialIntegralEi:
         if (a.size() == 1) {
             Expr kernel = divide(builtins,
                 call(builtins, BuiltinId::Exp, {a[0]}), a[0]);
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::SineIntegralSi:
@@ -847,7 +1161,7 @@ using numeric::Rational;
                     a[0], Expr{std::string{"Rad"}}});
                 // sincがremovable singularityを埋めるので Si'(0)=1 も保持できる。
                 return chain(call(builtins, BuiltinId::Sinc, {std::move(radian)}),
-                    a[0], variable, builtins, mathematics, angles);
+                    a[0], variable, builtins, mathematics, angles, assumptions);
             }
             Expr radian = angles.defaultUnit() == mathematics::AngleUnit::Radian
                     && !explicitAngleUnit(a[0], builtins)
@@ -856,13 +1170,13 @@ using numeric::Rational;
                     a[0], Expr{std::string{"Rad"}}});
             Expr kernel = divide(builtins,
                 call(builtins, BuiltinId::Cos, {std::move(radian)}), a[0]);
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::LogarithmicIntegralLi:
         if (a.size() == 1) {
             Expr kernel = divide(builtins, integer(1), call(builtins, BuiltinId::Log, {a[0]}));
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::Polylog:
@@ -903,10 +1217,10 @@ using numeric::Rational;
                 return std::nullopt;
             };
             if (const auto exponent = exponentialArgument(exponentialArgument, a[1], 0))
-                return multiply(builtins, {std::move(numerator), derivativeCore(*exponent, variable, builtins, mathematics, angles)});
+                return multiply(builtins, {std::move(numerator), derivativeCore(*exponent, variable, builtins, mathematics, angles, assumptions)});
             Expr kernel = divide(builtins, std::move(numerator), a[1]);
             const Expr innerDerivative = derivativeCore(
-                a[1], variable, builtins, mathematics, angles);
+                a[1], variable, builtins, mathematics, angles, assumptions);
             Expr ordinary = multiply(builtins, {innerDerivative, std::move(kernel)});
             Expr nonzero = call(builtins, BuiltinId::NotEqual, {a[1], integer(0)});
             Expr zeroCondition = call(builtins, BuiltinId::Equal, {a[1], integer(0)});
@@ -927,7 +1241,7 @@ using numeric::Rational;
                 call(builtins, BuiltinId::Exp, {negate(builtins, w)}),
                 add(builtins, {integer(1), w}));
             return multiply(builtins, {
-                derivativeCore(z, variable, builtins, mathematics, angles),
+                derivativeCore(z, variable, builtins, mathematics, angles, assumptions),
                 std::move(kernel)});
         }
         break;
@@ -937,18 +1251,18 @@ using numeric::Rational;
             Expr kernel = multiply(builtins, {
                 call(builtins, BuiltinId::Gamma, {a[0]}),
                 call(builtins, BuiltinId::Digamma, {a[0]})});
-            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[0], variable, builtins, mathematics, angles, assumptions);
         }
         break;
     case BuiltinId::LogGamma:
         if (a.size() == 1)
             return chain(call(builtins, BuiltinId::Digamma, {a[0]}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Digamma:
         if (a.size() == 1)
             return chain(call(builtins, BuiltinId::Trigamma, {a[0]}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::IncompleteBeta:
         if (a.size() == 3
@@ -961,7 +1275,7 @@ using numeric::Rational;
             Expr kernel = divide(builtins,
                 multiply(builtins, {std::move(xPower), std::move(oneMinusXPower)}),
                 call(builtins, BuiltinId::Beta, {a[0], a[1]}));
-            return chain(std::move(kernel), a[2], variable, builtins, mathematics, angles);
+            return chain(std::move(kernel), a[2], variable, builtins, mathematics, angles, assumptions);
         }
         break;
 
@@ -971,8 +1285,8 @@ using numeric::Rational;
             // d log B(a,b) = da (psi(a)-psi(a+b)) + db (psi(b)-psi(a+b)).
             // Beta自体はこれへB(a,b)を掛ける。現在のBetaの正実数domainでも，
             // symbolic analytic continuation上でも同じ局所微分式を使える。
-            Expr da = derivativeCore(a[0], variable, builtins, mathematics, angles);
-            Expr db = derivativeCore(a[1], variable, builtins, mathematics, angles);
+            Expr da = derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
+            Expr db = derivativeCore(a[1], variable, builtins, mathematics, angles, assumptions);
             Expr sum = add(builtins, {a[0], a[1]});
             Expr psiSum = call(builtins, BuiltinId::Digamma, {sum});
             Expr termA = multiply(builtins, {
@@ -997,28 +1311,27 @@ using numeric::Rational;
             // symbolic fma[a,b,c]は数学的にはa*b+c。数値評価時の単一丸め契約を
             // 微分ASTへ持ち込まず，exact algebraとして微分する。
             Expr expanded = add(builtins, {multiply(builtins, {a[0], a[1]}), a[2]});
-            return derivativeCore(expanded, variable, builtins, mathematics, angles);
+            return derivativeCore(expanded, variable, builtins, mathematics, angles, assumptions);
         }
         break;
 
     case BuiltinId::Exp:
         if (a.size() == 1)
-            return chain(expression, a[0], variable, builtins, mathematics, angles);
+            return chain(expression, a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Expm1:
         if (a.size() == 1)
             return chain(call(builtins, BuiltinId::Exp, {a[0]}),
-                a[0], variable, builtins, mathematics, angles);
+                a[0], variable, builtins, mathematics, angles, assumptions);
         break;
     case BuiltinId::Log1p:
         if (a.size() == 1)
             return divide(builtins,
-                derivativeCore(a[0], variable, builtins, mathematics, angles),
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
                 add(builtins, {integer(1), a[0]}));
         break;
 
     case BuiltinId::SymbolicIntegral:
-    case BuiltinId::Limit:
         if (a.size() == 2) {
             // 不定積分は原始函数代表元を意味するため、同じ積分変数での微分は被積分函数へ戻す。
             if (a[1].isSymbol() && a[1].asSymbol().sameIdentity(variable))
@@ -1026,18 +1339,41 @@ using numeric::Rational;
 
             // Leibnizの規則：d/dx ∫_{lo(x)}^{hi(x)} f(t,x)dt=f(hi,x)hi'-f(lo,x)lo'+∫ ∂f/∂x dt。
             if (const auto iterator = evaluation::parseRangeIteratorSpec(a[1])) {
+                // 移動する区分境界では，枝だけの微分は跳びの寄与を落とす。
+                // 先に通常の定積分を閉じ，閉じなければ外側のDを保持する。
+                const auto movingBoundary=[&](auto&& self,const Expr& value,std::size_t depth)->bool {
+                    if (depth>32 || !value.isCall()) return false;
+                    if (builtins.isCallTo(value,BuiltinId::Cases)) {
+                        for (const auto& item:value.asCall().arguments) {
+                            const auto branch=detail::caseBranchView(item,builtins);
+                            if (branch && branch->condition && containsSymbol(*branch->condition,variable)
+                                && containsSymbol(*branch->condition,iterator->variable)) return true;
+                        }
+                    }
+                    if (builtins.isCallTo(value,BuiltinId::Abs) && containsSymbol(value,variable)
+                        && containsSymbol(value,iterator->variable)) return true;
+                    for (const auto& child:value.asCall().arguments) if (self(self,child,depth+1)) return true;
+                    return false;
+                };
+                if (!iterator->variable.sameIdentity(variable) && movingBoundary(movingBoundary,a[0],0))
+                    return unresolvedDerivative(expression,variable,builtins);
                 Expr upperDerivative = derivativeCore(
-                    iterator->upper, variable, builtins, mathematics, angles);
+                    iterator->upper, variable, builtins, mathematics, angles, assumptions);
                 Expr lowerDerivative = derivativeCore(
-                    iterator->lower, variable, builtins, mathematics, angles);
-                Expr upperValue = substituteSymbol(a[0], iterator->variable, iterator->upper);
-                Expr lowerValue = substituteSymbol(a[0], iterator->variable, iterator->lower);
+                    iterator->lower, variable, builtins, mathematics, angles, assumptions);
+                // 動かない端点では被積分函数の端点値を要求しない。
+                // 0*f(lo)を作ると，f(lo)の未知の定義域が不要な未評価項を残す。
+                Expr upperTerm = expression::exact::isZero(upperDerivative) ? integer(0)
+                    : multiply(builtins, {substituteSymbol(a[0], iterator->variable, iterator->upper), upperDerivative});
+                Expr lowerTerm = expression::exact::isZero(lowerDerivative) ? integer(0)
+                    : multiply(builtins, {substituteSymbol(a[0], iterator->variable, iterator->lower), lowerDerivative});
                 Expr boundary = subtract(builtins,
-                    multiply(builtins, {std::move(upperValue), std::move(upperDerivative)}),
-                    multiply(builtins, {std::move(lowerValue), std::move(lowerDerivative)}));
+                    std::move(upperTerm), std::move(lowerTerm));
 
-                Expr parameterDerivative = derivativeCore(
-                    a[0], variable, builtins, mathematics, angles);
+                // 積分記号と外側の微分記号が同名なら，被積分式内では局所変数である。
+                // 端点に現れる自由記号だけが外側の変数へ依存する。
+                Expr parameterDerivative = iterator->variable.sameIdentity(variable) ? integer(0)
+                    : derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions);
                 if (parameterDerivative.isNumber() && parameterDerivative.asNumber().isZero())
                     return boundary;
 
@@ -1048,13 +1384,90 @@ using numeric::Rational;
         }
         break;
 
+    case BuiltinId::Limit:
+        break;
+
     // これらは一般複素変数に関して正則でない、または現段階で
     // 厳密な微分規則を定義していない。誤ったscalar derivativeを返さない。
     case BuiltinId::Abs:
-    case BuiltinId::Sign:
+        if (a.size() == 1) {
+            const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+            if (!knowledge.facts(Expr{variable}).isProvablyReal())
+                break;
+            if (!knowledge.facts(a[0]).isProvablyReal()) {
+                if (smoothRealCurve(a[0], variable, builtins)) {
+                    Expr magnitude = call(builtins, BuiltinId::Sqrt, {
+                        multiply(builtins, {call(builtins, BuiltinId::Conj, {a[0]}), a[0]})});
+                    return derivativeCore(simplify(std::move(magnitude), builtins, mathematics,
+                        angles, assumptions), variable, builtins, mathematics, angles, assumptions);
+                }
+                break;
+            }
+            Expr derivative = simplify(
+                derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions),
+                builtins, mathematics, angles, assumptions);
+            if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,
+                    a[0], integer(0))) == mathematics::TruthValue::True)
+                return derivative;
+            if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Less,
+                    a[0], integer(0))) == mathematics::TruthValue::True)
+                return negate(builtins, std::move(derivative));
+            std::vector<Expr> branches{
+                detail::makeCaseBranch(builtins, derivative,
+                    call(builtins, BuiltinId::Greater, {a[0], integer(0)})),
+                detail::makeCaseBranch(builtins, negate(builtins, derivative),
+                    call(builtins, BuiltinId::Less, {a[0], integer(0)}))};
+            Expr atOtherPoints = unresolvedDerivative(expression, variable, builtins);
+            bool classifiedPolynomialZeros = false;
+            const auto polynomial = toRationalPolynomial(a[0], variable, builtins, {16, 128});
+            const auto derivativePolynomial = toRationalPolynomial(derivative, variable, builtins, {16, 128});
+            if (polynomial && derivativePolynomial) {
+                if (const auto roots = rationalCaseRoots(*polynomial)) {
+                    classifiedPolynomialZeros = true;
+                    std::vector<Rational> smoothZeros;
+                    bool allSmooth = true;
+                    for (const Rational& root : *roots) {
+                        if (evaluatePolynomial(*derivativePolynomial, root).isZero()) {
+                            if (std::find(smoothZeros.begin(), smoothZeros.end(), root) == smoothZeros.end())
+                                smoothZeros.push_back(root);
+                        }
+                        else
+                            allSmooth = false;
+                    }
+                    // 全零点で傾きが零と証明できた多項式だけ，零の既定枝で微分を閉じる。
+                    if (allSmooth)
+                        atOtherPoints = integer(0);
+                    else {
+                        for (const Rational& root : smoothZeros)
+                            branches.push_back(detail::makeCaseBranch(builtins, integer(0),
+                                call(builtins, BuiltinId::Equal, {Expr{variable}, Expr{Number{root}}})));
+                    }
+                }
+            }
+            // 内側が微分可能で，値と傾きが共に零なら絶対値の微分も零となる。
+            if (!classifiedPolynomialZeros && smoothRealCurve(a[0], variable, builtins)
+                && knowledge.prove(mathematics::relation(mathematics::RelationKind::Equal,
+                    derivative, integer(0))) != mathematics::TruthValue::False)
+                branches.push_back(detail::makeCaseBranch(builtins, integer(0),
+                    call(builtins, BuiltinId::LogicalAnd, {
+                        call(builtins, BuiltinId::Equal, {a[0], integer(0)}),
+                        call(builtins, BuiltinId::Equal, {derivative, integer(0)})})));
+            branches.push_back(detail::makeCaseBranch(builtins, std::move(atOtherPoints)));
+            return detail::makeCases(builtins, std::move(branches));
+        }
+        break;
     case BuiltinId::Re:
     case BuiltinId::Im:
     case BuiltinId::Conj:
+        if (a.size() == 1) {
+            const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+            if (knowledge.facts(Expr{variable}).isProvablyReal()
+                && smoothRealCurve(a[0], variable, builtins))
+                return call(builtins, definition->id, {
+                    derivativeCore(a[0], variable, builtins, mathematics, angles, assumptions)});
+        }
+        break;
+    case BuiltinId::Sign:
     case BuiltinId::Arg:
     case BuiltinId::GeneralizedBinomial:
     case BuiltinId::FallingFactorial:
@@ -1069,7 +1482,7 @@ using numeric::Rational;
                         Expr{Number{numeric::factorial(*order)}});
                 return derivativeCore(
                     simplify(std::move(expanded), builtins, mathematics, angles),
-                    variable, builtins, mathematics, angles);
+                    variable, builtins, mathematics, angles, assumptions);
             }
         }
         break;
@@ -1225,6 +1638,9 @@ using numeric::Rational;
     case BuiltinId::Collect:
     case BuiltinId::Cases:
         {
+            if (const auto derivative = differentiateRationalCases(
+                    expression, variable, builtins, mathematics, angles, assumptions))
+                return *derivative;
             std::vector<Expr> branches;
             std::vector<Expr> boundaryConditions;
             branches.reserve(a.size());
@@ -1300,14 +1716,20 @@ using numeric::Rational;
                     boundaryConditions.clear();
                 }
 
+                auto branchAssumptions = assumptions;
+                if (derivativeCondition) {
+                    const auto local = mathematics::parseAssumptions(*derivativeCondition, builtins, mathematics);
+                    for (const auto& predicate : local.predicates())
+                        branchAssumptions.add(predicate);
+                }
                 Expr branchDerivative = branch.size() == 1 && strictVariableConditionSeen
                     ? unresolvedDerivative(expression, variable, builtins)
-                    : derivativeCore(branch[0], variable, builtins, mathematics, angles);
+                    : derivativeCore(branch[0], variable, builtins, mathematics, angles, branchAssumptions);
                 if (branch.size() == 2 && isHead(branch[1], builtins, BuiltinId::NotEqual)
                     && (branchDerivative.isArray() || branchDerivative.isList())) {
                     const simplification::SimplificationContext guardedContext{
                         builtins, mathematics, angles,
-                        mathematics::parseAssumptions(branch[1], builtins, mathematics)};
+                        branchAssumptions};
                     branchDerivative = expression::transformBraceLeaves(branchDerivative, [&](const Expr& leaf) {
                         const auto normalized = normalizeRationalExpression(
                             leaf, variable, builtins, mathematics, angles);
@@ -1330,6 +1752,10 @@ using numeric::Rational;
             }
         }
         break;
+    case BuiltinId::ImplicitDerivative:
+    case BuiltinId::InverseDerivative:
+    case BuiltinId::ParametricDerivative:
+    case BuiltinId::SmoothQ:
     case BuiltinId::CaseBranch:
     case BuiltinId::Solve:
     case BuiltinId::GroebnerBasis:
@@ -1948,15 +2374,160 @@ Expr canonicalizeDerivativeOutput(
     return simplify(std::move(flattened), builtins, mathematics, angles);
 }
 
+mathematics::AssumptionSet differentiationAssumptions(
+    const mathematics::AssumptionSet& assumptions, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics) {
+    mathematics::AssumptionSet result;
+    mathematics::AssumptionSet domainEvidence;
+    for (const auto& predicate : assumptions.predicates()) {
+        if (const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate)) {
+            // x==0の点が実数でも，微分変数の周囲を実軸へ限定する根拠にはならない。
+            if (relation->relation != mathematics::RelationKind::Equal)
+                domainEvidence.add(predicate);
+            if ((relation->relation == mathematics::RelationKind::Equal
+                    || relation->relation == mathematics::RelationKind::LessEqual
+                    || relation->relation == mathematics::RelationKind::GreaterEqual)
+                && (containsVariable(relation->lhs, variable) || containsVariable(relation->rhs, variable)))
+                continue;
+        }
+        else {
+            domainEvidence.add(predicate);
+            const auto& membership = std::get<mathematics::DomainPredicate>(predicate);
+            if (membership.expression == Expr{variable}
+                && (membership.domain == mathematics::NumericDomain::Integer
+                    || membership.domain == mathematics::NumericDomain::Rational))
+                continue;
+        }
+        result.add(predicate);
+    }
+    const mathematics::KnowledgeContext knowledge{builtins, mathematics, domainEvidence};
+    if (knowledge.facts(Expr{variable}).isProvablyReal())
+        result.add(mathematics::elementOf(Expr{variable}, mathematics::NumericDomain::Real));
+    return result;
+}
+
 Expr differentiateExpression(
     const Expr& expression,
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto local = differentiationAssumptions(assumptions, variable, builtins, mathematics);
+    const Expr prepared = local.empty() ? expression
+        : simplify(expression, builtins, mathematics, angles, local);
     return simplify(
-        derivativeCore(expression, variable, builtins, mathematics, angles),
-        builtins, mathematics, angles);
+        derivativeCore(prepared, variable, builtins, mathematics, angles, local),
+        builtins, mathematics, angles, local);
+}
+
+std::optional<CurveDerivativeResult> differentiateCurveExpression(
+    const Expr& expression, const expression::Symbol& dependent,
+    const expression::Symbol& variable, std::uint64_t order, CurveDerivativeKind kind,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    using mathematics::RelationKind;
+    using mathematics::TruthValue;
+    auto local = differentiationAssumptions(assumptions, variable, builtins, mathematics);
+    if (kind == CurveDerivativeKind::Implicit)
+        local = differentiationAssumptions(local, dependent, builtins, mathematics);
+    mathematics::AssumptionSet conditions = assumptions;
+    mathematics::AssumptionSet regular = local;
+    const auto collectDomain = [&](const Expr& value) {
+        const auto domain = mathematics::expressionDomainConditions(value, builtins, mathematics);
+        if (!domain) return false;
+        const mathematics::KnowledgeContext knowledge{builtins, mathematics, regular};
+        for (const auto& predicate : domain->predicates()) {
+            const auto proved = knowledge.prove(predicate);
+            if (proved == TruthValue::False) return false;
+            if (proved != TruthValue::True) conditions.add(predicate);
+            regular.add(predicate);
+        }
+        return true;
+    };
+    const auto requireNonZero = [&](const Expr& value) {
+        // 逆数の定義条件を使い，積・整数冪の非零条件を因子へ分解する。
+        return collectDomain(divide(builtins, integer(1), value));
+    };
+    const auto unresolved = [&](auto&& self, const Expr& value) -> bool {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (isHead(value, builtins, BuiltinId::Derivative)) return true;
+        if (!value.isCall()) return false;
+        return std::ranges::any_of(value.asCall().arguments,
+            [&](const Expr& child) { return self(self, child); });
+    };
+    const auto differentiate = [&](const Expr& value, const expression::Symbol& symbol) {
+        // 曲線の等式を偏微分の近傍の恒等式として用いない。
+        return differentiateExpression(value, symbol, builtins, mathematics, angles, local);
+    };
+    const auto normalize = [&](Expr value) {
+        // 定義域を先に記録した候補だけを，正則領域の内部で簡約する。
+        const simplification::SimplificationContext context{builtins, mathematics, angles, regular};
+        value = simplification::Simplifier{}.simplify(value, context);
+        if (auto normalized = normalizeRationalExpression(value, variable, builtins, mathematics, angles))
+            value = *normalized;
+        if (kind == CurveDerivativeKind::Implicit)
+            if (auto normalized = normalizeRationalExpression(value, dependent, builtins, mathematics, angles))
+                value = *normalized;
+        return simplification::Simplifier{}.simplify(value, context);
+    };
+    Expr initial = integer(0), slope = integer(0), rate = integer(1);
+    if (kind == CurveDerivativeKind::Implicit) {
+        Expr residual = expression;
+        if (isHead(expression, builtins, BuiltinId::Equal)) {
+            const auto& sides = expression.asCall().arguments;
+            if (sides.size() != 2) return std::nullopt;
+            conditions.add(mathematics::relation(RelationKind::Equal, sides[0], sides[1]));
+            residual = subtract(builtins, sides[0], sides[1]);
+        } else conditions.add(mathematics::relation(RelationKind::Equal, expression, integer(0)));
+        if (!collectDomain(residual)) return std::nullopt;
+        const Expr fx = differentiate(residual, variable);
+        const Expr fy = differentiate(residual, dependent);
+        if (unresolved(unresolved, fx) || unresolved(unresolved, fy)
+            || !collectDomain(fx) || !collectDomain(fy) || !requireNonZero(fy))
+            return std::nullopt;
+        const Expr quotient = divide(builtins, negate(builtins, fx), fy);
+        if (!collectDomain(quotient)) return std::nullopt;
+        slope = normalize(quotient);
+        initial = Expr{dependent};
+    } else {
+        Expr independent = expression;
+        if (kind == CurveDerivativeKind::Parametric) {
+            const auto coordinates = expression::braceChildren(expression);
+            if (coordinates.size() != 2 || coordinates[0].isArray() || coordinates[0].isList()
+                || coordinates[1].isArray() || coordinates[1].isList()) return std::nullopt;
+            independent = coordinates[0];
+            initial = coordinates[1];
+        } else initial = Expr{variable};
+        if (!collectDomain(independent) || !collectDomain(initial)) return std::nullopt;
+        rate = differentiate(independent, variable);
+        if (unresolved(unresolved, rate) || !collectDomain(rate) || !requireNonZero(rate))
+            return std::nullopt;
+    }
+    Expr result = order == 0 ? initial
+        : kind == CurveDerivativeKind::Implicit ? slope : initial;
+    const std::uint64_t first = kind == CurveDerivativeKind::Implicit ? 1 : 0;
+    for (std::uint64_t n = first; n < order; ++n) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (expression::exact::isZero(result)) break;
+        const Expr dx = differentiate(result, variable);
+        if (unresolved(unresolved, dx) || !collectDomain(dx)) return std::nullopt;
+        Expr next = dx;
+        if (kind == CurveDerivativeKind::Implicit) {
+            const Expr dy = differentiate(result, dependent);
+            if (unresolved(unresolved, dy) || !collectDomain(dy)) return std::nullopt;
+            // L=partial_x+y' partial_y。y^(n+1)=L(y^n)。
+            next = add(builtins, {dx, multiply(builtins, {slope, dy})});
+        } else {
+            // 逆函数と媒介曲線は共通のL=(1/X')d/dtを反復する。
+            next = divide(builtins, dx, rate);
+        }
+        if (!collectDomain(next)) return std::nullopt;
+        result = normalize(std::move(next));
+    }
+    return CurveDerivativeResult{std::move(result), std::move(conditions)};
 }
 
 } // namespace mmcal::symbolic

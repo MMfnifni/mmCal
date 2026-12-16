@@ -1,7 +1,9 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
-    <ClCompile Include="..\..\src\engine\circle_constraint_solver.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\src\engine\circle_constraint_solver.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <Filter Include="Source Files">
       <UniqueIdentifier>{108B4B93-A7E1-43BB-9DD4-9D64EA907AE8}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx</Extensions>
@@ -12,22 +14,46 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\src\engine\circle_constraint_solver.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\src\engine\circle_constraint_solver.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClCompile Include="..\..\src\engine\export_service.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\src\engine\engine_protocol.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="..\..\src\engine\geometry_service.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="..\..\src\engine\plot_service.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="..\..\src\engine\main.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\src\engine\engine_protocol.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\geometry_service.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\plot_service.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\engine\main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClInclude Include="resource.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\src\engine\export_service.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\src\engine\engine_protocol.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="..\..\src\engine\geometry_service.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="..\..\src\engine\plot_service.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="..\..\version.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\src\engine\engine_protocol.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\geometry_service.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\engine\plot_service.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\version.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="mmCal.Engine.rc" />
   </ItemGroup>
 </Project>

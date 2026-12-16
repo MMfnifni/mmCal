@@ -1,0 +1,43 @@
+# mmCal public CLI回帰検査：保証付き数値微分と数値積分。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 保証付き数値微分と数値積分。
+diff[3,1] => TypeError
+diff[x^2,x] => TypeError
+nintegrate[1/x,{x,-1,1},8] => DomainError
+nintegrate[x,{x,0},8] => TypeError
+
+# @session --angle Rad
+# 保証付き数値微分と数値積分。
+# 保証付き振動求積，内部対数の片側接続。
+nintegrate[sin[10*x],{x,0,1},12] ==> 0.183907152908
+nintegrate[cos[10*x],{x,0,1},12] ==> -0.054402111089
+nintegrate[sin[50*x],{x,0,1},12] ==> 0.000700679430
+nintegrate[cos[50*x],{x,0,1},12] ==> -0.005247497074
+nintegrate[sin[100*x],{x,0,1},12] ==> 0.001376811277
+nintegrate[cos[100*x],{x,0,1},12] ==> -0.005063656411
+nintegrate[sin[1000*x],{x,0,1},12] ==> 0.000437620924
+nintegrate[cos[1000*x],{x,0,1},12] ==> 0.000826879541
+nintegrate[sin[10*x],{x,-1,1},6] ==> 0.0
+nintegrate[sin[50*x],{x,0,2*Pi},6] ==> 0.0
+nintegrate[cos[50*x],{x,0,2*Pi},6] ==> 0.0
+nintegrate[sin[10*x+5],{x,0,1},6] ==> 0.104335
+nintegrate[sin[10*x+1000000],{x,0,1},12] ==> 0.191315802140
+nintegrate[sin[10*x],{x,1,0},6] ==> -0.183907
+nintegrate[sin[x Deg],{x,0,3600},6] ==> 0.0
+
+# @session --angle Deg
+# 保証付き数値微分と数値積分。
+nintegrate[sin[10*x],{x,0,100},8] ==> 4.73464718
+nintegrate[sin[10*x Rad],{x,0,1},12] ==> 0.183907152908
+
+# @session --angle Grad
+# 保証付き数値微分と数値積分。
+nintegrate[cos[20*x],{x,-20,20},8] ==> 0.0
+
+# @session --angle Rad
+# 保証付き数値微分と数値積分。
+nintegrate[sin[10*x],{x,0,1},2] ==> 0.18
+nintegrate[sin[10*x],{x,0,1},6] ==> 0.183907
+nintegrate[sin[50*x],{x,0,1},2] ==> 0.0

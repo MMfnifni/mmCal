@@ -1,4 +1,4 @@
-﻿<?xml version='1.0' encoding='utf-8'?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
   <ItemGroup>
     <Filter Include="src">
@@ -139,6 +139,9 @@
       <Filter>src\evaluation</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\evaluation\iterator_spec.hpp">
+      <Filter>src\evaluation</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\evaluation\binder_scope.hpp">
       <Filter>src\evaluation</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\evaluation\user_function_registry.hpp">
@@ -513,6 +516,9 @@
     <ClInclude Include="..\..\src\symbolic\series.hpp">
       <Filter>src\symbolic</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\symbolic\regularity.hpp">
+      <Filter>src\symbolic</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\symbolic\finite_sum_product.hpp">
       <Filter>src\symbolic</Filter>
     </ClInclude>
@@ -582,20 +588,49 @@
     <ClInclude Include="..\..\src\builtins\builtin_helpers.hpp">
       <Filter>src\builtins</Filter>
     </ClInclude>
-  <ClInclude Include="..\..\src\expression\array_utils.hpp"><Filter>src\expression</Filter></ClInclude>
-  <ClInclude Include="..\..\src\approximation\expression_interval.hpp"><Filter>src\approximation</Filter></ClInclude>
-  <ClInclude Include="..\..\src\builtins\array.hpp"><Filter>src\builtins</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\matrix.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\exact_matrix.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\modular_linear_algebra.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\decomposition.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\exact_lll.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\complex_point.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\eigen.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\svd.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\svd_complex.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\fraction_free_elimination.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
-  <ClInclude Include="..\..\src\linear_algebra\approximate_matrix.hpp"><Filter>src\linear_algebra</Filter></ClInclude>
+    <ClInclude Include="..\..\src\expression\array_utils.hpp">
+      <Filter>src\expression</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\approximation\expression_interval.hpp">
+      <Filter>src\approximation</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\builtins\array.hpp">
+      <Filter>src\builtins</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\matrix.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\exact_matrix.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\modular_linear_algebra.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\decomposition.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\exact_lll.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\complex_point.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\eigen.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\svd.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\svd_complex.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\fraction_free_elimination.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\approximate_matrix.hpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\linear_algebra\algebraic_field_linear.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\src\numeric\big_int.cpp">
@@ -976,6 +1011,9 @@
     <ClCompile Include="..\..\src\symbolic\series.cpp">
       <Filter>src\symbolic</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\symbolic\regularity.cpp">
+      <Filter>src\symbolic</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\symbolic\finite_sum_product.cpp">
       <Filter>src\symbolic</Filter>
     </ClCompile>
@@ -1036,20 +1074,51 @@
     <ClCompile Include="..\..\src\random\random_engine.cpp">
       <Filter>src\random</Filter>
     </ClCompile>
-  <ClCompile Include="..\..\src\expression\array_utils.cpp"><Filter>src\expression</Filter></ClCompile>
-  <ClCompile Include="..\..\src\approximation\expression_interval.cpp"><Filter>src\approximation</Filter></ClCompile>
-  <ClCompile Include="..\..\src\builtins\array.cpp"><Filter>src\builtins</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\matrix.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\exact_matrix.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\modular_linear_algebra.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\decomposition.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\exact_lll.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\complex_point.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\eigen.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\svd.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\svd_complex.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\fraction_free_elimination.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\linear_algebra\approximate_matrix.cpp"><Filter>src\linear_algebra</Filter></ClCompile>
-  <ClCompile Include="..\..\src\cli\repl_help.cpp"><Filter>src\cli</Filter></ClCompile>
+    <ClCompile Include="..\..\src\expression\array_utils.cpp">
+      <Filter>src\expression</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\approximation\expression_interval.cpp">
+      <Filter>src\approximation</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\builtins\array.cpp">
+      <Filter>src\builtins</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\matrix.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\exact_matrix.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\modular_linear_algebra.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\decomposition.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\exact_lll.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\complex_point.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\eigen.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\svd.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\svd_complex.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\fraction_free_elimination.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\approximate_matrix.cpp">
+      <Filter>src\linear_algebra</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\cli\repl_help.cpp">
+      <Filter>src\cli</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\linear_algebra\algebraic_field_linear.cpp" />
   </ItemGroup>
 </Project>

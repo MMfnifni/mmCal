@@ -1,5 +1,6 @@
 // 式の定義条件生成
 #include "definedness.hpp"
+#include "angle.hpp"
 
 #include "evaluation/builtin_registry.hpp"
 #include "knowledge_context.hpp"
@@ -38,12 +39,46 @@ public:
         return conditions_;
     }
 
+    [[nodiscard]] AssumptionSet collectDenominators(const Expr& expression) {
+        visitDenominators(expression);
+        return std::move(conditions_);
+    }
+
 private:
     const evaluation::BuiltinRegistry& builtins_;
     const MathRegistry& mathematics_;
     AssumptionSet none_;
     KnowledgeContext knowledge_;
     AssumptionSet conditions_;
+
+    void visitDenominators(const Expr& expression) {
+        if (!expression.isCall())
+            return;
+        const auto& call = expression.asCall();
+        const auto* head = builtins_.find(call.head);
+        // Branches and bound variables of held heads have their own domains.
+        if (!head || head->argumentEvaluation != evaluation::ArgumentEvaluation::All)
+            return;
+        for (const Expr& argument : call.arguments)
+            visitDenominators(argument);
+        if (call.arguments.size() != 2)
+            return;
+        if (head->id == BuiltinId::Divide)
+            requireNonZero(call.arguments[1]);
+        else if (head->id == BuiltinId::Power) {
+            const Expr& exponent = call.arguments[1];
+            if (exponent.isNumber() && exponent.asNumber().isReal()
+                && (exponent.asNumber().isZero() || exponent.asNumber().asReal().isNegative()))
+                requireNonZero(call.arguments[0]);
+            else if (builtins_.isCallTo(exponent, BuiltinId::Negate)
+                && exponent.asCall().arguments.size() == 1) {
+                const Expr& magnitude = exponent.asCall().arguments[0];
+                if (magnitude.isNumber() && magnitude.asNumber().isReal()
+                    && !magnitude.asNumber().asReal().isNegative())
+                    requireNonZero(call.arguments[0]);
+            }
+        }
+    }
 
     [[nodiscard]] bool collectExpression(const Expr& expression) {
         if (expression.isNumber() || expression.isSymbol())
@@ -74,6 +109,12 @@ private:
         case BuiltinId::Multiply:
         case BuiltinId::Negate:
             return collectAll(arguments);
+
+        case BuiltinId::UnitApplied:
+            // 角度の注記は値の定義域を変えず，単位名は数学式ではない。
+            return arguments.size() == 2 && arguments[1].isString()
+                && AngleSemantics::parseUnit(arguments[1].asString()).has_value()
+                && collectExpression(arguments[0]);
 
         case BuiltinId::Divide:
             if (arguments.size() != 2 || !collectAll(arguments))
@@ -111,6 +152,11 @@ private:
                 return;
             }
             if (builtin && builtin->id == BuiltinId::Negate && arguments.size() == 1) {
+                requireNonZero(arguments[0]);
+                return;
+            }
+            if (builtin && builtin->id == BuiltinId::Divide && arguments.size() == 2) {
+                requireNonZero(arguments[1]);
                 requireNonZero(arguments[0]);
                 return;
             }
@@ -310,6 +356,13 @@ std::optional<AssumptionSet> expressionDomainConditions(
     const evaluation::BuiltinRegistry& builtins,
     const MathRegistry& mathematics) {
     return DefinednessCollector{builtins, mathematics}.collect(expression);
+}
+
+AssumptionSet denominatorDomainConditions(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const MathRegistry& mathematics) {
+    return DefinednessCollector{builtins, mathematics}.collectDenominators(expression);
 }
 
 } // namespace mmcal::mathematics

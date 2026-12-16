@@ -71,6 +71,7 @@ struct AdaptiveSamplingStatistics final {
     std::size_t insertedSamples = 0;
     std::size_t xAxisIntercepts = 0;
     std::size_t yAxisIntercepts = 0;
+    std::size_t viewportBoundaryIntersections = 0;
     std::size_t localExtrema = 0;
     std::size_t recursionLimitHits = 0;
     std::size_t phaseEvaluations = 0;

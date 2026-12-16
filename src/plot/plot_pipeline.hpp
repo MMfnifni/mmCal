@@ -25,6 +25,17 @@
 
 namespace mmcal::plot {
 
+// Preserve coordinate differences when a narrow range has a large common origin.
+class PlotCoordinatePrecision final {
+public:
+    void include(const expression::Expr& coordinate, const evaluation::BuiltinRegistry& builtins);
+    [[nodiscard]] std::size_t bits(std::size_t requested, std::size_t power = 3) const;
+
+private:
+    std::size_t numeratorBits_ = 1;
+    std::size_t denominatorBits_ = 1;
+};
+
 struct PlotPipelineOptions final {
     CoarseSamplingOptions coarseSampling;
     PlotRangeEstimatorOptions rangeEstimator;

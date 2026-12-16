@@ -3,6 +3,10 @@
 #include "limit.hpp"
 
 #include "builtins/array_vector.hpp"
+#include "builtins/arithmetic.hpp"
+#include "builtins/discrete_math.hpp"
+#include "approximation/certified_evaluator.hpp"
+#include "approximation/certification_error.hpp"
 #include "builtins/polynomial_ideal.hpp"
 #include "builtins/special_functions.hpp"
 #include "error/error_message.hpp"
@@ -24,9 +28,12 @@
 #include "symbolic/differentiation.hpp"
 #include "symbolic/integration.hpp"
 #include "symbolic/polynomial.hpp"
+#include "symbolic/regularity.hpp"
 #include "symbolic/series.hpp"
 #include "symbolic/substitution.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -110,15 +117,25 @@ constexpr std::size_t maximumLHopitalSteps = 12;
     const Expr& expression,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& inheritedAssumptions) {
     if (!isHead(expression, builtins, BuiltinId::Derivative))
         return std::nullopt;
     const auto& arguments = expression.asCall().arguments;
     if (arguments.size() < 2)
         return std::nullopt;
 
+    auto assumptions = inheritedAssumptions;
+    const bool hasAssumptions = arguments.size() >= 3
+        && mathematics::isAssumptionExpression(arguments.back(), builtins);
+    if (hasAssumptions) {
+        const auto explicitAssumptions = mathematics::parseAssumptions(arguments.back(), builtins, mathematics);
+        for (const auto& predicate : explicitAssumptions.predicates())
+            assumptions.add(predicate);
+    }
+    const std::size_t end = arguments.size() - (hasAssumptions ? 1 : 0);
     Expr result = arguments[0];
-    for (std::size_t i = 1; i < arguments.size(); ++i) {
+    for (std::size_t i = 1; i < end; ++i) {
         expression::Symbol variable;
         std::uint64_t order = 1;
         if (arguments[i].isSymbol()) {
@@ -152,7 +169,7 @@ constexpr std::size_t maximumLHopitalSteps = 12;
             // D本体と同様，固定orderではなくrequest-scoped budgetで実作業量を制御する。
             // exact 0へ到達した後は残りの高階微分を反復する必要がない。
             evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
-            result = differentiateExpression(result, variable, builtins, mathematics, angles);
+            result = differentiateExpression(result, variable, builtins, mathematics, angles, assumptions);
             if (order > 1)
                 result = canonicalizeDerivativeOutput(result, builtins, mathematics, angles);
             if (result.isNumber() && result.asNumber().isZero())
@@ -211,6 +228,14 @@ constexpr std::size_t maximumLHopitalSteps = 12;
 // Limitの直接点代入専用のfree-symbol判定。
 // evaluatorのHold/binderを無視した通常containsSymbolを使うと，内側LimitやTableの
 // control variableまで外側のxとして数えてしまい，後段でbinderを破壊する。
+[[nodiscard]] std::optional<std::size_t> geometricIteratorPosition(const expression::CallExpr& expression,const evaluation::BuiltinRegistry& builtins) {
+    const auto* definition=builtins.find(expression.head);
+    if (!definition || (definition->id!=BuiltinId::AreaBetween && definition->id!=BuiltinId::RevolutionVolume && definition->id!=BuiltinId::ArcLength && definition->id!=BuiltinId::SurfaceOfRevolution)) return std::nullopt;
+    if (expression.arguments.size()<2) return std::nullopt;
+    const auto index=expression.arguments.size()-(mathematics::isAssumptionExpression(expression.arguments.back(),builtins) ? 2:1);
+    return index>0 && evaluation::parseRangeIteratorSpec(expression.arguments[index]) ? std::optional{index}:std::nullopt;
+}
+
 [[nodiscard]] bool containsFreeLimitSymbol(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -220,6 +245,10 @@ constexpr std::size_t maximumLHopitalSteps = 12;
     if (expression.isCall()) {
         const auto* definition = builtins.find(expression.asCall().head);
         const auto& arguments = expression.asCall().arguments;
+        if (const auto position=geometricIteratorPosition(expression.asCall(),builtins)) {
+            const auto spec=evaluation::parseRangeIteratorSpec(arguments[*position]);
+            if (spec->variable.sameIdentity(variable)) return containsFreeLimitSymbol(spec->lower,variable,builtins) || containsFreeLimitSymbol(spec->upper,variable,builtins);
+        }
         if (definition) {
             if (definition->id == BuiltinId::Limit && arguments.size() >= 2
                 && sameVariable(arguments[1], variable)) {
@@ -287,6 +316,14 @@ constexpr std::size_t maximumLHopitalSteps = 12;
     if (expression.isCall()) {
         const auto* definition = builtins.find(expression.asCall().head);
         const auto& source = expression.asCall().arguments;
+        if (const auto position=geometricIteratorPosition(expression.asCall(),builtins)) {
+            const auto spec=evaluation::parseRangeIteratorSpec(source[*position]);
+            if (spec->variable.sameIdentity(variable)) {
+                auto lower=substituteLimitFreeSymbol(spec->lower,variable,value,builtins);auto upper=substituteLimitFreeSymbol(spec->upper,variable,value,builtins);
+                if (!lower || !upper) return std::nullopt;
+                auto args=source;args[*position]=Expr::array({3},{Expr{variable},*lower,*upper});return Expr::rebuildCall(expression.asCall(),std::move(args));
+            }
+        }
         if (definition) {
             // D・不定積分・Seriesはcontrol variableと結果の自由変数が同一である。
             // 未評価のまま点代入すると D[f[0],0] 等になるため，ここでは変形せず
@@ -923,6 +960,15 @@ constexpr std::size_t maximumLHopitalSteps = 12;
     return call(builtins, BuiltinId::Add, std::move(factors));
 }
 
+[[nodiscard]] bool hasUnknownVariableCall(const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!value.isCall()) return false;
+    const auto& source = value.asCall();
+    if (!builtins.find(source.head)) return containsFreeLimitSymbol(value, variable, builtins);
+    return std::any_of(source.arguments.begin(), source.arguments.end(),
+        [&](const Expr& argument) { return hasUnknownVariableCall(argument, variable, builtins); });
+}
+
 [[nodiscard]] std::optional<Expr> substitutedLimitCandidate(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -931,6 +977,7 @@ constexpr std::size_t maximumLHopitalSteps = 12;
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const mathematics::AssumptionSet& assumptions) {
+    if (hasUnknownVariableCall(expression, variable, builtins)) return std::nullopt;
     try {
         auto substituted = substituteLimitFreeSymbol(
             expression, variable, point, builtins);
@@ -1527,6 +1574,158 @@ struct LocalPolynomialBehavior final {
     return call(builtins, BuiltinId::Multiply, std::move(rationalFactors));
 }
 
+// 正の実半軸でexp(P(x)) x^p log(x)^qの先頭成長をexactに比較する。
+// 先頭係数の相殺，未知の枝，未確認のGamma尺度では既存kernelへ戻す。
+class InfiniteGrowthProof final {
+    struct GammaFactor final {Rational slope,shift,weight;};
+    struct Leading final {
+        Expr coefficient=integer(1);std::vector<Expr> exponential;
+        Rational power{},logPower{};std::vector<GammaFactor> gamma;bool boundedOnly=false;
+    };
+public:
+    InfiniteGrowthProof(const expression::Symbol& variable,const evaluation::BuiltinRegistry& builtins,
+        const mathematics::MathRegistry& mathematics,const mathematics::AngleSemantics& angles,
+        const mathematics::AssumptionSet& assumptions)
+        :variable_(variable),b_(builtins),m_(mathematics),a_(angles),assumptions_(assumptions) {
+        assumptions_.add(mathematics::elementOf(Expr{variable_},mathematics::NumericDomain::Real));
+        assumptions_.add(mathematics::relation(mathematics::RelationKind::Greater,Expr{variable_},integer(0)));
+    }
+    std::optional<Expr> limit(const Expr& source,const expression::Symbol& infinity) {
+        auto value=parse(source,0);if (!value || !finishGamma(*value)) return std::nullopt;
+        const auto exponentialOrder=exponentialSign(value->exponential);if (!exponentialOrder) return std::nullopt;
+        const int order=*exponentialOrder!=0 ? *exponentialOrder:!value->power.isZero() ? rationalSign(value->power):rationalSign(value->logPower);
+        if (order<0) return integer(0);
+        if (value->boundedOnly) return std::nullopt;
+        if (order==0) return normalized(value->coefficient);
+        const auto coefficientSign=sign(value->coefficient);if (!coefficientSign || *coefficientSign==0) return std::nullopt;
+        return *coefficientSign>0 ? Expr{infinity}:op(BuiltinId::Negate,{Expr{infinity}});
+    }
+private:
+    Expr normalized(const Expr& value) const {return simplify(value,b_,m_,a_,assumptions_);}
+    Expr op(BuiltinId id,std::vector<Expr> args) const {
+        if (id==BuiltinId::Power && args.size()==2 && !containsFreeLimitSymbol(args[0],variable_,b_) && !containsFreeLimitSymbol(args[1],variable_,b_))
+            return normalized(builtins::evaluatePower(args,b_,m_));
+        return normalized(call(b_,id,std::move(args)));
+    }
+    std::optional<int> sign(const Expr& value) const {
+        const auto prepared=normalized(value);if (const auto r=expression::exact::realRational(prepared)) return rationalSign(*r);
+        const mathematics::KnowledgeContext knowledge{b_,m_,assumptions_};
+        if (!domainConditionsHold(prepared,b_,m_,assumptions_) || !knowledge.facts(prepared).isProvablyReal()) return std::nullopt;
+        if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,prepared,integer(0)))==mathematics::TruthValue::True) return 1;
+        if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Less,prepared,integer(0)))==mathematics::TruthValue::True) return -1;
+        return std::nullopt;
+    }
+    std::optional<int> exponentialSign(const std::vector<Expr>& value) const {
+        for (std::size_t j=value.size();j>1;--j) {const auto current=sign(value[j-1]);if (!current) return std::nullopt;if (*current) return current;}
+        return 0;
+    }
+    bool finishGamma(Leading& value) const {
+        // 同じ正の尺度ごとに個数が釣り合うGamma比だけをDLMF 5.11.12で処理する。
+        while (!value.gamma.empty()) {
+            const auto slope=value.gamma.back().slope;Rational balance{},shift{};
+            for (auto i=value.gamma.begin();i!=value.gamma.end();) {
+                if (i->slope!=slope) {++i;continue;}balance+=i->weight;shift+=i->weight*i->shift;i=value.gamma.erase(i);
+            }
+            if (!balance.isZero()) return false;
+            value.power+=shift;
+            if (slope!=Rational{BigInt{1}} && !shift.isZero()) value.coefficient=op(BuiltinId::Multiply,{value.coefficient,op(BuiltinId::Power,{rational(slope),rational(shift)})});
+        }
+        return true;
+    }
+    bool combine(Leading& lhs,Leading rhs,const Rational& weight) const {
+        const auto rhsSign=sign(rhs.coefficient);if (!rhsSign || (*rhsSign==0 && weight.numerator().isNegative())) return false;
+        if (rhs.boundedOnly && weight!=Rational{BigInt{1}}) return false;
+        if (!weight.isInteger() && *rhsSign<=0) return false;
+        if (weight==Rational{BigInt{1}}) lhs.coefficient=op(BuiltinId::Multiply,{lhs.coefficient,rhs.coefficient});
+        else if (weight==Rational{BigInt{-1}}) lhs.coefficient=op(BuiltinId::Divide,{lhs.coefficient,rhs.coefficient});
+        else lhs.coefficient=op(BuiltinId::Multiply,{lhs.coefficient,op(BuiltinId::Power,{rhs.coefficient,rational(weight)})});
+        lhs.exponential.resize(std::max(lhs.exponential.size(),rhs.exponential.size()),integer(0));
+        for (std::size_t i=1;i<rhs.exponential.size();++i) lhs.exponential[i]=op(BuiltinId::Add,{lhs.exponential[i],op(BuiltinId::Multiply,{rational(weight),rhs.exponential[i]})});
+        lhs.power+=rhs.power*weight;lhs.logPower+=rhs.logPower*weight;
+        for (auto& factor:rhs.gamma) {factor.weight*=weight;lhs.gamma.push_back(factor);}lhs.boundedOnly|=rhs.boundedOnly;return true;
+    }
+    std::optional<int> compare(const Leading& lhs,const Leading& rhs) const {
+        std::vector<Expr> difference(std::max(lhs.exponential.size(),rhs.exponential.size()),integer(0));
+        for (std::size_t i=1;i<difference.size();++i) difference[i]=op(BuiltinId::Subtract,{i<lhs.exponential.size() ? lhs.exponential[i]:integer(0),i<rhs.exponential.size() ? rhs.exponential[i]:integer(0)});
+        const auto order=exponentialSign(difference);if (!order || *order) return order;
+        if (lhs.power!=rhs.power) return lhs.power>rhs.power ? 1:-1;
+        return lhs.logPower==rhs.logPower ? 0:lhs.logPower>rhs.logPower ? 1:-1;
+    }
+    std::optional<Leading> gamma(const Expr& arg) const {
+        const auto affine=toRationalPolynomial(arg,variable_,b_,{1,128});
+        if (!affine || affine->degree()!=1 || rationalSign(affine->coefficient(1))<=0) return std::nullopt;
+        Leading value;value.gamma.push_back({affine->coefficient(1),affine->coefficient(0),Rational{BigInt{1}}});return value;
+    }
+    std::optional<Leading> exponential(const Expr& arg) const {
+        const auto polynomial=toExpressionPolynomial(arg,variable_,b_,m_,a_,{256,1024});if (!polynomial) return std::nullopt;
+        for (const auto& coefficient:polynomial->coefficients()) if (containsFreeLimitSymbol(coefficient,variable_,b_) || !sign(coefficient)) return std::nullopt;
+        Leading value;value.coefficient=op(BuiltinId::Exp,{polynomial->coefficient(0)});
+        value.exponential.assign(polynomial->coefficients().begin(),polynomial->coefficients().end());value.exponential[0]=integer(0);return value;
+    }
+    std::optional<Leading> parse(const Expr& source,std::size_t depth) {
+        if (++nodes_>2048 || depth>32) return std::nullopt;
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (!containsFreeLimitSymbol(source,variable_,b_)) {
+            if (source.isNumber() && !expression::exact::realRational(source)) return std::nullopt;
+            if (!domainConditionsHold(source,b_,m_,assumptions_) || !gammaValuesKnownDefined(source,b_,m_,a_,assumptions_) || !sign(source)) return std::nullopt;
+            Leading value;value.coefficient=source;return value;
+        }
+        if (sameVariable(source,variable_)) {Leading value;value.power=Rational{BigInt{1}};return value;}
+        if (!source.isCall()) return std::nullopt;
+        const auto* definition=b_.find(source.asCall().head);if (!definition) return std::nullopt;const auto& args=source.asCall().arguments;
+        if (definition->id==BuiltinId::Add || definition->id==BuiltinId::Subtract) {
+            std::optional<Leading> result;
+            for (std::size_t i=0;i<args.size();++i) {
+                auto next=parse(args[i],depth+1);if (!next || !finishGamma(*next)) return std::nullopt;
+                if (definition->id==BuiltinId::Subtract && i>0) next->coefficient=op(BuiltinId::Negate,{next->coefficient});
+                if (isZero(next->coefficient)) continue;
+                if (!result) {result=std::move(next);continue;}
+                const auto order=compare(*result,*next);if (!order) return std::nullopt;
+                if (*order<0) result=std::move(next);
+                else if (*order==0) {
+                    if (result->boundedOnly || next->boundedOnly) return std::nullopt;
+                    result->coefficient=op(BuiltinId::Add,{result->coefficient,next->coefficient});
+                    if (isZero(result->coefficient)) return std::nullopt;
+                }
+            }
+            return result;
+        }
+        if (definition->id==BuiltinId::Negate && args.size()==1) {auto value=parse(args[0],depth+1);if (value) value->coefficient=op(BuiltinId::Negate,{value->coefficient});return value;}
+        if (definition->id==BuiltinId::Multiply || (definition->id==BuiltinId::Divide && args.size()==2)) {
+            Leading value;for (std::size_t i=0;i<args.size();++i) {auto next=parse(args[i],depth+1);if (!next || !combine(value,std::move(*next),Rational{BigInt{definition->id==BuiltinId::Divide && i==1 ? -1:1}})) return std::nullopt;}return value;
+        }
+        if ((definition->id==BuiltinId::Power && args.size()==2) || (definition->id==BuiltinId::Sqrt && args.size()==1)) {
+            const auto exponent=definition->id==BuiltinId::Sqrt ? std::optional{Rational{BigInt{1},BigInt{2}}}:expression::exact::realRational(args[1]);
+            if (exponent) {auto base=parse(args[0],depth+1);Leading value;if (!base || !combine(value,std::move(*base),*exponent)) return std::nullopt;return value;}
+            if (!containsFreeLimitSymbol(args[0],variable_,b_) && sign(args[0])==1) return exponential(op(BuiltinId::Multiply,{call(b_,BuiltinId::Log,{args[0]}),args[1]}));
+            return std::nullopt;
+        }
+        if (definition->id==BuiltinId::Exp && args.size()==1) return exponential(args[0]);
+        if (definition->id==BuiltinId::Gamma && args.size()==1) return gamma(args[0]);
+        if (definition->id==BuiltinId::Beta && args.size()==2) {
+            for (std::size_t i=0;i<2;++i) {
+                const auto constant=expression::exact::realRational(args[1-i]);if (!constant || rationalSign(*constant)<=0) continue;
+                auto numerator=gamma(args[i]);auto denominator=gamma(op(BuiltinId::Add,{args[i],args[1-i]}));
+                if (!numerator || !denominator || !combine(*numerator,std::move(*denominator),Rational{BigInt{-1}})) continue;
+                numerator->coefficient=builtins::evaluateSpecialFunction(BuiltinId::Gamma,{&args[1-i],1},b_,m_,a_);return numerator;
+            }
+            return std::nullopt;
+        }
+        if (definition->id==BuiltinId::Log && args.size()==1) {
+            auto base=parse(args[0],depth+1);if (!base || base->boundedOnly || !finishGamma(*base) || sign(base->coefficient)!=1) return std::nullopt;
+            const auto order=exponentialSign(base->exponential);if (!order) return std::nullopt;Leading value;
+            if (*order) for (std::size_t j=base->exponential.size();j>1;--j) if (!isZero(base->exponential[j-1])) {value.coefficient=base->exponential[j-1];value.power=Rational{BigInt::fromUnsigned(j-1)};return value;}
+            if (!base->power.isZero()) {value.coefficient=rational(base->power);value.logPower=Rational{BigInt{1}};return value;}
+            if (!base->logPower.isZero()) return std::nullopt;
+            const auto constant=op(BuiltinId::Log,{base->coefficient});if (!sign(constant) || isZero(constant)) return std::nullopt;value.coefficient=constant;return value;
+        }
+        if ((definition->id==BuiltinId::Sin || definition->id==BuiltinId::Cos) && args.size()==1 && isExactRealRationalFunction(args[0],variable_,b_)) {Leading value;value.boundedOnly=true;return value;}
+        return std::nullopt;
+    }
+    const expression::Symbol& variable_;const evaluation::BuiltinRegistry& b_;const mathematics::MathRegistry& m_;const mathematics::AngleSemantics& a_;
+    mathematics::AssumptionSet assumptions_;std::size_t nodes_=0;
+};
+
 [[nodiscard]] bool isBoundedRealTrigFactor(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -1749,6 +1948,428 @@ struct LocalPolynomialBehavior final {
     return std::nullopt;
 }
 
+[[nodiscard]] bool limitValuesProvenDifferent(
+    const Expr& lhs, const Expr& rhs, const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics, const mathematics::AssumptionSet& assumptions,
+    const expression::Symbol& infinity) {
+    if (lhs == rhs)
+        return false;
+    const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+    if (lhs.isArray() || rhs.isArray()) {
+        if (!lhs.isArray() || !rhs.isArray()) {
+            const Expr& other = lhs.isArray() ? rhs : lhs;
+            // 未束縛の記号は配列ともスカラーとも確定していない。
+            return other.isList() || knowledge.facts(other).isNumeric();
+        }
+        if (lhs.asArray().shape != rhs.asArray().shape)
+            return true;
+        for (std::size_t i = 0; i < lhs.asArray().size(); ++i)
+            if (limitValuesProvenDifferent(lhs.asArray().element(i), rhs.asArray().element(i),
+                    builtins, mathematics, assumptions, infinity))
+                return true;
+        return false;
+    }
+    if (lhs.isList() || rhs.isList()) {
+        if (!lhs.isList() || !rhs.isList())
+            return knowledge.facts(lhs.isList() ? rhs : lhs).isNumeric();
+        if (lhs.asList().elements.size() != rhs.asList().elements.size())
+            return true;
+        for (std::size_t i = 0; i < lhs.asList().elements.size(); ++i)
+            if (limitValuesProvenDifferent(lhs.asList().elements[i], rhs.asList().elements[i],
+                    builtins, mathematics, assumptions, infinity))
+                return true;
+        return false;
+    }
+    const bool positiveLeft = isInfinity(lhs, infinity);
+    const bool positiveRight = isInfinity(rhs, infinity);
+    const bool negativeLeft = isNegativeInfinity(lhs, builtins, infinity);
+    const bool negativeRight = isNegativeInfinity(rhs, builtins, infinity);
+    if ((positiveLeft && negativeRight) || (positiveRight && negativeLeft)
+        || ((positiveLeft || negativeLeft) && rhs.isNumber())
+        || ((positiveRight || negativeRight) && lhs.isNumber()))
+        return true;
+    return knowledge.prove(mathematics::relation(mathematics::RelationKind::NotEqual, lhs, rhs))
+        == mathematics::TruthValue::True;
+}
+
+[[nodiscard]] std::optional<Expr> materializeInfiniteParameterIntegral(
+    const Expr& expression,const expression::Symbol& variable,bool negative,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (!isHead(expression,builtins,BuiltinId::SymbolicIntegral)) return std::nullopt;
+    const auto& args=expression.asCall().arguments;if (args.size()<2 || args.size()>3) return std::nullopt;
+    const auto spec=evaluation::parseRangeIteratorSpec(args[1]);
+    if (!spec || spec->variable.sameIdentity(variable) || containsFreeLimitSymbol(spec->lower,variable,builtins) || containsFreeLimitSymbol(spec->upper,variable,builtins)) return std::nullopt;
+    mathematics::AssumptionSet local=assumptions;
+    local.add(mathematics::elementOf(Expr{variable},mathematics::NumericDomain::Real));
+    local.add(mathematics::relation(negative ? mathematics::RelationKind::Less:mathematics::RelationKind::Greater,Expr{variable},integer(0)));
+    if (args.size()==3) {
+        const Expr choices=detail::makeCases(builtins,{detail::makeCaseBranch(builtins,Expr{true},args[2]),detail::makeCaseBranch(builtins,Expr{false})});
+        const auto partition=detail::partitionRealCases(choices,variable,builtins,mathematics);
+        if (partition) {const auto selected=negative ? partition->cells.front():partition->cells.back();if (!selected || *selected!=0) return std::nullopt;}
+        else if (containsFreeLimitSymbol(args[2],variable,builtins)) return std::nullopt;
+        const auto explicitAssumptions=mathematics::parseAssumptions(args[2],builtins,mathematics);
+        for (const auto& predicate:explicitAssumptions.predicates()) local.add(predicate);
+    }
+    const auto value=integrateExpression(args[0],spec->variable,spec->lower,spec->upper,builtins,mathematics,angles,infinity,local);
+    return value==expression || isHead(value,builtins,BuiltinId::SymbolicIntegral) ? std::nullopt:std::optional{value};
+}
+[[nodiscard]] Expr materializeInfiniteParameterIntegrals(
+    const Expr& value,const expression::Symbol& variable,bool negative,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions,std::size_t depth=0) {
+    if (depth>16) return value;
+    if (auto integral=materializeInfiniteParameterIntegral(value,variable,negative,builtins,mathematics,angles,infinity,assumptions)) return *integral;
+    if (!value.isCall()) return value;
+    const auto* definition=builtins.find(value.asCall().head);if (!definition) return value;
+    switch (definition->id) {
+    case BuiltinId::Add:case BuiltinId::Subtract:case BuiltinId::Multiply:case BuiltinId::Divide:
+    case BuiltinId::Negate:case BuiltinId::Power:case BuiltinId::Sqrt:case BuiltinId::Exp:case BuiltinId::Log:break;
+    default:return value;
+    }
+    auto args=value.asCall().arguments;
+    for (auto& arg:args) arg=materializeInfiniteParameterIntegrals(arg,variable,negative,builtins,mathematics,angles,infinity,assumptions,depth+1);
+    return Expr::rebuildCall(value.asCall(),std::move(args));
+}
+// 一様分割の左端・右端・中点和。密度の有界な実Riemann可積分性を確認する。
+[[nodiscard]] std::optional<Expr> riemannSumCandidate(
+    const Expr& expression,const expression::Symbol& variable,const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,const mathematics::AngleSemantics& angles,const expression::Symbol& infinity) {
+    Expr body=integer(1);std::optional<Expr> sum;
+    const auto collect=[&](auto&& self,const Expr& value,bool denominator,std::size_t depth)->bool {
+        if (depth>16) return false;
+        if (isHead(value,builtins,BuiltinId::Multiply)) {for (const auto& part:value.asCall().arguments) if (!self(self,part,denominator,depth+1)) return false;return true;}
+        if (isHead(value,builtins,BuiltinId::Divide) && value.asCall().arguments.size()==2) return self(self,value.asCall().arguments[0],denominator,depth+1) && self(self,value.asCall().arguments[1],!denominator,depth+1);
+        if (isHead(value,builtins,BuiltinId::Sum)) {if (sum || denominator) return false;sum=value;return true;}
+        body=call(builtins,denominator ? BuiltinId::Divide:BuiltinId::Multiply,{body,value});return true;
+    };
+    if (!collect(collect,expression,false,0) || !sum || sum->asCall().arguments.size()!=2) return std::nullopt;
+    const auto& args=sum->asCall().arguments;const auto iterator=evaluation::parseTableIteratorSpec(args[1]);
+    if (!iterator || iterator->values || iterator->variable.sameIdentity(variable) || iterator->rangeArguments.size()<2 || iterator->rangeArguments.size()>3) return std::nullopt;
+    if (iterator->rangeArguments.size()==3 && iterator->rangeArguments[2]!=integer(1)) return std::nullopt;
+    const auto& index=iterator->variable;if (containsFreeLimitSymbol(body,index,builtins)) return std::nullopt;
+    const auto lower=expression::exact::realRational(iterator->rangeArguments[0]);const auto upper=toRationalPolynomial(iterator->rangeArguments[1],variable,builtins,{1,128});
+    if (!lower || !upper || upper->degree()!=1 || upper->coefficient(1)!=Rational{BigInt{1}}) return std::nullopt;
+    const bool right=*lower==Rational{BigInt{1}} && upper->coefficient(0).isZero();
+    const bool left=lower->isZero() && upper->coefficient(0)==Rational{BigInt{-1}};if (!right && !left) return std::nullopt;
+    mathematics::AssumptionSet local;
+    local.add(mathematics::elementOf(Expr{variable},mathematics::NumericDomain::Real));
+    local.add(mathematics::relation(mathematics::RelationKind::Greater,Expr{variable},integer(0)));
+    local.add(mathematics::elementOf(Expr{index},mathematics::NumericDomain::Real));
+    const auto context=simplification::SimplificationContext{builtins,mathematics,angles,local};
+    for (const Rational& shift:{Rational{},Rational{BigInt{right ? 1:-1},BigInt{2}}}) {
+        const auto sample=call(builtins,BuiltinId::Add,{call(builtins,BuiltinId::Multiply,{Expr{variable},Expr{index}}),rational(shift)});
+        const auto replaced=substituteLimitFreeSymbol(args[0],index,sample,builtins);if (!replaced) continue;
+        auto density=simplification::Simplifier{}.simplify(call(builtins,BuiltinId::Multiply,{Expr{variable},body,*replaced}),context);
+        if (containsFreeLimitSymbol(density,variable,builtins)) density=simplification::fullSimplify(density,context,{16});
+        if (containsFreeLimitSymbol(density,variable,builtins)) if (const auto reduced=normalizeRationalExpression(density,variable,builtins,mathematics,angles)) density=simplification::Simplifier{}.simplify(*reduced,context);
+        if (containsFreeLimitSymbol(density,variable,builtins)) {
+            const auto candidate=simplification::Simplifier{}.simplify(substituteSymbol(density,variable,integer(1)),context);
+            if (!containsFreeLimitSymbol(candidate,variable,builtins) && exactArithmeticIdentity(density,candidate,builtins) && realRiemannIntegrable(density,index,integer(0),integer(1),builtins,mathematics,angles,local)) density=candidate;
+        }
+        if (containsFreeLimitSymbol(density,variable,builtins) || !realRiemannIntegrable(density,index,integer(0),integer(1),builtins,mathematics,angles)) continue;
+        return integrateExpression(density,index,integer(0),integer(1),builtins,mathematics,angles,infinity);
+    }
+    return std::nullopt;
+}
+
+// 実数の片側だけで使うLogの局所表示。複素Puiseuxの一般的な巻き数を
+// 変更せず，x=a+/-t，t>0上で正の先頭係数を持つ実多項式だけを分解する。
+[[nodiscard]] std::optional<Expr> realLogEndpointNormalForm(
+    const Expr& source, const expression::Symbol& variable, const Expr& point,
+    LimitDirection direction, const expression::Symbol& parameter,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions) {
+    if (direction == LimitDirection::TwoSided || containsFreeLimitSymbol(point, variable, builtins))
+        return std::nullopt;
+    const mathematics::KnowledgeContext initial{builtins, mathematics, assumptions};
+    if (!initial.facts(point).isProvablyReal()) return std::nullopt;
+    std::size_t scanned = 0;
+    const auto containsLog = [&](auto&& self, const Expr& value, std::size_t depth) -> bool {
+        if (++scanned > 256 || depth > 24 || !value.isCall()) return false;
+        if (isHead(value, builtins, BuiltinId::Log)) return true;
+        for (const auto& child : value.asCall().arguments)
+            if (self(self, child, depth + 1)) return true;
+        return false;
+    };
+    if (!containsLog(containsLog, source, 0)) return std::nullopt;
+    auto local = assumptions;
+    local.add(mathematics::elementOf(Expr{parameter}, mathematics::NumericDomain::Real));
+    local.add(mathematics::relation(mathematics::RelationKind::Greater, Expr{parameter}, integer(0)));
+    const mathematics::KnowledgeContext knowledge{builtins, mathematics, local};
+    const Expr mapped = simplify(call(builtins, direction == LimitDirection::Right
+        ? BuiltinId::Add : BuiltinId::Subtract, {point, Expr{parameter}}), builtins, mathematics, angles, local);
+    const auto substituted = substituteLimitFreeSymbol(source, variable, mapped, builtins);
+    if (!substituted) return std::nullopt;
+    bool changed = false, exhausted = false;
+    std::size_t nodes = 0;
+    const auto rewrite = [&](auto&& self, const Expr& value, std::size_t depth) -> Expr {
+        if (++nodes > 256 || depth > 24) { exhausted = true; return value; }
+        if (!value.isCall()) return value;
+        const auto* definition = builtins.find(value.asCall().head);
+        if (!definition) return value;
+        // 束縛変数やheld control引数の中は変更しない。
+        switch (definition->id) {
+        case BuiltinId::Add: case BuiltinId::Subtract: case BuiltinId::Negate:
+        case BuiltinId::Multiply: case BuiltinId::Divide: case BuiltinId::Power:
+        case BuiltinId::Log: case BuiltinId::Exp: case BuiltinId::Sqrt: case BuiltinId::Cbrt:
+        case BuiltinId::Sin: case BuiltinId::Cos: case BuiltinId::Sinh: case BuiltinId::Cosh:
+        case BuiltinId::ExponentialIntegralEi: case BuiltinId::CosineIntegralCi:
+            break;
+        default: return value;
+        }
+        std::vector<Expr> args;
+        for (const auto& child : value.asCall().arguments) args.push_back(self(self, child, depth + 1));
+        Expr rebuilt = Expr::call(value.asCall().head, args);
+        if (definition->id != BuiltinId::Log || args.size() != 1) return rebuilt;
+        const auto p = toExpressionPolynomial(args[0], parameter, builtins, mathematics, angles, {16, 128});
+        if (!p || p->isZero() || !isZero(p->coefficient(0))) return rebuilt;
+        std::size_t order = 1;
+        while (order <= p->degree() && isZero(p->coefficient(order))) ++order;
+        if (order > p->degree()
+            || knowledge.facts(p->coefficient(order)).sign != mathematics::RealSign::Positive)
+            return rebuilt;
+        for (const auto& coefficient : p->coefficients())
+            if (!knowledge.facts(coefficient).isProvablyReal()) return rebuilt;
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        std::vector<Expr> unit;
+        for (std::size_t j = order; j <= p->degree(); ++j)
+            unit.push_back(simplify(call(builtins, BuiltinId::Divide,
+                {p->coefficient(j), p->coefficient(order)}), builtins, mathematics, angles, local));
+        const Expr normalized = simplify(call(builtins, BuiltinId::Add, {
+            call(builtins, BuiltinId::Log, {p->coefficient(order)}),
+            call(builtins, BuiltinId::Multiply, {integer(BigInt::fromUnsigned(order)),
+                call(builtins, BuiltinId::Log, {Expr{parameter}})}),
+            call(builtins, BuiltinId::Log, {expressionPolynomialToCollectedExpr(
+                ExpressionPolynomial{std::move(unit)}, parameter, builtins, mathematics, angles)})}),
+            builtins, mathematics, angles, local);
+        changed |= normalized != rebuilt || direction == LimitDirection::Left || !isZero(point);
+        return normalized;
+    };
+    Expr result = rewrite(rewrite, *substituted, 0);
+    if (!changed || exhausted) return std::nullopt;
+    return simplify(std::move(result), builtins, mathematics, angles, local);
+}
+
+bool isStepFunction(BuiltinId id) {
+    return id == BuiltinId::Sign || id == BuiltinId::Floor || id == BuiltinId::Ceil
+        || id == BuiltinId::Trunc || id == BuiltinId::Round || id == BuiltinId::Frac;
+}
+
+// Sign of a component of u(x)-u(a) on a punctured half-neighborhood.
+// Exact polynomial coefficients also prove that a component vanishes identically.
+// A truncated Taylor jet can prove the first nonzero term, never identical zero.
+std::optional<int> departureSign(const Expr& arg, const expression::Symbol& variable,
+    const Expr& point, bool imaginary, LimitDirection side, const evaluation::BuiltinRegistry& b,
+    const mathematics::MathRegistry& m, const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto coefficientSign = [&](const Expr& c, std::size_t k) -> std::optional<int> {
+        if (!c.isNumber()) return std::nullopt;
+        const auto v = imaginary ? c.asNumber().imaginaryPart() : c.asNumber().realPart();
+        if (v.isZero()) return 0;
+        const int sign = v.isNegative() ? -1 : 1;
+        return side == LimitDirection::Left && k % 2 ? -sign : sign;
+    };
+    const expression::Symbol h{"$__mmcal_punctured_offset"};
+    const auto shifted = substituteSymbol(arg, variable, call(b, BuiltinId::Add, {point, Expr{h}}));
+    if (const auto poly = toExpressionPolynomial(shifted, h, b, m, angles, {32, 128})) {
+        for (std::size_t k = 1; k <= poly->degree(); ++k) {
+            const auto sign = coefficientSign(poly->coefficient(k), k);
+            if (!sign || *sign) return sign;
+        }
+        return 0;
+    }
+    const auto series = seriesExpression(arg, variable, point, 4, b, m, angles, assumptions);
+    const auto data = series ? parseSeriesData(*series, b) : std::nullopt;
+    if (!data || data->minimumExponent < 0 || data->exponentDenominator != 1
+        || !data->logarithmicCoefficients.empty()) return std::nullopt;
+    for (std::size_t i = 0; i < data->coefficients.size(); ++i) {
+        const auto k = static_cast<std::size_t>(data->minimumExponent) + i;
+        if (!k) continue;
+        const auto sign = coefficientSign(data->coefficients[i], k);
+        if (!sign || *sign) return sign;
+    }
+    return std::nullopt;
+}
+
+// DLMF 4.23.20-27, 4.37.17-25. Continue the full expression from the
+// selected side of the cut, so outer quotients can still see its first-order terms.
+std::optional<Expr> inverseCutGerm(const Expr& original, BuiltinId id, const Expr& z,
+    const expression::Symbol& variable, const Expr& point, LimitDirection side,
+    const evaluation::BuiltinRegistry& b, const mathematics::MathRegistry& m,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions,
+    bool forDerivative) {
+    const bool vertical = id == BuiltinId::Atan || id == BuiltinId::Asinh;
+    const mathematics::KnowledgeContext knowledge{b, m, assumptions};
+    if (!vertical && knowledge.facts(z).isProvablyReal())
+        return original;
+    const Expr i{Number::complex(numeric::RealNumber{BigInt{0}}, numeric::RealNumber{BigInt{1}})};
+    Expr center = substituteSymbol(z, variable, point);
+    if (vertical) center = call(b, BuiltinId::Divide, {center, i});
+    const Expr coordinate = simplify(center, b, m, angles, assumptions);
+    if (!knowledge.facts(coordinate).isProvablyReal()) return original;
+    const auto compare = [&](mathematics::RelationKind relation, int bound) {
+        return knowledge.prove(mathematics::relation(relation, coordinate, integer(bound)));
+    };
+    using mathematics::RelationKind;
+    using mathematics::TruthValue;
+    const bool acosh = id == BuiltinId::Acosh;
+    const auto beyondRight = compare(RelationKind::Greater, 1);
+    const auto beyondLeft = compare(RelationKind::Less, -1);
+    const auto onCut = [&] {
+        if (acosh) return compare(RelationKind::Less, 1);
+        if (beyondRight == TruthValue::True || beyondLeft == TruthValue::True) return TruthValue::True;
+        if (beyondRight == TruthValue::False && beyondLeft == TruthValue::False) return TruthValue::False;
+        return TruthValue::Unknown;
+    }();
+    if (onCut == TruthValue::False) return original;
+    const auto lip = departureSign(z, variable, point, !vertical, side, b, m, angles, assumptions);
+    if (!lip) return std::nullopt;
+    if (!*lip) return original;
+
+    if (onCut == TruthValue::Unknown) return std::nullopt;
+    const int sign = beyondRight == TruthValue::True ? 1 : -1;
+    // On the side chosen by the point value, the ordinary derivative is
+    // already valid. Keep f(a) in exactly the same form as the source.
+    const int principalSide = acosh ? 1 : (vertical ? sign : -sign);
+    if (forDerivative && *lip == principalSide) return original;
+    const Expr pi{m.findConstant(mathematics::ConstantId::Pi)->symbol};
+    const auto product = [&](Expr left, Expr right) {
+        return call(b, BuiltinId::Multiply, {std::move(left), std::move(right)});
+    };
+    const auto add = [&](Expr left, Expr right) {
+        return call(b, BuiltinId::Add, {std::move(left), std::move(right)});
+    };
+    const auto quotient = [&](const Expr& a, const Expr& d) {
+        return call(b, BuiltinId::Divide, {a, d});
+    };
+    const auto quarter = inverseHalfTurn(false, b, m, angles, assumptions);
+    const auto scale = angles.defaultUnit() == mathematics::AngleUnit::Radian
+        ? integer(1) : quotient(product(integer(2), quarter), pi);
+    if (id == BuiltinId::Atan)
+        return call(b, BuiltinId::Subtract, {product(integer(*lip), quarter),
+            call(b, BuiltinId::Atan, {quotient(integer(1), z)})});
+    if (id == BuiltinId::Atanh)
+        return add(call(b, BuiltinId::Atanh, {quotient(integer(1), z)}),
+            product(integer(*lip), quotient(product(i, pi), integer(2))));
+    if (id == BuiltinId::Asinh)
+        return add(product(integer(*lip), call(b, BuiltinId::Acosh, {product(product(integer(-sign), i), z)})),
+            product(integer(sign), quotient(product(i, pi), integer(2))));
+    if (id == BuiltinId::Acosh) {
+        const auto inside = compare(RelationKind::Greater, -1);
+        if (inside == TruthValue::Unknown) return std::nullopt;
+        if (inside == TruthValue::False)
+            return add(call(b, BuiltinId::Acosh, {call(b, BuiltinId::Negate, {z})}),
+                product(integer(*lip), product(i, pi)));
+        return product(product(integer(*lip), i), quotient(call(b, BuiltinId::Acos, {z}), scale));
+    }
+    const auto height = product(scale, call(b, BuiltinId::Acosh, {product(integer(sign), z)}));
+    const bool sine = id == BuiltinId::Asin;
+    return add(product(integer(sine ? sign : 1 - sign), quarter),
+        product(product(integer(sine ? *lip : -*lip), i), height));
+}
+
+std::optional<Expr> puncturedGerm(const Expr& value, const expression::Symbol& variable,
+    const Expr& point, LimitDirection side, const evaluation::BuiltinRegistry& b,
+    const mathematics::MathRegistry& m, const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions, bool forDerivative = false) {
+    if (!value.isCall()) return value;
+    const auto& source = value.asCall();
+    const auto* def = b.find(source.head);
+    if (!def || def->argumentEvaluation != evaluation::ArgumentEvaluation::All) return value;
+    auto args = source.arguments;
+    bool changed = false;
+    for (auto& child : args) {
+        const auto germ = puncturedGerm(child, variable, point, side, b, m, angles, assumptions, forDerivative);
+        if (!germ) return std::nullopt;
+        changed |= *germ != child;
+        child = *germ;
+    }
+    const auto original = changed ? Expr::rebuildCall(source, args) : value;
+    const auto id = def->id;
+    if ((id == BuiltinId::Asin || id == BuiltinId::Acos || id == BuiltinId::Atan
+            || id == BuiltinId::Asinh || id == BuiltinId::Acosh || id == BuiltinId::Atanh)
+        && args.size() == 1 && containsFreeLimitSymbol(args[0], variable, b))
+        return inverseCutGerm(original, id, args[0], variable, point, side, b, m, angles, assumptions,
+            forDerivative);
+    if ((id == BuiltinId::Abs || id == BuiltinId::Sqrt) && args.size() == 1) {
+        // sqrt[u^2] = |u| for real u. Resolve the sign before l'Hopital can
+        // recursively turn sqrt[x^2]/x into x/sqrt[x^2] and back again.
+        const bool square = isHead(args[0], b, BuiltinId::Power)
+            && args[0].asCall().arguments.size() == 2 && args[0].asCall().arguments[1] == integer(2);
+        if (id == BuiltinId::Abs || square) {
+            const auto& u = id == BuiltinId::Abs ? args[0] : args[0].asCall().arguments[0];
+            if (containsFreeLimitSymbol(u, variable, b)
+                && mathematics::KnowledgeContext{b, m, assumptions}.facts(u).isProvablyReal()
+                && isZero(simplify(substituteSymbol(u, variable, point), b, m, angles, assumptions))) {
+                const auto sign = departureSign(u, variable, point, false, side, b, m, angles, assumptions);
+                if (sign && *sign) return *sign > 0 ? u : call(b, BuiltinId::Negate, {u});
+            }
+        }
+    }
+    if (id == BuiltinId::Atan2 && args.size() == 2 && containsFreeLimitSymbol(args[0], variable, b)) {
+        const auto y = simplify(substituteSymbol(args[0], variable, point), b, m, angles, assumptions);
+        const auto x = simplify(substituteSymbol(args[1], variable, point), b, m, angles, assumptions);
+        if (isZero(y) && mathematics::KnowledgeContext{b, m, assumptions}.facts(x).isProvablyNegativeReal()) {
+            const auto lip = departureSign(args[0], variable, point, false, side, b, m, angles, assumptions);
+            if (!lip) return std::nullopt;
+            if (*lip < 0)
+                return call(b, BuiltinId::Negate, {call(b, BuiltinId::Atan2, {
+                    call(b, BuiltinId::Negate, {args[0]}), args[1]})});
+        }
+        return original;
+    }
+    const bool jump = isStepFunction(id);
+    const bool power = id == BuiltinId::Power && args.size() == 2;
+    if (power && args[1].isNumber() && args[1].asNumber().isReal()
+        && args[1].asNumber().asReal().isInteger()) return original;
+    if ((!jump && !power && id != BuiltinId::Log && id != BuiltinId::Sqrt && id != BuiltinId::Arg)
+        || args.empty() || (!power && args.size() != 1)
+        || !containsFreeLimitSymbol(args[0], variable, b)) return original;
+    const auto& z = args[0];
+    const auto center = simplify(substituteSymbol(z, variable, point), b, m, angles, assumptions);
+    const auto real = expression::exact::realRational(center);
+    if (!real) return jump ? std::nullopt : std::optional{original};
+    if (jump) {
+        if (!mathematics::KnowledgeContext{b, m, assumptions}.facts(z).isProvablyReal())
+            return std::nullopt;
+        if (id == BuiltinId::Sign && !real->isZero()) return integer(rationalSign(*real));
+        const auto departure = departureSign(z, variable, point, false, side, b, m, angles, assumptions);
+        if (!departure) return std::nullopt;
+        if (id == BuiltinId::Sign) return integer(*departure);
+        // The nearest distinct integer or half-integer is at least 1/(2q) away.
+        const std::array<Expr, 1> sample{rational(*real + Rational{BigInt{*departure},
+            BigInt{4} * real->denominator()})};
+        switch (id) {
+        case BuiltinId::Floor: return mmcal::builtins::evaluateFloor(sample, b, m, angles);
+        case BuiltinId::Ceil: return mmcal::builtins::evaluateCeil(sample, b, m, angles);
+        case BuiltinId::Trunc: return mmcal::builtins::evaluateTrunc(sample, b, m, angles);
+        case BuiltinId::Round: return mmcal::builtins::evaluateRound(sample, b, m, angles);
+        case BuiltinId::Frac:
+            return call(b, BuiltinId::Subtract, {z, mmcal::builtins::evaluateFloor(sample, b, m, angles)});
+        default: return std::nullopt;
+        }
+    }
+    if (!real->numerator().isNegative()) return original;
+    if (mathematics::KnowledgeContext{b, m, assumptions}.facts(z).isProvablyReal()) return original;
+    const auto lip = departureSign(z, variable, point, true, side, b, m, angles, assumptions);
+    if (!lip) return std::nullopt;
+    if (*lip >= 0) return original;
+    // DLMF 4.2.7. Reflect into the right half-plane, keeping the full germ
+    // (including higher orders) when the cut occurs inside another expression.
+    const auto reflected = call(b, BuiltinId::Negate, {z});
+    if (id == BuiltinId::Sqrt)
+        return call(b, BuiltinId::Multiply, {
+            Expr{Number::complex(numeric::RealNumber{BigInt{0}}, numeric::RealNumber{BigInt{-1}})},
+            call(b, BuiltinId::Sqrt, {reflected})});
+    if (id == BuiltinId::Arg)
+        return call(b, BuiltinId::Subtract, {call(b, BuiltinId::Arg, {reflected}), call(b, BuiltinId::Arg, {integer(-1)})});
+    const auto log = call(b, BuiltinId::Subtract, {call(b, BuiltinId::Log, {reflected}),
+        imaginaryPi(b, m, angles, assumptions)});
+    if (power) return call(b, BuiltinId::Exp, {call(b, BuiltinId::Multiply, {args[1], log})});
+    return log;
+}
+
 [[nodiscard]] Expr limitCore(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -1790,8 +2411,60 @@ struct LocalPolynomialBehavior final {
         return domainConditionsHold(expression, builtins, mathematics, assumptions)
                 && gammaValuesKnownDefined(expression, builtins, mathematics, angles, assumptions)
             ? expression : unresolved(expression, variable, point, direction, builtins);
+    if (!isInfinity(point, infinity) && !isNegativeInfinity(point, builtins, infinity)
+        && expression.isCall()) {
+        auto local = assumptions;
+        local.add(mathematics::elementOf(Expr{variable}, mathematics::NumericDomain::Real));
+        const auto germ = [&](LimitDirection side) -> std::optional<Expr> {
+            try { return puncturedGerm(expression, variable, point, side, builtins, mathematics, angles, local); }
+            catch (const error::CalcError& e) {
+                if (!recoverableSpeculativeError(e.type())) throw;
+                return expression; // A genuine pole is handled by the existing limit rules.
+            }
+        };
+        const auto directed = [&](const Expr& value, LimitDirection side) {
+            auto onSide = local;
+            onSide.add(mathematics::relation(side == LimitDirection::Left
+                ? mathematics::RelationKind::Less : mathematics::RelationKind::Greater, Expr{variable}, point));
+            return limitCore(simplify(value, builtins, mathematics, angles, onSide),
+                variable, point, side, builtins, mathematics, angles, infinity, onSide,
+                complexInfinity, indeterminate, depth + 1);
+        };
+        if (direction != LimitDirection::TwoSided) {
+            const auto value = germ(direction);
+            if (!value) return unresolved(expression, variable, point, direction, builtins);
+            if (*value != expression) return directed(*value, direction);
+        }
+        else {
+            const auto left = germ(LimitDirection::Left);
+            const auto right = germ(LimitDirection::Right);
+            if (!left || !right) return unresolved(expression, variable, point, direction, builtins);
+            if (*left != expression || *right != expression) {
+                const Expr a = directed(*left, LimitDirection::Left);
+                const Expr z = directed(*right, LimitDirection::Right);
+                if (!isHead(a, builtins, BuiltinId::Limit) && !isHead(z, builtins, BuiltinId::Limit)) {
+                    if (a == z) return a;
+                    if (indeterminate && limitValuesProvenDifferent(a,z,builtins,mathematics,local,infinity))
+                        return Expr{*indeterminate};
+                    // Exact symbolic constants can differ only in their imaginary part.
+                    // A certified enclosure disjoint from zero suffices to disprove equality.
+                    try {
+                        const auto d = approximation::CertifiedEvaluator{builtins,mathematics,angles}.enclose(
+                            call(builtins, BuiltinId::Subtract,{a,z}), 64,
+                            approximation::CertifiedEvaluator::EnclosureKind::Information);
+                        if (indeterminate && d && (!d->toComplex().real().containsZero()
+                            || !d->toComplex().imaginary().containsZero())) return Expr{*indeterminate};
+                    }
+                    catch (const approximation::PrecisionInsufficient&) {}
+                    catch (const approximation::CertifiedBackendUnsupported&) {}
+                    catch (const std::domain_error&) {}
+                }
+                return unresolved(expression, variable, point, direction, builtins);
+            }
+        }
+    }
     // 恒等的に未定義なGamma族の因子は，零になる乗数でも補えず，無限大と並ぶ有限項としても数えない。
-    if (!constantGammaValuesKnownDefined(expression, variable,
+    if (!isHead(expression,builtins,BuiltinId::Cases) && !constantGammaValuesKnownDefined(expression, variable,
             builtins, mathematics, angles, assumptions))
         return unresolved(expression, variable, point, direction, builtins);
 
@@ -1800,7 +2473,7 @@ struct LocalPolynomialBehavior final {
     // 場合だけここでmaterializeし，未対応の微分は従来どおりheldのまま残す。
     if (isHead(expression, builtins, BuiltinId::Derivative)) {
         if (auto derivative = materializeHeldDerivative(
-                expression, builtins, mathematics, angles);
+                expression, builtins, mathematics, angles, assumptions);
             derivative && *derivative != expression)
             return limitCore(*derivative, variable, point, direction, builtins, mathematics, angles,
                 infinity, assumptions, complexInfinity, indeterminate, depth + 1);
@@ -1828,10 +2501,88 @@ struct LocalPolynomialBehavior final {
         return limitCore(*normalized, variable, point, direction, builtins, mathematics, angles,
             infinity, assumptions, complexInfinity, indeterminate, depth + 1);
 
-    // casesの条件が極限変数に依存しない場合だけ，各branchの極限へ分配できる。
-    // 変数依存条件ではapproach directionとbranch境界の解析が必要であり，
-    // 点代入でbranch値を先に評価すると0/0等を誤ってDomainErrorへ落とすため未解決で保持する。
+    const bool positiveInfinitePoint=isInfinity(point,infinity);
+    const bool negativeInfinitePoint=isNegativeInfinity(point,builtins,infinity);
+    if (positiveInfinitePoint || negativeInfinitePoint) {
+        const auto integrals=materializeInfiniteParameterIntegrals(expression,variable,negativeInfinitePoint,builtins,mathematics,angles,infinity,assumptions);
+        if (integrals!=expression) return limitCore(integrals,variable,point,direction,builtins,mathematics,angles,infinity,assumptions,complexInfinity,indeterminate,depth+1);
+        Expr candidate=expression;
+        if (negativeInfinitePoint) {
+            const auto reflected=substituteLimitFreeSymbol(expression,variable,call(builtins,BuiltinId::Negate,{Expr{variable}}),builtins);
+            if (reflected) candidate=simplify(*reflected,builtins,mathematics,angles,{});
+        }
+        if (auto value=InfiniteGrowthProof{variable,builtins,mathematics,angles,{}}.limit(candidate,infinity)) return *value;
+    }
+
+    // 変数依存条件は接近方向と有限境界を証明して枝を選ぶ。
+    // それ以外は変数非依存条件だけ各枝へ分配し，孤立点への形式代入を避ける。
     if (isHead(expression, builtins, BuiltinId::Cases)) {
+        if (positiveInfinitePoint || negativeInfinitePoint) {
+            if (const auto partition=detail::partitionRealCases(expression,variable,builtins,mathematics)) {
+                const auto selected=negativeInfinitePoint ? partition->cells.front():partition->cells.back();
+                if (!selected) return unresolved(expression,variable,point,direction,builtins);
+                const auto branch=detail::caseBranchView(expression.asCall().arguments[*selected],builtins);
+                mathematics::AssumptionSet local=assumptions;local.add(mathematics::elementOf(Expr{variable},mathematics::NumericDomain::Real));
+                const Expr edge=partition->boundaries.empty() ? integer(0):rational(negativeInfinitePoint ? partition->boundaries.front():partition->boundaries.back());
+                local.add(mathematics::relation(negativeInfinitePoint ? mathematics::RelationKind::Less:mathematics::RelationKind::Greater,Expr{variable},edge));
+                return limitCore(simplify(*branch->value,builtins,mathematics,angles,local),variable,point,direction,builtins,mathematics,angles,infinity,local,complexInfinity,indeterminate,depth+1);
+            }
+        }
+        // D等の前処理で途中から現れたCasesも，同じ有限境界の判定で片側の枝を選ぶ。
+        // 孤立点の枝や閉境界の値は極限へ持ち込まない。
+        const auto sideLimit = [&](LimitDirection side) -> std::optional<Expr> {
+            const auto value = detail::selectRationalCaseSide(expression, variable, point,
+                side == LimitDirection::Right, builtins, mathematics);
+            if (!value)
+                return std::nullopt;
+            mathematics::AssumptionSet local = assumptions;
+            local.add(mathematics::elementOf(Expr{variable}, mathematics::NumericDomain::Real));
+            local.add(mathematics::relation(side == LimitDirection::Right
+                    ? mathematics::RelationKind::Greater : mathematics::RelationKind::Less,
+                Expr{variable}, point));
+            const Expr prepared = simplification::Simplifier{}.simplify(*value,
+                simplification::SimplificationContext{builtins, mathematics, angles, local});
+            return limitCore(prepared, variable, point, side, builtins, mathematics, angles,
+                infinity, local, complexInfinity, indeterminate, depth + 1);
+        };
+        if (direction != LimitDirection::TwoSided) {
+            if (const auto value = sideLimit(direction))
+                return *value;
+        }
+        else {
+            const auto left = sideLimit(LimitDirection::Left);
+            const auto right = sideLimit(LimitDirection::Right);
+            const auto completed = [&](auto&& self, const Expr& value) -> bool {
+                if (isHead(value, builtins, BuiltinId::Limit)
+                    || isHead(value, builtins, BuiltinId::Derivative))
+                    return false;
+                if (value.isCall()) {
+                    for (const Expr& argument : value.asCall().arguments)
+                        if (!self(self, argument))
+                            return false;
+                }
+                else if (value.isArray()) {
+                    for (std::size_t i = 0; i < value.asArray().size(); ++i)
+                        if (!self(self, value.asArray().element(i)))
+                            return false;
+                }
+                else if (value.isList()) {
+                    for (const Expr& element : value.asList().elements)
+                        if (!self(self, element))
+                            return false;
+                }
+                return true;
+            };
+            if (left && right && completed(completed, *left) && completed(completed, *right)) {
+                if (*left == *right)
+                    return *left;
+                if (indeterminate && limitValuesProvenDifferent(*left, *right,
+                        builtins, mathematics, assumptions, infinity))
+                    return Expr{*indeterminate};
+            }
+            if (left || right)
+                return unresolved(expression, variable, point, direction, builtins);
+        }
         const auto& sourceBranches = expression.asCall().arguments;
         std::vector<Expr> branches;
         branches.reserve(sourceBranches.size());
@@ -1890,6 +2641,36 @@ struct LocalPolynomialBehavior final {
     const bool atNegativeInfinity = isNegativeInfinity(point, builtins, infinity);
 
     if (!atPositiveInfinity && !atNegativeInfinity) {
+        const auto normalizedSide = [&](LimitDirection side) -> std::optional<Expr> {
+            try {
+                const expression::Symbol parameter{"$__mmcal_real_log_endpoint"};
+                const auto normal = realLogEndpointNormalForm(expression, variable, point, side, parameter,
+                    builtins, mathematics, angles, assumptions);
+                if (!normal) return std::nullopt;
+                auto local = assumptions;
+                local.add(mathematics::elementOf(Expr{parameter}, mathematics::NumericDomain::Real));
+                local.add(mathematics::relation(mathematics::RelationKind::Greater, Expr{parameter}, integer(0)));
+                Expr result = limitCore(*normal, parameter, integer(0), LimitDirection::Right,
+                    builtins, mathematics, angles, infinity, local, complexInfinity, indeterminate, depth + 1);
+                if (containsFreeLimitSymbol(result, parameter, builtins)
+                    || isHead(result, builtins, BuiltinId::Limit)) return std::nullopt;
+                return result;
+            }
+            catch (const error::CalcError& exception) {
+                if (!recoverableSpeculativeError(exception.type())) throw;
+                return std::nullopt;
+            }
+        };
+        if (direction != LimitDirection::TwoSided) {
+            if (const auto result = normalizedSide(direction)) return *result;
+        }
+        else {
+            const auto left = normalizedSide(LimitDirection::Left);
+            const auto right = normalizedSide(LimitDirection::Right);
+            if (left && right && *left == *right) return *left;
+            if (left && right && indeterminate && limitValuesProvenDifferent(*left, *right,
+                    builtins, mathematics, assumptions, infinity)) return Expr{*indeterminate};
+        }
         try {
             Expr regularized = regularizeGammaPoles(expression, variable, point,
                 builtins, mathematics, angles, assumptions);
@@ -2568,6 +3349,44 @@ struct LocalPolynomialBehavior final {
 
 } // namespace
 
+std::optional<Expr> tryRiemannSumLimit(const Expr& source,const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity) {
+    return riemannSumCandidate(source,variable,builtins,mathematics,angles,infinity);
+}
+
+std::optional<Expr> derivativeAtElementaryBoundary(const Expr& source, const expression::Symbol& variable,
+    const Expr& point, const evaluation::BuiltinRegistry& b, const mathematics::MathRegistry& m,
+    const mathematics::AngleSemantics& angles) {
+    if (!point.isNumber() || !point.asNumber().isReal()) return std::nullopt;
+    mathematics::AssumptionSet real;
+    real.add(mathematics::elementOf(Expr{variable}, mathematics::NumericDomain::Real));
+    const auto left = puncturedGerm(source, variable, point, LimitDirection::Left, b, m, angles, real, true);
+    const auto right = puncturedGerm(source, variable, point, LimitDirection::Right, b, m, angles, real, true);
+    if (!left || !right)
+        error::throwCalcError(error::CalcErrorType::Evaluation, "diff could not establish the local branch at the requested point");
+    if (*left == source && *right == source) return std::nullopt;
+
+    // Existence of f'(a) requires both one-sided difference quotients formed
+    // with the source value f(a), including an isolated exceptional value.
+    const Expr at = fullSimplify(substituteSymbol(source, variable, point), b, m, angles, real);
+    const expression::Symbol infinity{"Infinity"};
+    const auto slope = [&](const Expr& germ, LimitDirection side) {
+        auto local = real;
+        local.add(mathematics::relation(side == LimitDirection::Left ? mathematics::RelationKind::Less
+            : mathematics::RelationKind::Greater, Expr{variable}, point));
+        const Expr quotient = call(b, BuiltinId::Divide, {call(b, BuiltinId::Subtract, {germ, at}),
+            call(b, BuiltinId::Subtract, {Expr{variable}, point})});
+        return limitCore(simplify(quotient, b, m, angles, local), variable, point, side,
+            b, m, angles, infinity, local, nullptr, nullptr, 0);
+    };
+    const auto lhs = slope(*left, LimitDirection::Left);
+    const auto rhs = slope(*right, LimitDirection::Right);
+    if (lhs == rhs && !isHead(lhs, b, BuiltinId::Limit) && !isSignedInfinity(lhs, b, infinity))
+        return lhs;
+    error::throwCalcError(error::CalcErrorType::Evaluation, "diff requires equal finite one-sided derivatives at the requested point");
+}
+
 Expr limitExpression(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -2609,7 +3428,8 @@ Expr limitExpression(
             && !isHead(right, builtins, BuiltinId::Limit)) {
             if (left == right)
                 return left;
-            if (indeterminateSymbol)
+            if (indeterminateSymbol && limitValuesProvenDifferent(left, right,
+                    builtins, mathematics, assumptions, infinitySymbol))
                 return Expr{*indeterminateSymbol};
         }
     }

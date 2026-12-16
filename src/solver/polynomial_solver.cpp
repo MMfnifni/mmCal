@@ -2,6 +2,8 @@
 #include "polynomial_solver.hpp"
 
 #include "evaluation/evaluation_budget.hpp"
+#include "mathematics/definedness.hpp"
+#include "mathematics/exact_roots.hpp"
 #include "mathematics/exact_algebra.hpp"
 #include "mathematics/math_ids.hpp"
 #include "mathematics/knowledge_context.hpp"
@@ -406,44 +408,6 @@ void appendDegenerateLinearCases(
     };
 }
 
-[[nodiscard]] std::optional<BigInt> exactPositiveIntegerNthRoot(
-    const BigInt& value,
-    std::uint64_t degree) {
-    if (value.isNegative() || degree == 0)
-        return std::nullopt;
-    if (value.isZero() || value == BigInt{1} || degree == 1)
-        return value;
-
-    const std::size_t bitGuess = (value.bitLength() + static_cast<std::size_t>(degree) - 1)
-        / static_cast<std::size_t>(degree) + 1;
-    BigInt low{0};
-    BigInt high = BigInt{1} << bitGuess;
-    const BigInt one{1};
-    while (high - low > one) {
-        const BigInt middle = (low + high) / BigInt{2};
-        const BigInt powered = numeric::pow(middle, degree);
-        if (powered <= value)
-            low = middle;
-        else
-            high = middle;
-    }
-    return numeric::pow(low, degree) == value
-        ? std::optional<BigInt>{std::move(low)}
-        : std::nullopt;
-}
-
-[[nodiscard]] std::optional<Rational> perfectPositiveRationalNthRoot(
-    const Rational& value,
-    std::uint64_t degree) {
-    if (value < rational(0))
-        return std::nullopt;
-    const auto numerator = exactPositiveIntegerNthRoot(value.numerator(), degree);
-    const auto denominator = exactPositiveIntegerNthRoot(value.denominator(), degree);
-    if (!numerator || !denominator)
-        return std::nullopt;
-    return Rational{*numerator, *denominator};
-}
-
 [[nodiscard]] const expression::Symbol& piSymbol(const mathematics::MathRegistry& mathematics) {
     const auto* definition = mathematics.findConstant(mathematics::ConstantId::Pi);
     if (!definition)
@@ -461,7 +425,7 @@ void appendDegenerateLinearCases(
     const Rational& magnitude,
     std::size_t degree,
     const evaluation::BuiltinRegistry& builtins) {
-    if (const auto exact = perfectPositiveRationalNthRoot(
+    if (const auto exact = mathematics::perfectPositiveRationalNthRoot(
         magnitude, static_cast<std::uint64_t>(degree)))
         return Expr{Number{*exact}};
     return Expr::call(
@@ -542,7 +506,7 @@ void appendDegenerateLinearCases(
     const Rational rhs = -polynomial.coefficient(0) / polynomial.coefficient(3);
     const bool negative = rhs < rational(0);
     const Rational magnitude = negative ? -rhs : rhs;
-    const auto positiveRoot = perfectPositiveRationalNthRoot(magnitude, 3);
+    const auto positiveRoot = mathematics::perfectPositiveRationalNthRoot(magnitude, 3);
     if (!positiveRoot)
         return std::nullopt;
     const Rational realCubeRoot = negative ? -*positiveRoot : *positiveRoot;
@@ -2150,68 +2114,151 @@ isolateCanonicalComplexRoots(const symbolic::RationalPolynomial& polynomial) {
     return result;
 }
 
+[[nodiscard]] Expr isolatedRealRootValue(
+    const symbolic::RealAlgebraicNumber& root,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (auto compact = compactIsolatedRealRoot(root, builtins, mathematics, angles))
+        return std::move(*compact);
+    return symbolic::makeCanonicalRootExpression(root, builtins);
+}
+
 [[nodiscard]] std::optional<SolutionSet> solveBySharedAlgebraicIsolation(
     const symbolic::RationalPolynomial& polynomial,
     const expression::Symbol& variable,
     mathematics::NumericDomain domain,
-    const evaluation::BuiltinRegistry& builtins) {
-    auto roots = classifyAlgebraicRoots(polynomial);
-    if (!roots)
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const auto factors = symbolic::squareFreeRationalFactorization(polynomial);
+    if (!factors)
         return std::nullopt;
 
-    const std::vector<SolverVariable> variables{{variable, domain}};
-    if (domain == mathematics::NumericDomain::Complex) {
-        std::vector<SolutionBranch> branches;
-        branches.reserve(roots->complexRoots.size());
-        for (std::size_t i = 0; i < roots->complexRoots.size(); ++i) {
-            // Complex ambientでも実数であることを証明済みの根はReal Rootとして公開する。
-            // domainを広く取ることと，個々の値の最小domainを失うことは別である。
-            if (roots->realRoots[i])
-                branches.push_back(branch(variable,
-                    symbolic::makeCanonicalRootExpression(*roots->realRoots[i], builtins)));
-            else
-                branches.push_back(branch(variable,
-                    symbolic::makeCanonicalRootExpression(roots->complexRoots[i], builtins)));
+    struct RealRoot final {
+        symbolic::RealAlgebraicNumber root;
+        std::size_t multiplicity;
+    };
+    std::vector<RealRoot> realRoots;
+    std::vector<SolutionBranch> branches;
+    std::vector<symbolic::ComplexAlgebraicNumber> complexOrder;
+    for (const auto& factor : *factors) {
+        auto classified = classifyAlgebraicRoots(factor.polynomial);
+        if (domain == mathematics::NumericDomain::Complex) {
+            if (!classified) return std::nullopt;
+            for (std::size_t i = 0; i < classified->complexRoots.size(); ++i) {
+                Expr value = classified->realRoots[i]
+                    ? isolatedRealRootValue(*classified->realRoots[i], builtins, mathematics, angles)
+                    : symbolic::makeCanonicalRootExpression(classified->complexRoots[i], builtins);
+                branches.push_back(branch(variable, std::move(value), factor.multiplicity));
+                if (factors->size() > 1)
+                    complexOrder.push_back(std::move(classified->complexRoots[i]));
+            }
+        } else if (classified && classified->complete) {
+            for (auto& real : classified->realRoots)
+                if (real) realRoots.push_back({std::move(*real), factor.multiplicity});
+        } else {
+            const auto isolated = symbolic::RealAlgebraicNumber::isolateAll(factor.polynomial.coefficients());
+            if (!isolated) return std::nullopt;
+            for (const auto& real : *isolated)
+                realRoots.push_back({real.reducedPolynomial(), factor.multiplicity});
         }
-        return branches.empty()
-            ? SolutionSet::empty(variables)
-            : SolutionSet::finite(variables, std::move(branches));
     }
 
-    if (domain != mathematics::NumericDomain::Real || !roots->complete)
-        return std::nullopt;
+    // Square-free decomposition groups roots by multiplicity. Restore the
+    // global certified complex order used by at[], including in lifted systems.
+    if (!complexOrder.empty()) {
+        const auto ordered = isolateCanonicalComplexRoots(polynomial);
+        if (!ordered || ordered->size() != branches.size()) return std::nullopt;
+        std::vector<SolutionBranch> sorted;
+        std::vector<bool> used(branches.size(), false);
+        sorted.reserve(branches.size());
+        for (const auto& root : *ordered) {
+            const auto match = std::find_if(complexOrder.begin(), complexOrder.end(),
+                [&](const auto& candidate) {
+                    if (sameDefiningPolynomial(candidate, root))
+                        return candidate.rootIndex() == root.rootIndex();
+                    return symbolic::AlgebraicNumber::fromComplexRoot(candidate).exactEquals(
+                        symbolic::AlgebraicNumber::fromComplexRoot(root)).value_or(false);
+                });
+            if (match == complexOrder.end()) return std::nullopt;
+            const auto index = static_cast<std::size_t>(match - complexOrder.begin());
+            if (used[index]) return std::nullopt;
+            used[index] = true;
+            sorted.push_back(std::move(branches[index]));
+        }
+        branches = std::move(sorted);
+    }
 
-    std::vector<symbolic::RealAlgebraicNumber> realRoots;
-    for (auto& root : roots->realRoots)
-        if (root)
-            realRoots.push_back(std::move(*root));
-
-    std::sort(realRoots.begin(), realRoots.end(),
-        [](const symbolic::RealAlgebraicNumber& lhs,
-           const symbolic::RealAlgebraicNumber& rhs) {
-            const auto& left = lhs.isolatingInterval();
-            const auto& right = rhs.isolatingInterval();
-            if (left.upper < right.lower)
-                return true;
-            if (right.upper < left.lower)
-                return false;
-            const auto order = symbolic::AlgebraicNumber::fromRealRoot(lhs)
-                .exactRealCompare(symbolic::AlgebraicNumber::fromRealRoot(rhs));
-            return order ? *order == symbolic::AlgebraicOrder::Less
-                         : left.lower < right.lower;
-        });
-
-    std::vector<SolutionBranch> branches;
-    branches.reserve(realRoots.size());
-    for (const auto& root : realRoots)
+    // Distinct roots of the square-free factors are disjoint. Refine overlapping
+    // intervals before sorting so the comparator never guesses their order.
+    std::vector<std::size_t> order(realRoots.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        std::size_t j = i;
+        while (j > 0) {
+            const auto& a = realRoots[i].root;
+            const auto& b = realRoots[order[j - 1]].root;
+            if (b.isolatingInterval().upper < a.isolatingInterval().lower) break;
+            if (!(a.isolatingInterval().upper < b.isolatingInterval().lower)) {
+                const auto relation = symbolic::AlgebraicNumber::fromRealRoot(a)
+                    .exactRealCompare(symbolic::AlgebraicNumber::fromRealRoot(b));
+                if (!relation || *relation == symbolic::AlgebraicOrder::Equal)
+                    return std::nullopt;
+                if (*relation == symbolic::AlgebraicOrder::Greater) break;
+            }
+            order[j] = order[j - 1];
+            --j;
+        }
+        order[j] = i;
+    }
+    for (const auto i : order)
         branches.push_back(branch(variable,
-            symbolic::makeCanonicalRootExpression(root, builtins)));
-    return branches.empty()
-        ? SolutionSet::empty(variables)
+            isolatedRealRootValue(realRoots[i].root, builtins, mathematics, angles),
+            realRoots[i].multiplicity));
+    const std::vector<SolverVariable> variables{{variable, domain}};
+    return branches.empty() ? SolutionSet::empty(variables)
         : SolutionSet::finite(variables, std::move(branches));
 }
 
 } // namespace
+
+std::optional<Expr> compactIsolatedRealRoot(
+    const symbolic::RealAlgebraicNumber& root,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const auto coefficients = root.polynomial();
+    const std::size_t degree = root.degree();
+    if (degree == 1)
+        return Expr{Number{-coefficients[0] / coefficients[1]}};
+
+    std::optional<Expr> compact;
+    if (degree == 2) {
+        const Rational& a = coefficients[2];
+        const Rational& b = coefficients[1];
+        const Rational discriminant = b * b - rational(4) * a * coefficients[0];
+        const bool plus = (a > rational(0)) == (root.rootIndex() == 2);
+        compact = quadraticRoot(a, b, discriminant, plus, builtins, mathematics, angles);
+    } else if (std::all_of(coefficients.begin() + 1, coefficients.end() - 1,
+            [](const Rational& coefficient) { return coefficient.isZero(); })) {
+        const Rational rhs = -coefficients.front() / coefficients.back();
+        const bool negative = rhs < rational(0)
+            || (degree % 2 == 0 && root.rootIndex() == 1);
+        compact = principalMagnitudeRoot(rhs < rational(0) ? -rhs : rhs, degree, builtins);
+        if (negative)
+            compact = simplify(Expr::call(builtins.symbol(BuiltinId::Negate),
+                {std::move(*compact)}), builtins, mathematics, angles);
+    } else {
+        return std::nullopt;
+    }
+
+    // Keep the isolation certificate available for exact comparison of solution values.
+    if (compact->isCall())
+        return Expr::call(compact->asCall().head, compact->asCall().arguments,
+            std::make_shared<const symbolic::AlgebraicNumber>(
+                symbolic::AlgebraicNumber::fromRealRoot(root)));
+    return compact;
+}
 
 std::optional<SolutionSet> solveDirectAlgebraicBindingRelation(
     const Expr& relation,
@@ -2244,8 +2291,9 @@ SolutionSet solveUnivariatePolynomialRelation(
         SolutionSet zeros = solvePolynomialEquation(
             equality, variable, builtins, mathematics, angles);
         const std::vector<SolverVariable> variables{{variable, mathematics::NumericDomain::Complex}};
+        const auto domain = mathematics::denominatorDomainConditions(relation, builtins, mathematics);
         if (zeros.kind() == SolutionSetKind::Empty)
-            return SolutionSet::universal(variables);
+            return SolutionSet::universal(variables, domain);
         if (zeros.kind() == SolutionSetKind::Universal)
             return SolutionSet::empty(variables);
         if (zeros.kind() != SolutionSetKind::Finite)
@@ -2253,11 +2301,14 @@ SolutionSet solveUnivariatePolynomialRelation(
 
         mathematics::AssumptionSet exclusions;
         for (const SolutionBranch& zero : zeros.branches()) {
-            if (zero.bindings.size() != 1 || zero.bindings.front().variable != variable)
+            if (!zero.unconditional() || !zero.freeVariables.empty()
+                || zero.bindings.size() != 1 || zero.bindings.front().variable != variable)
                 return SolutionSet::unresolved(variables);
             exclusions.add(mathematics::relation(
                 RelationKind::NotEqual, Expr{variable}, zero.bindings.front().value));
         }
+        for (const auto& guard : domain.predicates())
+            exclusions.add(guard);
         return SolutionSet::finite(
             variables,
             {SolutionBranch{
@@ -2298,169 +2349,34 @@ std::optional<SolutionSet> solveRealAlgebraicPolynomialEquation(
     if (polynomial->isZero())
         return SolutionSet::universal({{variable, mathematics::NumericDomain::Real}});
 
-    // 有理根だけで実根集合が閉じる場合は，Rootへ持ち上げずそのまま返す。
-    // complexな残余因子は実解へ寄与しないため，x^4-1のような基本形のcanonical表示も保てる。
-    if (const auto rationalRoots = rationalRealRootsWithoutIrrationalResidual(*polynomial)) {
-        const std::vector<SolverVariable> variables{{
-            variable, mathematics::NumericDomain::Real}};
+    const std::vector<SolverVariable> variables{{variable, mathematics::NumericDomain::Real}};
+    if (isBinomial(*polynomial)) {
+        const std::size_t n = polynomial->degree();
+        const Rational rhs = -polynomial->coefficient(0) / polynomial->coefficient(n);
+        if (rhs.isZero())
+            return SolutionSet::finite(variables, {branch(variable, Expr{Number{BigInt{0}}}, n)});
+        if (n % 2 == 0 && rhs < rational(0))
+            return SolutionSet::empty(variables);
+        const Expr magnitude = principalMagnitudeRoot(rhs < rational(0) ? -rhs : rhs, n, builtins);
         std::vector<SolutionBranch> branches;
-        branches.reserve(rationalRoots->size());
-        for (const auto& [root, multiplicity] : *rationalRoots)
-            branches.push_back(branch(variable, Expr{Number{root}}, multiplicity));
-        return branches.empty()
-            ? SolutionSet::empty(variables)
+        if (n % 2 == 0 || rhs < rational(0))
+            branches.push_back(branch(variable, simplify(Expr::call(builtins.symbol(BuiltinId::Negate),
+                {magnitude}), builtins, mathematics, angles)));
+        if (rhs > rational(0))
+            branches.push_back(branch(variable, magnitude));
+        for (auto& solution : branches)
+            solution.bindingsCertifiedDomain = mathematics::NumericDomain::Real;
+        return SolutionSet::finite(variables, std::move(branches));
+    }
+    if (const auto simple = realRootsAfterRationalDeflation(*polynomial, builtins, mathematics, angles)) {
+        std::vector<SolutionBranch> branches;
+        for (const auto& root : *simple)
+            branches.push_back(branch(variable, root.value, root.multiplicity));
+        return branches.empty() ? SolutionSet::empty(variables)
             : SolutionSet::finite(variables, std::move(branches));
     }
-
-    // x^4+b*x^2+cでy=x^2が異なる正の有理根を2個持つ場合は，
-    // 4次全体を分離せず二つのx^2-y因子を直接分離する。
-    if (polynomial->degree() == 4
-        && polynomial->coefficient(1).isZero()
-        && polynomial->coefficient(3).isZero()
-        && polynomial->coefficient(4) == rational(1)) {
-        const Rational b = polynomial->coefficient(2);
-        const Rational c = polynomial->coefficient(0);
-        const Rational discriminant = b * b - rational(4) * c;
-        if (discriminant >= rational(0)) {
-            const auto numeratorRoot = numeric::integerSqrt(discriminant.numerator());
-            const auto denominatorRoot = numeric::integerSqrt(discriminant.denominator());
-            if (numeratorRoot.remainder.isZero() && denominatorRoot.remainder.isZero()) {
-                const Rational sqrtDiscriminant{
-                    numeratorRoot.root, denominatorRoot.root};
-            const Rational y1 = (-b - sqrtDiscriminant) / rational(2);
-            const Rational y2 = (-b + sqrtDiscriminant) / rational(2);
-            const auto isRationalSquare = [](const Rational& value) {
-                if (value < rational(0)) return false;
-                const auto n = numeric::integerSqrt(value.numerator());
-                const auto d = numeric::integerSqrt(value.denominator());
-                return n.remainder.isZero() && d.remainder.isZero();
-            };
-            if (y1 > rational(0) && y2 > rational(0)
-                && y1 != y2 && !isRationalSquare(y1) && !isRationalSquare(y2)) {
-                std::vector<symbolic::RealAlgebraicNumber> roots;
-                for (const Rational& y : {y1, y2}) {
-                    const std::array<Rational, 3> factor{-y, rational(0), rational(1)};
-                    const auto factorRoots = symbolic::RealAlgebraicNumber::isolateAll(factor);
-                    if (!factorRoots || factorRoots->size() != 2) {
-                        roots.clear();
-                        break;
-                    }
-                    roots.insert(roots.end(), factorRoots->begin(), factorRoots->end());
-                }
-                if (roots.size() == 4) {
-                    std::sort(roots.begin(), roots.end(),
-                        [](const auto& lhs, const auto& rhs) {
-                            const auto left = symbolic::AlgebraicNumber::fromRealRoot(lhs);
-                            const auto right = symbolic::AlgebraicNumber::fromRealRoot(rhs);
-                            return left.exactRealCompare(right)
-                                == symbolic::AlgebraicOrder::Less;
-                        });
-                    const std::vector<SolverVariable> variables{{
-                        variable, mathematics::NumericDomain::Real}};
-                    std::vector<SolutionBranch> branches;
-                    for (const auto& root : roots)
-                        branches.push_back(branch(variable,
-                            symbolic::makeCanonicalRootExpression(root, builtins)));
-                    return SolutionSet::finite(variables, std::move(branches));
-                }
-            }
-            }
-        }
-    }
-
-    // 一般高次等式はComplex/Realで同じcertified complex isolationを使う。
-    // 実根は共役対称性からexact realと証明してReal Rootへ変換し，Real solveでは
-    // その部分集合だけを返す。これによりComplex全根分離後にSturmを再実行しない。
-    if (auto shared = solveBySharedAlgebraicIsolation(
-            *polynomial, variable, mathematics::NumericDomain::Real, builtins))
-        return shared;
-
-    // reality分類まで閉じなかった場合だけ従来のSturm/factor経路へfallbackする。
-    // reducible polynomialは全体を高次数のまま分離してからminimal polynomialへ戻さず，
-    // Q上の因子ごとに実根を分離する。
-    Expr factored = symbolic::factorExpression(
-        zeroForm, builtins, mathematics, angles);
-    if (isHead(factored, builtins, BuiltinId::Multiply)) {
-        std::vector<symbolic::RealAlgebraicNumber> factorRoots;
-        std::size_t nonconstantFactors = 0;
-        bool usable = true;
-        for (const Expr& factor : factored.asCall().arguments) {
-            const auto factorPolynomial = symbolic::toRationalPolynomial(
-                factor, variable, builtins);
-            if (!factorPolynomial) {
-                if (!symbolic::containsSymbol(factor, variable))
-                    continue;
-                usable = false;
-                break;
-            }
-            if (factorPolynomial->degree() == 0)
-                continue;
-            ++nonconstantFactors;
-            const auto roots = symbolic::RealAlgebraicNumber::isolateAll(
-                factorPolynomial->coefficients());
-            if (!roots) {
-                usable = false;
-                break;
-            }
-            factorRoots.insert(factorRoots.end(), roots->begin(), roots->end());
-        }
-        if (usable && nonconstantFactors >= 2) {
-            std::sort(factorRoots.begin(), factorRoots.end(),
-                [](const symbolic::RealAlgebraicNumber& lhs,
-                   const symbolic::RealAlgebraicNumber& rhs) {
-                    const auto left = symbolic::AlgebraicNumber::fromRealRoot(lhs);
-                    const auto right = symbolic::AlgebraicNumber::fromRealRoot(rhs);
-                    const auto order = left.exactRealCompare(right);
-                    if (order)
-                        return *order == symbolic::AlgebraicOrder::Less;
-                    return lhs.isolatingInterval().upper <= rhs.isolatingInterval().lower;
-                });
-            factorRoots.erase(std::unique(factorRoots.begin(), factorRoots.end(),
-                [](const symbolic::RealAlgebraicNumber& lhs,
-                   const symbolic::RealAlgebraicNumber& rhs) {
-                    const auto left = symbolic::AlgebraicNumber::fromRealRoot(lhs);
-                    const auto right = symbolic::AlgebraicNumber::fromRealRoot(rhs);
-                    return left.exactEquals(right).value_or(false);
-                }), factorRoots.end());
-            const std::vector<SolverVariable> variables{{
-                variable, mathematics::NumericDomain::Real}};
-            std::vector<SolutionBranch> branches;
-            branches.reserve(factorRoots.size());
-            for (const auto& root : factorRoots) {
-                const auto canonical = symbolic::RealAlgebraicNumber::create(
-                    root.polynomial(), root.rootIndex());
-                const auto& value = canonical ? *canonical : root;
-                if (value.degree() == 1) {
-                    const auto coefficients = value.polynomial();
-                    branches.push_back(branch(variable, Expr{Number{
-                        -coefficients[0] / coefficients[1]}}));
-                    continue;
-                }
-                branches.push_back(branch(variable,
-                    symbolic::makeCanonicalRootExpression(value, builtins)));
-            }
-            return branches.empty()
-                ? SolutionSet::empty(variables)
-                : SolutionSet::finite(variables, std::move(branches));
-        }
-    }
-
-    const auto roots = symbolic::RealAlgebraicNumber::isolateAll(polynomial->coefficients());
-    if (!roots)
-        return std::nullopt;
-    const std::vector<SolverVariable> variables{{variable, mathematics::NumericDomain::Real}};
-    if (roots->empty())
-        return SolutionSet::empty(variables);
-
-    std::vector<SolutionBranch> branches;
-    branches.reserve(roots->size());
-    for (const symbolic::RealAlgebraicNumber& root : *roots) {
-        const auto canonical = symbolic::RealAlgebraicNumber::create(
-            root.polynomial(), root.rootIndex());
-        branches.push_back(branch(variable,
-            symbolic::makeCanonicalRootExpression(canonical ? *canonical : root, builtins)));
-    }
-    return SolutionSet::finite(variables, std::move(branches));
+    return solveBySharedAlgebraicIsolation(*polynomial, variable,
+        mathematics::NumericDomain::Real, builtins, mathematics, angles);
 }
 
 SolutionSet solvePolynomialEquation(
@@ -2535,7 +2451,7 @@ SolutionSet solvePolynomialEquation(
             : SolutionSet::finite(variables, std::move(*branches));
 
     if (auto algebraic = solveBySharedAlgebraicIsolation(
-            *polynomial, variable, mathematics::NumericDomain::Complex, builtins))
+            *polynomial, variable, mathematics::NumericDomain::Complex, builtins, mathematics, angles))
         return std::move(*algebraic);
     return SolutionSet::unresolved(variables);
 }

@@ -10,7 +10,16 @@
 #include <optional>
 #include <span>
 
+namespace mmcal::symbolic { class RealAlgebraicNumber; }
+
 namespace mmcal::solver {
+
+// Exact rational or radical representation of an isolated real root, when available.
+[[nodiscard]] std::optional<expression::Expr> compactIsolatedRealRoot(
+    const symbolic::RealAlgebraicNumber& root,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
 
 // 一変数exact polynomial relation solver。
 // == に加え、Real上の < <= > >= を扱う。不等式は一変数Rational係数Polynomialから

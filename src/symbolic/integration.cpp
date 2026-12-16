@@ -3,8 +3,10 @@
 #include "integration.hpp"
 
 #include "approximation/certified_evaluator.hpp"
+#include "approximation/certification_error.hpp"
 #include "approximation/real_interval.hpp"
 #include "mathematics/definedness.hpp"
+#include "symbolic/regularity.hpp"
 #include "expression/exact_value.hpp"
 #include "mathematics/knowledge_context.hpp"
 #include "mathematics/trigonometric_polynomial.hpp"
@@ -38,6 +40,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -351,18 +354,95 @@ struct FactorSplit final {
             : multiply(builtins, mathematics, angles, std::move(dependent))};
 }
 
+// One reverse-chain search has a fixed variable, registries and angle context.
+// Reuse only exact source expressions within that search; never cache candidates
+// or carry results across requests, assumptions, substitutions or array leaves.
+class PrimitiveVerificationCache final {
+public:
+    PrimitiveVerificationCache(
+        const expression::Symbol& variable,
+        const evaluation::BuiltinRegistry& builtins,
+        const mathematics::MathRegistry& mathematics,
+        const mathematics::AngleSemantics& angles)
+        : variable_(variable), builtins_(builtins), mathematics_(mathematics), angles_(angles) {}
+
+    [[nodiscard]] Expr simplifiedTarget(const Expr& source) {
+        Entry* entry = findOrInsert(source);
+        if (!entry)
+            return simplify(source, builtins_, mathematics_, angles_);
+        if (!entry->simplified)
+            entry->simplified = simplify(source, builtins_, mathematics_, angles_);
+        return *entry->simplified;
+    }
+
+    [[nodiscard]] FactorSplit targetFactors(const Expr& source) {
+        Entry* entry = findOrInsert(source);
+        if (!entry)
+            return splitConstantFactor(source, variable_, builtins_, mathematics_, angles_);
+        if (!entry->factors)
+            entry->factors = splitConstantFactor(source, variable_, builtins_, mathematics_, angles_);
+        return *entry->factors;
+    }
+
+    [[nodiscard]] std::optional<ExpressionPolynomial> targetPolynomial(const Expr& source) {
+        Entry* entry = findOrInsert(source);
+        if (!entry)
+            return toExpressionPolynomial(source, variable_, builtins_, mathematics_, angles_,
+                PolynomialConversionOptions{64, 256});
+        if (!entry->polynomialConverted) {
+            entry->polynomial = toExpressionPolynomial(source, variable_, builtins_, mathematics_, angles_,
+                PolynomialConversionOptions{64, 256});
+            // Mark a failed conversion too, but let exceptions propagate normally.
+            entry->polynomialConverted = true;
+        }
+        return entry->polynomial;
+    }
+
+private:
+    struct Entry final {
+        explicit Entry(Expr expression) : source(std::move(expression)) {}
+        Expr source;
+        std::optional<Expr> simplified;
+        std::optional<FactorSplit> factors;
+        std::optional<ExpressionPolynomial> polynomial;
+        bool polynomialConverted = false;
+    };
+
+    [[nodiscard]] Entry* findOrInsert(const Expr& source) {
+        for (Entry& entry : entries_) {
+            if (entry.source == source)
+                return &entry;
+        }
+        constexpr std::size_t maximumTargets = 16;
+        if (entries_.size() == maximumTargets)
+            return nullptr;
+        entries_.emplace_back(source);
+        return &entries_.back();
+    }
+
+    const expression::Symbol& variable_;
+    const evaluation::BuiltinRegistry& builtins_;
+    const mathematics::MathRegistry& mathematics_;
+    const mathematics::AngleSemantics& angles_;
+    std::vector<Entry> entries_;
+};
+
 [[nodiscard]] std::optional<Expr> polynomialProportionalFactor(
     const Expr& lhs,
     const Expr& rhs,
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
-    auto left = toExpressionPolynomial(
-        lhs, variable, builtins, mathematics, angles, PolynomialConversionOptions{64, 256});
+    const mathematics::AngleSemantics& angles,
+    PrimitiveVerificationCache* cache = nullptr) {
+    // Reject an ineligible candidate before expanding the invariant source.
     auto right = toExpressionPolynomial(
         rhs, variable, builtins, mathematics, angles, PolynomialConversionOptions{64, 256});
-    if (!left || !right || left->degree() != right->degree())
+    if (!right)
+        return std::nullopt;
+    auto left = cache ? cache->targetPolynomial(lhs) : toExpressionPolynomial(
+        lhs, variable, builtins, mathematics, angles, PolynomialConversionOptions{64, 256});
+    if (!left || left->degree() != right->degree())
         return std::nullopt;
 
     std::optional<Expr> ratio;
@@ -395,11 +475,12 @@ struct FactorSplit final {
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    PrimitiveVerificationCache* cache = nullptr) {
     if (lhs == rhs)
         return integer(1);
     if (const auto polynomialRatio = polynomialProportionalFactor(
-            lhs, rhs, variable, builtins, mathematics, angles))
+            lhs, rhs, variable, builtins, mathematics, angles, cache))
         return polynomialRatio;
 
     // principal sqrtについて sqrt(k z)=sqrt(k)sqrt(z) は k>0 の実数なら大域的に安全。
@@ -410,7 +491,7 @@ struct FactorSplit final {
         && rhs.asCall().arguments.size() == 1) {
         const auto radicandRatio = polynomialProportionalFactor(
             lhs.asCall().arguments[0], rhs.asCall().arguments[0], variable,
-            builtins, mathematics, angles);
+            builtins, mathematics, angles, cache);
         if (radicandRatio) {
             const auto exactRatio = expression::exact::realRational(*radicandRatio);
             if (exactRatio && *exactRatio > Rational{BigInt{0}}) {
@@ -420,7 +501,8 @@ struct FactorSplit final {
         }
     }
 
-    FactorSplit left = splitConstantFactor(lhs, variable, builtins, mathematics, angles);
+    FactorSplit left = cache ? cache->targetFactors(lhs)
+        : splitConstantFactor(lhs, variable, builtins, mathematics, angles);
     FactorSplit right = splitConstantFactor(rhs, variable, builtins, mathematics, angles);
     if (isZero(right.constant))
         return std::nullopt;
@@ -429,7 +511,7 @@ struct FactorSplit final {
     if (!isOne(left.constant) || !isOne(right.constant)) {
         if (const auto dependentRatio = denominatorProportionalFactor(
                 left.dependent, right.dependent, variable,
-                builtins, mathematics, angles)) {
+                builtins, mathematics, angles, cache)) {
             return multiply(builtins, mathematics, angles, {
                 divide(builtins, mathematics, angles, left.constant, right.constant),
                 *dependentRatio});
@@ -444,8 +526,10 @@ struct FactorSplit final {
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
-    const Expr left = simplify(target, builtins, mathematics, angles);
+    const mathematics::AngleSemantics& angles,
+    PrimitiveVerificationCache* cache = nullptr) {
+    const Expr left = cache ? cache->simplifiedTarget(target)
+        : simplify(target, builtins, mathematics, angles);
     const Expr right = simplify(reference, builtins, mathematics, angles);
     if (left == right)
         return integer(1);
@@ -458,7 +542,7 @@ struct FactorSplit final {
         && right.asCall().arguments.size() == 2) {
         const auto numeratorRatio = proportionalFactor(
             left.asCall().arguments[0], right.asCall().arguments[0], variable,
-            builtins, mathematics, angles);
+            builtins, mathematics, angles, cache);
         if (!numeratorRatio)
             return std::nullopt;
 
@@ -466,7 +550,7 @@ struct FactorSplit final {
             return numeratorRatio;
         if (const auto denominatorRatio = denominatorProportionalFactor(
                 left.asCall().arguments[1], right.asCall().arguments[1], variable,
-                builtins, mathematics, angles)) {
+                builtins, mathematics, angles, cache)) {
             if (isZero(*denominatorRatio))
                 return std::nullopt;
             return divide(builtins, mathematics, angles,
@@ -474,7 +558,8 @@ struct FactorSplit final {
         }
     }
 
-    FactorSplit lhs = splitConstantFactor(left, variable, builtins, mathematics, angles);
+    FactorSplit lhs = cache ? cache->targetFactors(left)
+        : splitConstantFactor(left, variable, builtins, mathematics, angles);
     FactorSplit rhs = splitConstantFactor(right, variable, builtins, mathematics, angles);
     if (isZero(rhs.constant))
         return std::nullopt;
@@ -492,7 +577,7 @@ struct FactorSplit final {
     if (!isOne(lhs.constant) || !isOne(rhs.constant)) {
         if (const auto dependentRatio = proportionalFactor(
                 lhs.dependent, rhs.dependent, variable,
-                builtins, mathematics, angles)) {
+                builtins, mathematics, angles, cache)) {
             return multiply(builtins, mathematics, angles,
                 {std::move(constantRatio), *dependentRatio});
         }
@@ -507,6 +592,11 @@ class PrimitiveIdentityProof final {
 public:
     explicit PrimitiveIdentityProof(const evaluation::BuiltinRegistry& builtins)
         : builtins_(builtins) {}
+
+    [[nodiscard]] bool zero(const Expr& value) {
+        const auto fraction=parse(value);
+        return fraction && fraction->numerator.isZero();
+    }
 
     [[nodiscard]] std::optional<Rational> factor(const Expr& target, const Expr& reference) {
         const auto lhs = parse(target);
@@ -730,13 +820,14 @@ private:
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
+    const mathematics::AngleSemantics& angles,
+    PrimitiveVerificationCache* cache = nullptr) {
     try {
         candidate = simplify(std::move(candidate), builtins, mathematics, angles);
         Expr derivative = differentiateExpression(candidate, variable, builtins, mathematics, angles);
         auto ratio = proportionalFactor(
-            integrand, derivative, variable, builtins, mathematics, angles);
-        if (!ratio && isHead(candidate, builtins, BuiltinId::Exp)) {
+            integrand, derivative, variable, builtins, mathematics, angles, cache);
+        if (!ratio) {
             evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
             if (const auto exactRatio = PrimitiveIdentityProof{builtins}.factor(integrand, derivative))
                 ratio = rational(*exactRatio);
@@ -827,6 +918,8 @@ private:
     const Expr one = integer(1);
     const Expr two = integer(2);
 
+    // u u'は函数族によらずu^2の導函数で検証できる。
+    candidates.push_back(power(builtins, mathematics, angles, u, two));
     candidates.push_back(unary(BuiltinId::Log));
     candidates.push_back(unary(BuiltinId::Exp));
     candidates.push_back(unary(BuiltinId::Sin));
@@ -1100,19 +1193,52 @@ private:
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
+    PrimitiveVerificationCache cache{variable, builtins, mathematics, angles};
     for (const Expr& u : dependentSubexpressions(integrand, variable, builtins)) {
         // まずsubexpression自身を原始函数候補としてDで検証する。
         // Gamma*DigammaやBetaのlogarithmic derivativeなど，既にDが知る函数族を
         // integrate側へ個別に二重登録せず再利用できる。
         if (auto result = verifiedScaledPrimitive(
-                integrand, u, variable, builtins, mathematics, angles))
+                integrand, u, variable, builtins, mathematics, angles, &cache))
             return result;
 
         for (Expr candidate : primitiveTemplates(u, builtins, mathematics, angles)) {
             if (auto result = verifiedScaledPrimitive(
                     integrand, std::move(candidate), variable,
-                    builtins, mathematics, angles))
+                    builtins, mathematics, angles, &cache))
                 return result;
+        }
+    }
+    return std::nullopt;
+}
+
+// 入力に現れない積・商も，少数の函数部分式から生成してDで照合する。
+// 算術恒等式の検証は局所primitiveの共通定義域上で行う。
+[[nodiscard]] std::optional<Expr> tryGeneratedDifferentialPrimitive(
+    const Expr& source, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics, const mathematics::AngleSemantics& angles) {
+    if (!containsHead(source,builtins,BuiltinId::Add)
+        && !containsHead(source,builtins,BuiltinId::Subtract)) return std::nullopt;
+    std::vector<Expr> atoms{Expr{variable}};
+    for (const auto& node:dependentSubexpressions(source,variable,builtins)) {
+        if (!node.isCall() || atoms.size()==9) continue;
+        const auto* definition=builtins.find(node.asCall().head);
+        if (!definition || definition->id==BuiltinId::Add || definition->id==BuiltinId::Subtract
+            || definition->id==BuiltinId::Multiply || definition->id==BuiltinId::Divide
+            || definition->id==BuiltinId::Negate || definition->id==BuiltinId::Power
+            || definition->id==BuiltinId::Derivative || definition->id==BuiltinId::SymbolicIntegral
+            || definition->id==BuiltinId::Cases) continue;
+        if (std::find(atoms.begin(),atoms.end(),node)==atoms.end()) atoms.push_back(node);
+    }
+    std::size_t attempts=0;
+    for (std::size_t i=0;i<atoms.size();++i) for (std::size_t j=i+1;j<atoms.size();++j) {
+        for (const auto& candidate:{multiply(builtins,mathematics,angles,{atoms[i],atoms[j]}),
+                divide(builtins,mathematics,angles,atoms[i],atoms[j]),
+                divide(builtins,mathematics,angles,atoms[j],atoms[i])}) {
+            if (++attempts>48) return std::nullopt;
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+            if (auto result=verifiedScaledPrimitive(source,candidate,variable,builtins,mathematics,angles)) return result;
         }
     }
     return std::nullopt;
@@ -3245,54 +3371,29 @@ struct TrigArgument final {
 }
 
 struct EllipticTrigKernel final {
-    Expr parameter;
-    Expr sourceArgument;
+    Expr parameter;Expr sourceArgument;Expr rootScale=integer(1);bool cosine=false;
 };
 
 [[nodiscard]] std::optional<EllipticTrigKernel> matchOneMinusParameterSinSquared(
-    const Expr& expression,
-    const expression::Symbol& variable,
-    const evaluation::BuiltinRegistry& builtins) {
-    if (!isHead(expression, builtins, BuiltinId::Subtract)
-        || expression.asCall().arguments.size() != 2
-        || !isOne(expression.asCall().arguments[0]))
-        return std::nullopt;
-
-    const Expr& term = expression.asCall().arguments[1];
-    std::vector<std::pair<Expr, Expr>> candidates;
-    if (isHead(term, builtins, BuiltinId::Multiply)
-        && term.asCall().arguments.size() == 2) {
-        const auto& factors = term.asCall().arguments;
-        candidates.emplace_back(factors[0], factors[1]);
-        candidates.emplace_back(factors[1], factors[0]);
+    const Expr& expression,const expression::Symbol& variable,const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,const mathematics::AngleSemantics& angles) {
+    if ((!isHead(expression,builtins,BuiltinId::Add) && !isHead(expression,builtins,BuiltinId::Subtract)) || expression.asCall().arguments.size()!=2) return std::nullopt;
+    const auto& terms=expression.asCall().arguments;Expr constant=integer(0);std::optional<EllipticTrigKernel> result;
+    for (std::size_t i=0;i<terms.size();++i) {
+        const auto term=isHead(expression,builtins,BuiltinId::Subtract) && i==1 ? negate(builtins,mathematics,angles,terms[i]):terms[i];
+        if (!containsVariable(term,variable)) {constant=add(builtins,mathematics,angles,{constant,term});continue;}
+        const auto split=splitConstantFactor(term,variable,builtins,mathematics,angles);
+        if (result || !isHead(split.dependent,builtins,BuiltinId::Power) || split.dependent.asCall().arguments.size()!=2) return std::nullopt;
+        const auto& args=split.dependent.asCall().arguments;
+        if (args[1]!=integer(2) || (!isHead(args[0],builtins,BuiltinId::Sin) && !isHead(args[0],builtins,BuiltinId::Cos)) || args[0].asCall().arguments.size()!=1) return std::nullopt;
+        result=EllipticTrigKernel{negate(builtins,mathematics,angles,split.constant),args[0].asCall().arguments[0],integer(1),isHead(args[0],builtins,BuiltinId::Cos)};
     }
-    else if (isHead(term, builtins, BuiltinId::Divide)
-        && term.asCall().arguments.size() == 2
-        && !containsVariable(term.asCall().arguments[1], variable)) {
-        candidates.emplace_back(
-            Expr::call(builtins.symbol(BuiltinId::Divide), {
-                integer(1), term.asCall().arguments[1]}),
-            term.asCall().arguments[0]);
-    }
-    else {
-        candidates.emplace_back(integer(1), term);
-    }
-
-    for (const auto& [parameter, sinePower] : candidates) {
-        if (containsVariable(parameter, variable)
-            || !isHead(sinePower, builtins, BuiltinId::Power)
-            || sinePower.asCall().arguments.size() != 2)
-            continue;
-        const auto exponent = expression::exact::realRational(sinePower.asCall().arguments[1]);
-        if (!exponent || *exponent != Rational{BigInt{2}})
-            continue;
-        const Expr& sine = sinePower.asCall().arguments[0];
-        if (!isHead(sine, builtins, BuiltinId::Sin)
-            || sine.asCall().arguments.size() != 1)
-            continue;
-        return EllipticTrigKernel{parameter, sine.asCall().arguments[0]};
-    }
-    return std::nullopt;
+    if (!result) return std::nullopt;
+    if (isOne(constant)) return result;
+    const mathematics::AssumptionSet scaleAssumptions;
+    const mathematics::KnowledgeContext scaleKnowledge{builtins,mathematics,scaleAssumptions};
+    if (scaleKnowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,constant,integer(0)))!=mathematics::TruthValue::True) return std::nullopt;
+    result->parameter=divide(builtins,mathematics,angles,result->parameter,constant);result->rootScale=call(builtins,BuiltinId::Sqrt,{constant});return result;
 }
 
 [[nodiscard]] std::optional<Expr> integrateEllipticTrigKernel(
@@ -3310,7 +3411,7 @@ struct EllipticTrigKernel final {
         && expression.asCall().arguments.size() == 1) {
         target = BuiltinId::EllipticE;
         radicand = &expression.asCall().arguments[0];
-        matched = matchOneMinusParameterSinSquared(*radicand, variable, builtins);
+        matched = matchOneMinusParameterSinSquared(*radicand, variable, builtins, mathematics, angles);
     }
     else if (isHead(expression, builtins, BuiltinId::Divide)
         && expression.asCall().arguments.size() == 2
@@ -3320,7 +3421,7 @@ struct EllipticTrigKernel final {
             && denominator.asCall().arguments.size() == 1) {
             target = BuiltinId::EllipticF;
             radicand = &denominator.asCall().arguments[0];
-            matched = matchOneMinusParameterSinSquared(*radicand, variable, builtins);
+            matched = matchOneMinusParameterSinSquared(*radicand, variable, builtins, mathematics, angles);
         }
         else if (isHead(denominator, builtins, BuiltinId::Multiply)) {
             const auto& factors = denominator.asCall().arguments;
@@ -3331,10 +3432,10 @@ struct EllipticTrigKernel final {
                         || root.asCall().arguments.size() != 1)
                         continue;
                     auto mKernel = matchOneMinusParameterSinSquared(
-                        root.asCall().arguments[0], variable, builtins);
+                        root.asCall().arguments[0], variable, builtins, mathematics, angles);
                     auto nKernel = matchOneMinusParameterSinSquared(
-                        factors[1 - rootIndex], variable, builtins);
-                    if (mKernel && nKernel
+                        factors[1 - rootIndex], variable, builtins, mathematics, angles);
+                    if (mKernel && nKernel && isOne(nKernel->rootScale) && mKernel->cosine==nKernel->cosine
                         && mKernel->sourceArgument == nKernel->sourceArgument) {
                         target = BuiltinId::EllipticPi;
                         matched = std::move(mKernel);
@@ -3357,11 +3458,13 @@ struct EllipticTrigKernel final {
     Expr amplitude = isOne(info.scale)
         ? info.argument
         : multiply(builtins, mathematics, angles, {info.scale, info.argument});
+    if (matched->cosine) amplitude=add(builtins,mathematics,angles,{amplitude,divide(builtins,mathematics,angles,pi(mathematics),integer(2))});
     Expr primitive = target == BuiltinId::EllipticPi
         ? call(builtins, target, {
             std::move(characteristic), std::move(amplitude), matched->parameter})
         : call(builtins, target, {std::move(amplitude), matched->parameter});
     return multiply(builtins, mathematics, angles, {
+        target==BuiltinId::EllipticE ? matched->rootScale:divide(builtins,mathematics,angles,integer(1),matched->rootScale),
         std::move(info.inverseScale),
         divide(builtins, mathematics, angles, std::move(primitive), std::move(du))});
 }
@@ -3972,35 +4075,21 @@ struct OnePlusMonomialInfo final {
         return std::nullopt;
 
     const Expr& logarithmArgument = arguments[0].asCall().arguments[0];
-    Rational beta{BigInt{0}};
-    std::uint64_t degree = 0;
-    if (const auto binomial = exactOnePlusMonomial(
-            logarithmArgument, variable, builtins, mathematics, angles)) {
-        beta = binomial->beta;
-        degree = binomial->degree;
+    Expr beta=integer(0);std::uint64_t degree=0;
+    if (const auto direct=exactOnePlusMonomial(logarithmArgument,variable,builtins,mathematics,angles)) {
+        beta=rational(direct->beta);degree=direct->degree;
+    } else {
+        const auto monomial=toExpressionPolynomial(logarithmArgument,variable,builtins,mathematics,angles,{4096,4096});
+        if (!monomial || monomial->degree()==0 || !isOne(monomial->coefficient(0))) return std::nullopt;
+        degree=static_cast<std::uint64_t>(monomial->degree());
+        for (std::size_t i=1;i<degree;++i) if (!isZero(monomial->coefficient(i))) return std::nullopt;
+        beta=monomial->coefficient(degree);
     }
-    else {
-        const auto polynomial = toRationalPolynomial(
-            logarithmArgument, variable, builtins,
-            PolynomialConversionOptions{4096, 4096});
-        if (!polynomial || polynomial->degree() < 1
-            || polynomial->coefficient(0) != Rational{BigInt{1}})
-            return std::nullopt;
-        const std::size_t polynomialDegree = polynomial->degree();
-        for (std::size_t i = 1; i < polynomialDegree; ++i)
-            if (!polynomial->coefficient(i).isZero())
-                return std::nullopt;
-        beta = polynomial->coefficient(polynomialDegree);
-        if (beta.isZero())
-            return std::nullopt;
-        degree = static_cast<std::uint64_t>(polynomialDegree);
-    }
-
     const BigInt degreeInteger = BigInt::fromUnsigned(degree);
     Expr xPower = power(builtins, mathematics, angles,
         Expr{variable}, Expr{Number{degreeInteger}});
     Expr z = multiply(builtins, mathematics, angles, {
-        rational(-beta), std::move(xPower)});
+        negate(builtins,mathematics,angles,beta), std::move(xPower)});
     Expr dilogarithm = call(builtins, BuiltinId::Polylog, {
         integer(2), std::move(z)});
     return divide(builtins, mathematics, angles,
@@ -4669,7 +4758,8 @@ struct PowerLikeFactor final {
         return std::nullopt;
     const auto& factors = expression.asCall().arguments;
     for (std::size_t i = 0; i < factors.size(); ++i) {
-        if (!isHead(factors[i], builtins, BuiltinId::Add)
+        if ((!isHead(factors[i], builtins, BuiltinId::Add)
+                && !isHead(factors[i], builtins, BuiltinId::Subtract))
             || factors[i].asCall().arguments.size() > 8)
             continue;
 
@@ -4681,7 +4771,10 @@ struct PowerLikeFactor final {
             expandedTerms.push_back(multiply(
                 builtins, mathematics, angles, std::move(product)));
         }
-        Expr expanded = add(builtins, mathematics, angles, std::move(expandedTerms));
+        // 差の符号を保って分配する。1-sin[x]^2も和と同じ線形性を使える。
+        Expr expanded = simplify(
+            Expr::rebuildCall(factors[i].asCall(), std::move(expandedTerms)),
+            builtins, mathematics, angles);
         Expr primitive = integrateCore(
             expanded, variable, builtins, mathematics, angles, depth + 1);
         if (!isHead(primitive, builtins, BuiltinId::SymbolicIntegral))
@@ -4884,15 +4977,36 @@ struct RationalFunctionForm final {
     const auto* definition = builtins.find(expression.asCall().head);
     if (!definition)
         return std::nullopt;
-    if ((definition->id == BuiltinId::Sin || definition->id == BuiltinId::Cos)
+    if ((definition->id == BuiltinId::Sin || definition->id == BuiltinId::Cos
+            || definition->id == BuiltinId::Tan || definition->id == BuiltinId::Cot
+            || definition->id == BuiltinId::Sec || definition->id == BuiltinId::Csc)
         && expression.asCall().arguments.size() == 1) {
         const Expr& source = expression.asCall().arguments[0];
         TrigArgument info = trigArgument(source, builtins, mathematics, angles);
         const auto unit = explicitAngleUnit(source, builtins);
+        std::int64_t harmonic = 1;
         if (commonRawArgument) {
-            if (*commonRawArgument != info.argument || *commonScale != info.scale
-                || commonUnit != unit)
+            // 明示単位と同じ既定単位は，実効尺度が等しければ同一の位相である。
+            if (*commonScale != info.scale)
                 return std::nullopt;
+            if (*commonRawArgument != info.argument) {
+                // 倍角拡張は実有理係数の一次位相に限定する。
+                // 複素位相の定積分を，枝・区間の証明なしに新しく評価しない。
+                const auto affine = toExpressionPolynomial(*commonRawArgument, variable,
+                    builtins, mathematics, angles, PolynomialConversionOptions{1, 8});
+                if (!affine || affine->degree() != 1
+                    || !expression::exact::realRational(affine->coefficient(0))
+                    || !expression::exact::realRational(affine->coefficient(1)))
+                    return std::nullopt;
+                const auto ratio = PrimitiveIdentityProof{builtins}.factor(
+                    info.argument, *commonRawArgument);
+                if (!ratio || !ratio->isInteger() || ratio->isZero()
+                    || ratio->numerator().abs() > BigInt{8})
+                    return std::nullopt;
+                harmonic = ratio->numerator().isNegative()
+                    ? -static_cast<std::int64_t>(*numeric::tryToUint64(ratio->numerator().abs()))
+                    : static_cast<std::int64_t>(*numeric::tryToUint64(ratio->numerator()));
+            }
         }
         else {
             commonRawArgument = info.argument;
@@ -4904,11 +5018,30 @@ struct RationalFunctionForm final {
         Expr t{variable};
         Expr t2 = power(builtins, mathematics, angles, t, integer(2));
         Expr denominator = add(builtins, mathematics, angles, {integer(1), t2});
-        if (definition->id == BuiltinId::Sin)
-            return divide(builtins, mathematics, angles,
-                multiply(builtins, mathematics, angles, {integer(2), t}), denominator);
-        return divide(builtins, mathematics, angles,
+        Expr sine = divide(builtins, mathematics, angles,
+            multiply(builtins, mathematics, angles, {integer(2), t}), denominator);
+        Expr cosine = divide(builtins, mathematics, angles,
             subtract(builtins, mathematics, angles, integer(1), t2), denominator);
+        const Expr firstSine = sine, firstCosine = cosine;
+        for (std::int64_t n = 1; n < (harmonic < 0 ? -harmonic : harmonic); ++n) {
+            Expr nextSine = add(builtins, mathematics, angles, {
+                multiply(builtins, mathematics, angles, {sine, firstCosine}),
+                multiply(builtins, mathematics, angles, {cosine, firstSine})});
+            cosine = subtract(builtins, mathematics, angles,
+                multiply(builtins, mathematics, angles, {cosine, firstCosine}),
+                multiply(builtins, mathematics, angles, {sine, firstSine}));
+            sine = std::move(nextSine);
+        }
+        if (harmonic < 0) sine = negate(builtins, mathematics, angles, std::move(sine));
+        switch (definition->id) {
+        case BuiltinId::Sin: return sine;
+        case BuiltinId::Cos: return cosine;
+        case BuiltinId::Tan: return divide(builtins, mathematics, angles, sine, cosine);
+        case BuiltinId::Cot: return divide(builtins, mathematics, angles, cosine, sine);
+        case BuiltinId::Sec: return divide(builtins, mathematics, angles, integer(1), cosine);
+        case BuiltinId::Csc: return divide(builtins, mathematics, angles, integer(1), sine);
+        default: return std::nullopt;
+        }
     }
 
     switch (definition->id) {
@@ -4942,6 +5075,557 @@ struct RationalFunctionForm final {
         builtins, mathematics, angles);
 }
 
+struct RationalTrigPhase final {
+    Expr source;
+    Expr raw;
+    Expr scale;
+    std::optional<mathematics::AngleUnit> unit;
+};
+
+[[nodiscard]] std::optional<RationalTrigPhase> rationalTrigPhase(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    std::optional<RationalTrigPhase> result;
+    bool compatible = true;
+    std::size_t nodes = 0;
+    const auto visit = [&](auto&& self, const Expr& value) -> void {
+        if (!compatible || ++nodes > 128) { compatible = false; return; }
+        if (!value.isCall()) return;
+        const auto* definition = builtins.find(value.asCall().head);
+        if (!definition) { compatible = false; return; }
+        const auto id = definition->id;
+        if ((id == BuiltinId::Sin || id == BuiltinId::Cos || id == BuiltinId::Tan
+                || id == BuiltinId::Cot || id == BuiltinId::Sec || id == BuiltinId::Csc)
+            && value.asCall().arguments.size() == 1
+            && containsVariable(value, variable)) {
+            const auto& source = value.asCall().arguments[0];
+            const auto info = trigArgument(source, builtins, mathematics, angles);
+            const auto unit = explicitAngleUnit(source, builtins);
+            if (!result) result = RationalTrigPhase{source, info.argument, info.scale, unit};
+            else {
+                if (info.scale != result->scale) {
+                    compatible = false; return;
+                }
+                if (info.argument != result->raw) {
+                    const auto ratio = PrimitiveIdentityProof{builtins}.factor(info.argument, result->raw);
+                    if (!ratio || ratio->isZero()) { compatible = false; return; }
+                    // 比p/qの分母qで共通位相を細分化する。2xと3xにもxを構成できる。
+                    if (ratio->denominator() > BigInt{16}) { compatible = false; return; }
+                    if (ratio->denominator() != BigInt{1}) {
+                        Expr raw = divide(builtins, mathematics, angles, result->raw,
+                            rational(Rational{ratio->denominator()}));
+                        Expr phaseSource = raw;
+                        if (unit) phaseSource = call(builtins, BuiltinId::UnitApplied, {raw,
+                            Expr{std::string{*unit == mathematics::AngleUnit::Degree ? "Deg"
+                                : (*unit == mathematics::AngleUnit::Gradian ? "Grad" : "Rad")}}});
+                        result = RationalTrigPhase{std::move(phaseSource), std::move(raw), info.scale, unit};
+                    }
+                }
+            }
+            return;
+        }
+        for (const auto& argument : value.asCall().arguments) self(self, argument);
+    };
+    visit(visit, expression);
+    return compatible ? result : std::nullopt;
+}
+
+// 半角表示は証明にだけ用いる。短い候補を元の三角函数で返し，
+// theta=(2k+1)Pi等で半角座標だけが発散する余分な不定点を持ち込まない。
+[[nodiscard]] std::optional<Expr> tryRationalTrigPrimitive(
+    const Expr& integrand, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, bool forParts = false) {
+    const auto phase = rationalTrigPhase(integrand, variable, builtins, mathematics, angles);
+    if (!phase) return std::nullopt;
+    const Expr rawRate = differentiateExpression(phase->raw, variable, builtins, mathematics, angles);
+    const Expr rate = multiply(builtins, mathematics, angles, {phase->scale, rawRate});
+    if (containsVariable(rate, variable) || !provablyNonZero(rate, builtins, mathematics))
+        return std::nullopt;
+    const auto rationalize = [&](const Expr& value) -> std::optional<Expr> {
+        std::optional<Expr> raw = phase->raw, scale = phase->scale;
+        auto unit = phase->unit;
+        bool sawTrig = false;
+        auto rewritten = rewriteWeierstrassRational(value, variable, builtins, mathematics,
+            angles, raw, scale, unit, sawTrig);
+        if (!rewritten) return std::nullopt;
+        // 有理係数の場合は次数を抑えてから恒等式を証明する。
+        if (auto normalized = normalizeRationalFunction(*rewritten, variable,
+                builtins, mathematics, angles)) return normalized;
+        return rewritten;
+    };
+    const auto target = rationalize(integrand);
+    if (!target) return std::nullopt;
+    const Expr sine = call(builtins, BuiltinId::Sin, {phase->source});
+    const Expr cosine = call(builtins, BuiltinId::Cos, {phase->source});
+    const Expr tangent = call(builtins, BuiltinId::Tan, {phase->source});
+    const Expr cotangent = call(builtins, BuiltinId::Cot, {phase->source});
+    const auto scaled = [&](Expr value) { return divide(builtins, mathematics, angles, value, rate); };
+    const auto prove = [&](const std::vector<Expr>& candidates) -> std::optional<Expr> {
+        std::vector<Expr> derivatives;
+        for (const auto& candidate : candidates) {
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+            auto derivative = rationalize(differentiateExpression(candidate, variable,
+                builtins, mathematics, angles));
+            if (!derivative) return std::nullopt;
+            if (const auto ratio = PrimitiveIdentityProof{builtins}.factor(*target, *derivative))
+                return multiply(builtins, mathematics, angles, {rational(*ratio), candidate});
+            derivatives.push_back(std::move(*derivative));
+        }
+        if (candidates.size() < 2) return std::nullopt;
+        const auto coefficients = PrimitiveIdentityProof{builtins}.combination(*target, derivatives);
+        if (!coefficients) return std::nullopt;
+        std::vector<Expr> terms;
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            if (!(*coefficients)[i].isZero())
+                terms.push_back(multiply(builtins, mathematics, angles,
+                    {rational((*coefficients)[i]), candidates[i]}));
+        return add(builtins, mathematics, angles, std::move(terms));
+    };
+    for (const auto& candidate : {tangent, cotangent,
+            call(builtins, BuiltinId::Log, {tangent}),
+            call(builtins, BuiltinId::Log, {sine}), call(builtins, BuiltinId::Log, {cosine})})
+        if (auto result = prove({scaled(candidate)})) return result;
+    if (auto result = prove({divide(builtins, mathematics, angles, phase->raw, rawRate),
+            scaled(tangent), scaled(cotangent)})) return result;
+    for (const auto& function : {sine, cosine}) {
+        for (const auto sign : {-1, 1}) {
+            Expr denominator = add(builtins, mathematics, angles, {integer(1),
+                multiply(builtins, mathematics, angles, {integer(sign), function})});
+            // 同じ分母を保つ商は，1+sin(theta)等の正則点でsec-tanより安全である。
+            Expr numerator = function == sine ? cosine : sine;
+            if (function == sine || forParts)
+                if (auto result = prove({scaled(divide(builtins, mathematics, angles,
+                        numerator, denominator))})) return result;
+            if (auto result = prove({scaled(call(builtins, BuiltinId::Log, {denominator}))}))
+                return result;
+        }
+    }
+    for (std::int64_t n = 1; n <= 6; ++n)
+        for (const auto& function : {cosine, sine})
+            if (auto result = prove({scaled(power(builtins, mathematics, angles,
+                    function, integer(-n)))})) return result;
+    // 係数を固定せず，入力中の一次三角式のlogとsin/cosの有限線形空間を調べる。
+    for (const auto& node : dependentSubexpressions(integrand, variable, builtins)) {
+        if (!isHead(node, builtins, BuiltinId::Add) && !isHead(node, builtins, BuiltinId::Subtract))
+            continue;
+        const auto& arguments = node.asCall().arguments;
+        if (arguments.size() != 2) continue;
+        const Expr* function = nullptr;
+        if (!containsVariable(arguments[0], variable)) function = &arguments[1];
+        else if (!containsVariable(arguments[1], variable)) function = &arguments[0];
+        if (!function) continue;
+        const FactorSplit split = splitConstantFactor(*function, variable, builtins, mathematics, angles);
+        if (split.dependent != sine && split.dependent != cosine && split.dependent != tangent)
+            continue;
+        Expr logarithm = scaled(call(builtins, BuiltinId::Log, {node}));
+        if (auto result = prove({logarithm})) return result;
+        if (split.dependent == sine || split.dependent == cosine)
+            if (auto result = prove({scaled(split.dependent), logarithm})) return result;
+    }
+    return std::nullopt;
+}
+
+// 置換した根号以外に変数が残る場合は，明示した逆写像だけを用いる。
+// 根号の積や入れ子の冪を大域的に平坦化しない。
+[[nodiscard]] std::optional<Expr> rewriteRationalRoot(
+    const Expr& expression, const Expr& root, const expression::Symbol& variable,
+    const std::optional<Expr>& inverse,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (expression == root) return Expr{variable};
+    if (!containsVariable(expression, variable)) return expression;
+    if (expression.isSymbol()) return inverse;
+    if (!expression.isCall()) return std::nullopt;
+    const auto* definition = builtins.find(expression.asCall().head);
+    if (!definition) return std::nullopt;
+    switch (definition->id) {
+    case BuiltinId::Add: case BuiltinId::Subtract: case BuiltinId::Negate:
+    case BuiltinId::Multiply: case BuiltinId::Divide: case BuiltinId::Power: break;
+    default: return std::nullopt;
+    }
+    std::vector<Expr> arguments;
+    for (const auto& argument : expression.asCall().arguments) {
+        auto rewritten = rewriteRationalRoot(argument, root, variable, inverse,
+            builtins, mathematics, angles);
+        if (!rewritten) return std::nullopt;
+        arguments.push_back(std::move(*rewritten));
+    }
+    return simplify(Expr::rebuildCall(expression.asCall(), std::move(arguments)),
+        builtins, mathematics, angles);
+}
+
+[[nodiscard]] std::optional<Rational> principalMonomialExponent(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (expression.isSymbol() && expression.asSymbol().sameIdentity(variable))
+        return Rational{BigInt{1}};
+    if (isHead(expression, builtins, BuiltinId::Sqrt)
+        && expression.asCall().arguments.size() == 1
+        && expression.asCall().arguments[0] == Expr{variable})
+        return Rational{BigInt{1}, BigInt{2}};
+    if (isHead(expression, builtins, BuiltinId::Power)
+        && expression.asCall().arguments.size() == 2
+        && expression.asCall().arguments[0] == Expr{variable})
+        return expression::exact::realRational(expression.asCall().arguments[1]);
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<Expr> tryBranchPreservingRootSubstitution(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (!isHead(expression, builtins, BuiltinId::Divide)
+        || expression.asCall().arguments.size() != 2) return std::nullopt;
+    const auto& arguments = expression.asCall().arguments;
+    const FactorSplit numerator = splitConstantFactor(arguments[0], variable,
+        builtins, mathematics, angles);
+    const auto p = principalMonomialExponent(numerator.dependent, variable, builtins);
+    if (!p) return std::nullopt;
+    for (const auto& root : dependentSubexpressions(arguments[1], variable, builtins)) {
+        if (!isHead(root, builtins, BuiltinId::Power) || root.asCall().arguments.size() != 2)
+            continue;
+        const auto& powerArguments = root.asCall().arguments;
+        const auto m = principalMonomialExponent(powerArguments[0], variable, builtins);
+        const auto q = expression::exact::realRational(powerArguments[1]);
+        if (!m || !m->isInteger() || *m <= Rational{BigInt{1}}
+            || !q || *q <= Rational{BigInt{0}} || q->isInteger()) continue;
+        const Rational alpha = *m * *q;
+        const Rational k = (*p + Rational{BigInt{1}}) / alpha;
+        if (!k.isInteger() || k <= Rational{BigInt{0}} || k > Rational{BigInt{8}}) continue;
+        auto denominator = rewriteRationalRoot(arguments[1], root, variable, std::nullopt,
+            builtins, mathematics, angles);
+        if (!denominator) continue;
+        const auto form = toRationalFunctionForm(*denominator, variable, builtins);
+        if (!form) continue;
+        Expr transformed = divide(builtins, mathematics, angles,
+            power(builtins, mathematics, angles, Expr{variable}, rational(k - Rational{BigInt{1}})),
+            *denominator);
+        if (auto normalized = normalizeRationalFunction(transformed, variable,
+                builtins, mathematics, angles)) transformed = *normalized;
+        Expr primitive = integrateCore(transformed, variable, builtins, mathematics, angles, depth + 1);
+        if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) continue;
+        // u=(x^m)^q, u'=alpha*u/x。
+        // C=x*x^p/u^k は p+1=alpha*k により，各許容枝で局所定数となる。
+        // x^p dx=(C/alpha)u^(k-1)du は元のprincipal Powerを保った恒等式である。
+        const bool extendZero = *p >= Rational{BigInt{0}}
+            && !form->numerator.coefficient(0).isZero()
+            && !form->denominator.coefficient(0).isZero();
+        if (extendZero) {
+            const Expr atZero = simplify(substituteSymbol(primitive, variable, integer(0)),
+                builtins, mathematics, angles);
+            primitive = subtract(builtins, mathematics, angles, primitive, atZero);
+        }
+        Expr coefficient = divide(builtins, mathematics, angles,
+            multiply(builtins, mathematics, angles, {Expr{variable}, numerator.dependent}),
+            power(builtins, mathematics, angles, root, rational(k)));
+        Expr result = multiply(builtins, mathematics, angles, {
+            divide(builtins, mathematics, angles, numerator.constant, rational(alpha)),
+            coefficient, substituteSymbol(primitive, variable, root)});
+        if (extendZero)
+            result = detail::makeCases(builtins, {
+                detail::makeCaseBranch(builtins, integer(0),
+                    call(builtins, BuiltinId::Equal, {Expr{variable}, integer(0)})),
+                detail::makeCaseBranch(builtins, std::move(result))});
+        return result;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<Expr> tryAffineCbrtSubstitution(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (!containsHead(expression, builtins, BuiltinId::Cbrt)) return std::nullopt;
+    for (const auto& root : dependentSubexpressions(expression, variable, builtins)) {
+        if (!isHead(root, builtins, BuiltinId::Cbrt) || root.asCall().arguments.size() != 1)
+            continue;
+        const Expr& radicand = root.asCall().arguments[0];
+        const auto polynomial = toExpressionPolynomial(radicand, variable, builtins,
+            mathematics, angles, PolynomialConversionOptions{1, 8});
+        if (!polynomial || polynomial->degree() != 1) continue;
+        const Expr slope = polynomial->coefficient(1), offset = polynomial->coefficient(0);
+        if (!provablyNonZero(slope, builtins, mathematics)) continue;
+        Expr inverse = divide(builtins, mathematics, angles,
+            subtract(builtins, mathematics, angles,
+                power(builtins, mathematics, angles, Expr{variable}, integer(3)), offset), slope);
+        auto rewritten = rewriteRationalRoot(expression, root, variable, inverse,
+            builtins, mathematics, angles);
+        if (!rewritten) continue;
+        Expr transformed = multiply(builtins, mathematics, angles, {*rewritten,
+            divide(builtins, mathematics, angles,
+                multiply(builtins, mathematics, angles, {integer(3),
+                    power(builtins, mathematics, angles, Expr{variable}, integer(2))}), slope)});
+        const auto normalized = normalizeRationalFunction(transformed, variable,
+            builtins, mathematics, angles);
+        if (!normalized) continue;
+        const Expr primitive = integrateCore(*normalized, variable, builtins, mathematics, angles, depth + 1);
+        if (!containsHead(primitive, builtins, BuiltinId::SymbolicIntegral))
+            // cbrt(q)^3=q は実負軸を含めて成立する。元の被積分函数は変更しない。
+            return simplify(substituteSymbol(primitive, variable, root), builtins, mathematics, angles);
+    }
+    return std::nullopt;
+}
+
+// 同一一次式のprincipalな有理冪を，共通分母Lとt=base^(1/L)で有理化する。
+// (x^m)^qや実三乗根はここで平坦化せず，既存の枝を保持する経路へ残す。
+[[nodiscard]] std::optional<Expr> tryCommonRationalPowerSubstitution(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    std::optional<Expr> base;
+    BigInt commonDenominator{1};
+    bool compatible = true;
+    const auto scan = [&](auto&& self, const Expr& value) -> void {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (!compatible || !containsVariable(value, variable)) return;
+        if (value == Expr{variable}) return;
+        if (!value.isCall()) { compatible = false; return; }
+        const auto* definition = builtins.find(value.asCall().head);
+        if (!definition) { compatible = false; return; }
+        const auto& arguments = value.asCall().arguments;
+        std::optional<Rational> exponent;
+        if (definition->id == BuiltinId::Sqrt && arguments.size() == 1)
+            exponent = Rational{BigInt{1}, BigInt{2}};
+        else if (definition->id == BuiltinId::Power && arguments.size() == 2)
+            exponent = expression::exact::realRational(arguments[1]);
+        if (exponent && !exponent->isInteger()) {
+            const auto affine = toRationalPolynomial(arguments[0], variable, builtins, {1, 8});
+            if (!affine || affine->degree() != 1 || affine->coefficient(1).isZero()
+                || (base && *base != arguments[0])) { compatible = false; return; }
+            base = arguments[0];
+            commonDenominator = numeric::lcm(commonDenominator, exponent->denominator());
+            if (commonDenominator > BigInt{32}) compatible = false;
+            return;
+        }
+        if (definition->id != BuiltinId::Add && definition->id != BuiltinId::Subtract
+            && definition->id != BuiltinId::Negate && definition->id != BuiltinId::Multiply
+            && definition->id != BuiltinId::Divide
+            && !(definition->id == BuiltinId::Power && exponent && exponent->isInteger())) {
+            compatible = false; return;
+        }
+        for (const Expr& argument : arguments) self(self, argument);
+    };
+    scan(scan, expression);
+    // L=2は既存の平方根経路へ任せ，同じ候補を繰り返さない。
+    if (!compatible || !base || commonDenominator <= BigInt{2}) return std::nullopt;
+    const auto affine = toRationalPolynomial(*base, variable, builtins, {1, 8});
+    if (!affine) return std::nullopt;
+    const Expr t{variable};
+    const Expr tToL = power(builtins, mathematics, angles, t, rational(Rational{commonDenominator}));
+    const Expr inverse = divide(builtins, mathematics, angles,
+        subtract(builtins, mathematics, angles, tToL, rational(affine->coefficient(0))),
+        rational(affine->coefficient(1)));
+    const auto rewrite = [&](auto&& self, const Expr& value) -> std::optional<Expr> {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (!containsVariable(value, variable)) return value;
+        if (value == *base) return tToL;
+        if (value == Expr{variable}) return inverse;
+        if (!value.isCall()) return std::nullopt;
+        const auto* definition = builtins.find(value.asCall().head);
+        const auto& arguments = value.asCall().arguments;
+        if (!definition) return std::nullopt;
+        std::optional<Rational> exponent;
+        if (definition->id == BuiltinId::Sqrt && arguments.size() == 1)
+            exponent = Rational{BigInt{1}, BigInt{2}};
+        else if (definition->id == BuiltinId::Power && arguments.size() == 2)
+            exponent = expression::exact::realRational(arguments[1]);
+        if (exponent && arguments[0] == *base) {
+            const Rational scaled = *exponent * Rational{commonDenominator};
+            if (!scaled.isInteger() || scaled.numerator().abs() > BigInt{32}) return std::nullopt;
+            return power(builtins, mathematics, angles, t, rational(scaled));
+        }
+        std::vector<Expr> rewritten;
+        for (const Expr& argument : arguments) {
+            auto part = self(self, argument);
+            if (!part) return std::nullopt;
+            rewritten.push_back(std::move(*part));
+        }
+        return simplify(Expr::rebuildCall(value.asCall(), std::move(rewritten)), builtins, mathematics, angles);
+    };
+    const auto rewritten = rewrite(rewrite, expression);
+    if (!rewritten) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+    Expr transformed = multiply(builtins, mathematics, angles, {*rewritten,
+        rational(Rational{commonDenominator} / affine->coefficient(1)),
+        power(builtins, mathematics, angles, t, rational(Rational{commonDenominator - BigInt{1}}))});
+    const auto normalized = normalizeRationalFunction(transformed, variable, builtins, mathematics, angles);
+    if (!normalized) return std::nullopt;
+    Expr primitive = integrateCore(*normalized, variable, builtins, mathematics, angles, depth + 1);
+    if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+    const Expr root = power(builtins, mathematics, angles, *base,
+        rational(Rational{BigInt{1}, commonDenominator}));
+    return simplify(substituteSymbol(primitive, variable, root), builtins, mathematics, angles);
+}
+
+[[nodiscard]] std::optional<Expr> tryTangentSubstitution(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    const auto phase = rationalTrigPhase(expression, variable, builtins, mathematics, angles);
+    if (!phase) return std::nullopt;
+    const bool cotangent = containsHead(expression, builtins, BuiltinId::Cot)
+        && !containsHead(expression, builtins, BuiltinId::Tan);
+    const auto coordinateHead = cotangent ? BuiltinId::Cot : BuiltinId::Tan;
+    const Expr t{variable};
+    const Expr onePlusSquare = add(builtins, mathematics, angles,
+        {integer(1), power(builtins, mathematics, angles, t, integer(2))});
+    const auto samePhase = [&](const Expr& source) {
+        const auto info = trigArgument(source, builtins, mathematics, angles);
+        return info.argument == phase->raw && info.scale == phase->scale;
+    };
+    const auto rewrite = [&](auto&& self, const Expr& value) -> std::optional<Expr> {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (!containsVariable(value, variable)) return value;
+        if (!value.isCall()) return std::nullopt;
+        const auto* definition = builtins.find(value.asCall().head);
+        if (!definition) return std::nullopt;
+        const auto& arguments = value.asCall().arguments;
+        if ((definition->id == BuiltinId::Tan || definition->id == BuiltinId::Cot)
+            && arguments.size() == 1 && samePhase(arguments[0]))
+            return definition->id == coordinateHead ? t
+                : divide(builtins, mathematics, angles, integer(1), t);
+        if (definition->id == BuiltinId::Power && arguments.size() == 2
+            && arguments[0].isCall() && arguments[0].asCall().arguments.size() == 1) {
+            const auto exponent = expression::exact::realRational(arguments[1]);
+            const auto* trig = builtins.find(arguments[0].asCall().head);
+            if (exponent && exponent->isInteger() && (exponent->numerator() % BigInt{2}).isZero()
+                && trig && samePhase(arguments[0].asCall().arguments[0])) {
+                std::optional<Expr> square;
+                switch (trig->id) {
+                case BuiltinId::Sin: square = divide(builtins, mathematics, angles,
+                    cotangent ? integer(1) : power(builtins, mathematics, angles, t, integer(2)), onePlusSquare); break;
+                case BuiltinId::Cos: square = divide(builtins, mathematics, angles,
+                    cotangent ? power(builtins, mathematics, angles, t, integer(2)) : integer(1), onePlusSquare); break;
+                case BuiltinId::Sec: square = cotangent ? divide(builtins, mathematics, angles, onePlusSquare,
+                    power(builtins, mathematics, angles, t, integer(2))) : onePlusSquare; break;
+                case BuiltinId::Csc: square = cotangent ? onePlusSquare : divide(builtins, mathematics, angles,
+                    onePlusSquare, power(builtins, mathematics, angles, t, integer(2))); break;
+                default: break;
+                }
+                if (square) return power(builtins, mathematics, angles, *square,
+                    rational(*exponent / Rational{BigInt{2}}));
+            }
+        }
+        if (definition->id != BuiltinId::Add && definition->id != BuiltinId::Subtract
+            && definition->id != BuiltinId::Negate && definition->id != BuiltinId::Multiply
+            && definition->id != BuiltinId::Divide && definition->id != BuiltinId::Power)
+            return std::nullopt;
+        if (definition->id == BuiltinId::Power && (arguments.size() != 2
+            || !expression::exact::realRational(arguments[1])
+            || !expression::exact::realRational(arguments[1])->isInteger())) return std::nullopt;
+        std::vector<Expr> rewritten;
+        for (const Expr& argument : arguments) {
+            auto part = self(self, argument);
+            if (!part) return std::nullopt;
+            rewritten.push_back(std::move(*part));
+        }
+        return simplify(Expr::rebuildCall(value.asCall(), std::move(rewritten)), builtins, mathematics, angles);
+    };
+    const auto rewritten = rewrite(rewrite, expression);
+    if (!rewritten) return std::nullopt;
+    Expr rate = multiply(builtins, mathematics, angles, {phase->scale,
+        differentiateExpression(phase->raw, variable, builtins, mathematics, angles)});
+    if (containsVariable(rate, variable) || !provablyNonZero(rate, builtins, mathematics)) return std::nullopt;
+    const auto normalized = normalizeRationalFunction(divide(builtins, mathematics, angles,
+        cotangent ? negate(builtins, mathematics, angles, *rewritten) : *rewritten, onePlusSquare),
+        variable, builtins, mathematics, angles);
+    if (!normalized) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+    Expr primitive = integrateCore(*normalized, variable, builtins, mathematics, angles, depth + 1);
+    if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+    // atan(tan(theta))は区間を跨ぐと飛ぶ。同じ局所導函数を持つ位相を選び，
+    // 元のtanの極を消した大域的な定義域拡張は主張しない。
+    const auto unwrap = [&](auto&& self, const Expr& value) -> Expr {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        if (isHead(value, builtins, BuiltinId::Atan) && value.asCall().arguments.size() == 1
+            && value.asCall().arguments[0] == t)
+            return multiply(builtins, mathematics, angles,
+                {integer(cotangent ? -1 : 1), inverseAngleScale(builtins, mathematics, angles), phase->scale, phase->raw});
+        if (value == t) return call(builtins, coordinateHead, {phase->source});
+        if (!value.isCall()) return value;
+        std::vector<Expr> arguments;
+        for (const Expr& argument : value.asCall().arguments) arguments.push_back(self(self, argument));
+        return Expr::rebuildCall(value.asCall(), std::move(arguments));
+    };
+    primitive = unwrap(unwrap, primitive);
+    return divide(builtins, mathematics, angles, primitive, rate);
+}
+
+[[nodiscard]] std::optional<Expr> tryTrigPolynomialParts(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    Expr polynomialPart = integer(1), trigPart = integer(1);
+    if (isHead(expression, builtins, BuiltinId::Divide)
+        && expression.asCall().arguments.size() == 2) {
+        polynomialPart = expression.asCall().arguments[0];
+        trigPart = divide(builtins, mathematics, angles, integer(1), expression.asCall().arguments[1]);
+    } else if (isHead(expression, builtins, BuiltinId::Multiply)) {
+        std::vector<Expr> polynomialFactors, trigFactors;
+        for (const auto& factor : expression.asCall().arguments) {
+            if (toExpressionPolynomial(factor, variable, builtins, mathematics, angles,
+                    PolynomialConversionOptions{1, 16})) polynomialFactors.push_back(factor);
+            else trigFactors.push_back(factor);
+        }
+        polynomialPart = multiply(builtins, mathematics, angles, std::move(polynomialFactors));
+        trigPart = multiply(builtins, mathematics, angles, std::move(trigFactors));
+    } else return std::nullopt;
+    const auto polynomial = toExpressionPolynomial(polynomialPart, variable, builtins,
+        mathematics, angles, PolynomialConversionOptions{1, 16});
+    if (!polynomial || polynomial->degree() != 1
+        || !rationalTrigPhase(trigPart, variable, builtins, mathematics, angles)) return std::nullopt;
+    auto primitive = tryRationalTrigPrimitive(trigPart, variable, builtins, mathematics, angles, true);
+    if (!primitive) return std::nullopt;
+    const Expr remainder = integrateCore(multiply(builtins, mathematics, angles,
+        {polynomial->coefficient(1), *primitive}), variable, builtins, mathematics, angles, depth + 1);
+    if (containsHead(remainder, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+    return subtract(builtins, mathematics, angles,
+        multiply(builtins, mathematics, angles, {polynomialPart, *primitive}), remainder);
+}
+
+[[nodiscard]] std::optional<Expr> tryDistributeTrigQuotient(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (!isHead(expression, builtins, BuiltinId::Divide)
+        || expression.asCall().arguments.size() != 2) return std::nullopt;
+    const auto& arguments = expression.asCall().arguments;
+    if ((!isHead(arguments[0], builtins, BuiltinId::Add)
+            && !isHead(arguments[0], builtins, BuiltinId::Subtract))
+        || arguments[0].asCall().arguments.size() > 8
+        || !rationalTrigPhase(arguments[1], variable, builtins, mathematics, angles))
+        return std::nullopt;
+    std::vector<Expr> primitives;
+    for (const auto& term : arguments[0].asCall().arguments) {
+        std::vector<Expr> factors = isHead(arguments[1], builtins, BuiltinId::Multiply)
+            ? arguments[1].asCall().arguments : std::vector<Expr>{arguments[1]};
+        Expr numerator = term;
+        const auto found = std::find(factors.begin(), factors.end(), term);
+        if (found != factors.end()) {
+            // 線形性を適用した積分候補だけで同一因子を消す。大域Simplifierは変更しない。
+            numerator = integer(1); factors.erase(found);
+        }
+        Expr primitive = integrateCore(divide(builtins, mathematics, angles, numerator,
+            multiply(builtins, mathematics, angles, std::move(factors))),
+            variable, builtins, mathematics, angles, depth + 1);
+        if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+        primitives.push_back(std::move(primitive));
+    }
+    return simplify(Expr::rebuildCall(arguments[0].asCall(), std::move(primitives)),
+        builtins, mathematics, angles);
+}
+
 [[nodiscard]] std::optional<Expr> tryWeierstrassSubstitution(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -4949,9 +5633,11 @@ struct RationalFunctionForm final {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     std::size_t depth) {
-    std::optional<Expr> rawArgument;
-    std::optional<Expr> angleScale;
-    std::optional<mathematics::AngleUnit> explicitUnit;
+    const auto phase = rationalTrigPhase(expression, variable, builtins, mathematics, angles);
+    if (!phase) return std::nullopt;
+    std::optional<Expr> rawArgument = phase->raw;
+    std::optional<Expr> angleScale = phase->scale;
+    std::optional<mathematics::AngleUnit> explicitUnit = phase->unit;
     bool sawTrig = false;
     auto rewritten = rewriteWeierstrassRational(
         expression, variable, builtins, mathematics, angles,
@@ -4969,9 +5655,9 @@ struct RationalFunctionForm final {
         return std::nullopt;
 
     Expr t{variable};
+    // 角度尺度(Pi/180等)を有理函数の係数体へ混入させず，置換の外へ出す。
     Expr measure = divide(builtins, mathematics, angles, integer(2),
         multiply(builtins, mathematics, angles, {
-            thetaDerivative,
             add(builtins, mathematics, angles, {
                 integer(1), power(builtins, mathematics, angles, t, integer(2))})}));
     Expr rationalIntegrand = simplify(
@@ -4995,8 +5681,139 @@ struct RationalFunctionForm final {
             std::move(halfRaw), Expr{std::string{unitName}}});
     }
     Expr tangent = call(builtins, BuiltinId::Tan, {std::move(halfAngle)});
-    return simplify(
-        substituteSymbol(primitive, variable, tangent), builtins, mathematics, angles);
+    return divide(builtins, mathematics, angles,
+        substituteSymbol(primitive, variable, tangent), thetaDerivative);
+}
+
+// u=sin(theta)^2 / cos(theta)^2の有理式へ写す。u以外の変数依存が残れば不採用とする。
+[[nodiscard]] std::optional<Expr> rewriteTrigSquareRational(
+    const Expr& expression,
+    const Expr& square,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (expression == square)
+        return Expr{variable};
+    if (!containsVariable(expression, variable))
+        return expression;
+    if (!expression.isCall())
+        return std::nullopt;
+
+    const auto* definition = builtins.find(expression.asCall().head);
+    if (!definition)
+        return std::nullopt;
+    const auto& arguments = expression.asCall().arguments;
+    if (definition->id == BuiltinId::Power && arguments.size() == 2
+        && arguments[0] == square.asCall().arguments[0]) {
+        const auto exponent = expression::exact::realRational(arguments[1]);
+        if (exponent && exponent->isInteger()
+            && (exponent->numerator() % BigInt{2}).isZero()) {
+            return call(builtins, BuiltinId::Power, {
+                Expr{variable}, rational(*exponent / Rational{BigInt{2}})});
+        }
+    }
+    switch (definition->id) {
+    case BuiltinId::Add:
+    case BuiltinId::Subtract:
+    case BuiltinId::Negate:
+    case BuiltinId::Multiply:
+    case BuiltinId::Divide:
+    case BuiltinId::Power:
+        break;
+    default:
+        return std::nullopt;
+    }
+    std::vector<Expr> rewritten;
+    rewritten.reserve(arguments.size());
+    for (const Expr& argument : arguments) {
+        auto value = rewriteTrigSquareRational(argument, square, variable, builtins);
+        if (!value)
+            return std::nullopt;
+        rewritten.push_back(std::move(*value));
+    }
+    return Expr::rebuildCall(expression.asCall(), std::move(rewritten));
+}
+
+[[nodiscard]] std::optional<Expr> tryTrigSquareSubstitution(
+    const Expr& expression,
+    const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    std::size_t depth) {
+    std::vector<Expr> factors;
+    if (isHead(expression, builtins, BuiltinId::Multiply))
+        factors = expression.asCall().arguments;
+    else if (isHead(expression, builtins, BuiltinId::Divide)
+        && expression.asCall().arguments.size() == 2) {
+        const auto& arguments = expression.asCall().arguments;
+        if (isHead(arguments[0], builtins, BuiltinId::Multiply))
+            factors = arguments[0].asCall().arguments;
+        else
+            factors.push_back(arguments[0]);
+        factors.push_back(call(builtins, BuiltinId::Divide, {integer(1), arguments[1]}));
+    }
+    else
+        return std::nullopt;
+    if (std::none_of(factors.begin(), factors.end(), [&](const Expr& factor) {
+            return isHead(factor, builtins, BuiltinId::Sin);
+        }))
+        return std::nullopt;
+
+    // 定積分にも使うため，実変数上で実数となる位相に限定する。
+    // 複素位相ではcos(theta)^2の軌跡がLogのcutを跨ぎ，端点差だけでは枝を追えない。
+    mathematics::AssumptionSet realPath;
+    realPath.add(mathematics::elementOf(Expr{variable}, mathematics::NumericDomain::Real));
+    const mathematics::KnowledgeContext realKnowledge{builtins, mathematics, realPath};
+    for (const Expr& square : dependentSubexpressions(expression, variable, builtins)) {
+        if (!isHead(square, builtins, BuiltinId::Power)
+            || square.asCall().arguments.size() != 2
+            || expression::exact::realRational(square.asCall().arguments[1])
+                != std::optional{Rational{BigInt{2}}})
+            continue;
+        const Expr& base = square.asCall().arguments[0];
+        const bool sine = isHead(base, builtins, BuiltinId::Sin);
+        if ((!sine && !isHead(base, builtins, BuiltinId::Cos))
+            || base.asCall().arguments.size() != 1)
+            continue;
+        const Expr& source = base.asCall().arguments[0];
+        const TrigArgument info = trigArgument(source, builtins, mathematics, angles);
+        if (!realKnowledge.facts(info.argument).isProvablyReal())
+            continue;
+        Expr rawDerivative = differentiateExpression(
+            info.argument, variable, builtins, mathematics, angles);
+        if (containsVariable(rawDerivative, variable))
+            continue;
+        Expr rate = multiply(builtins, mathematics, angles, {info.scale, rawDerivative});
+        if (!provablyNonZero(rate, builtins, mathematics))
+            continue;
+        const Expr multiplier = simplify(call(builtins, BuiltinId::Sin, {
+            mathematics::scaledTrigArgumentForFrequency(source, 2, builtins)}),
+            builtins, mathematics, angles);
+        const auto found = std::find(factors.begin(), factors.end(), multiplier);
+        if (found == factors.end())
+            continue;
+
+        std::vector<Expr> remaining;
+        for (auto factor = factors.begin(); factor != factors.end(); ++factor)
+            if (factor != found)
+                remaining.push_back(*factor);
+        auto rewritten = rewriteTrigSquareRational(
+            multiply(builtins, mathematics, angles, std::move(remaining)),
+            square, variable, builtins);
+        if (!rewritten || !toRationalFunctionForm(*rewritten, variable, builtins))
+            continue;
+        Expr primitive = integrateCore(
+            *rewritten, variable, builtins, mathematics, angles, depth + 1);
+        if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral))
+            continue;
+        // d(sin(theta)^2)=theta' sin(2theta)，cosの平方では符号が反転する。
+        if (!sine)
+            rate = negate(builtins, mathematics, angles, std::move(rate));
+        return divide(builtins, mathematics, angles,
+            simplify(substituteSymbol(primitive, variable, square),
+                builtins, mathematics, angles), std::move(rate));
+    }
+    return std::nullopt;
 }
 
 [[nodiscard]] std::optional<Expr> integrateMonomialTimesLog(
@@ -5114,6 +5931,454 @@ struct RationalFunctionForm final {
     return multiply(builtins, mathematics, angles, {
         *exponential,
         divide(builtins, mathematics, angles, std::move(numerator), std::move(denominator))});
+}
+
+// Q'+a Q=Pを係数比較で解く。再帰探索をせず，各段で多項式次数が下がる。
+[[nodiscard]] RationalPolynomial exponentialPolynomialPrimitive(
+    const RationalPolynomial& polynomial, const Rational& rate) {
+    std::vector<Rational> coefficients(polynomial.degree() + 1, Rational{BigInt{0}});
+    for (std::size_t index = coefficients.size(); index-- > 0;) {
+        const Rational derivative = index < polynomial.degree()
+            ? Rational{BigInt::fromUnsigned(index + 1)} * coefficients[index + 1]
+            : Rational{BigInt{0}};
+        coefficients[index] = (polynomial.coefficient(index) - derivative) / rate;
+    }
+    return RationalPolynomial{std::move(coefficients)};
+}
+
+// P(x) Exp(a x+b) Log(c x+d)。Logの主値を合成・分解せず，元の枝を保持する。
+[[nodiscard]] std::optional<Expr> tryExponentialLogProduct(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (!isHead(expression, builtins, BuiltinId::Multiply)) return std::nullopt;
+    const Expr* exponential = nullptr;
+    const Expr* logarithm = nullptr;
+    std::vector<Expr> factors;
+    for (const auto& factor : expression.asCall().arguments) {
+        if (isHead(factor, builtins, BuiltinId::Exp) && factor.asCall().arguments.size() == 1) {
+            if (exponential) return std::nullopt;
+            exponential = &factor;
+        }
+        else if (isHead(factor, builtins, BuiltinId::Log) && factor.asCall().arguments.size() == 1) {
+            if (logarithm) return std::nullopt;
+            logarithm = &factor;
+        }
+        else factors.push_back(factor);
+    }
+    if (!exponential || !logarithm) return std::nullopt;
+    const auto exponent = toRationalPolynomial(exponential->asCall().arguments[0], variable, builtins, {1, 8});
+    const auto logArgument = toRationalPolynomial(logarithm->asCall().arguments[0], variable, builtins, {1, 8});
+    const auto polynomial = toRationalPolynomial(
+        multiply(builtins, mathematics, angles, std::move(factors)), variable, builtins, {64, 256});
+    if (!exponent || exponent->degree() != 1 || !logArgument || logArgument->degree() != 1 || !polynomial)
+        return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate, polynomial->degree() + 1);
+    const Rational a = exponent->coefficient(1);
+    const Rational root = -logArgument->coefficient(0) / logArgument->coefficient(1);
+    const auto q = exponentialPolynomialPrimitive(*polynomial, a);
+    // Q/(x-root)=T+Q(root)/(x-root)をsynthetic divisionで厳密に構成する。
+    std::vector<Rational> quotient(q.degree(), Rational{BigInt{0}});
+    Rational remainder = q.coefficient(q.degree());
+    for (std::size_t index = q.degree(); index > 0; --index) {
+        quotient[index - 1] = remainder;
+        remainder = q.coefficient(index - 1) + root * remainder;
+    }
+    const auto t = exponentialPolynomialPrimitive(RationalPolynomial{std::move(quotient)}, a);
+    Expr polynomialPart = subtract(builtins, mathematics, angles,
+        multiply(builtins, mathematics, angles, {polynomialToExpandedExpr(q, variable, builtins), *logarithm}),
+        polynomialToExpandedExpr(t, variable, builtins));
+    Expr result = multiply(builtins, mathematics, angles, {*exponential, std::move(polynomialPart)});
+    if (!remainder.isZero()) {
+        Expr eiArgument = multiply(builtins, mathematics, angles, {
+            rational(a), subtract(builtins, mathematics, angles, Expr{variable}, rational(root))});
+        Expr eiTerm = multiply(builtins, mathematics, angles, {
+            rational(remainder), call(builtins, BuiltinId::Exp, {rational(evaluatePolynomial(*exponent, root))}),
+            call(builtins, BuiltinId::ExponentialIntegralEi, {std::move(eiArgument)})});
+        result = subtract(builtins, mathematics, angles, std::move(result), std::move(eiTerm));
+    }
+    return result;
+}
+
+// P Exp(a x^2+b x+c)=D(Q Exp(...))+r Exp(...)。残る定数momentだけをerfで積分する。
+[[nodiscard]] std::optional<Expr> tryGaussianMoments(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const Expr* exponential = nullptr;
+    std::vector<Expr> factors;
+    if (isHead(expression, builtins, BuiltinId::Exp)) exponential = &expression;
+    else if (isHead(expression, builtins, BuiltinId::Multiply)) {
+        for (const auto& factor : expression.asCall().arguments) {
+            if (isHead(factor, builtins, BuiltinId::Exp)) {
+                if (exponential) return std::nullopt;
+                exponential = &factor;
+            }
+            else factors.push_back(factor);
+        }
+    }
+    if (!exponential || exponential->asCall().arguments.size() != 1) return std::nullopt;
+    const auto exponent = toRationalPolynomial(exponential->asCall().arguments[0], variable, builtins, {2, 16});
+    const auto polynomial = toRationalPolynomial(
+        multiply(builtins, mathematics, angles, std::move(factors)), variable, builtins, {256, 1024});
+    if (!exponent || exponent->degree() != 2 || !polynomial) return std::nullopt;
+    if (polynomial->degree() == 0 && exponent->coefficient(0).isZero() && exponent->coefficient(1).isZero())
+        return std::nullopt; // 純Exp(a x^2)の従来のpreferred formを維持する。
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate, polynomial->degree() + 1);
+    const Rational a = exponent->coefficient(2), b = exponent->coefficient(1);
+    std::vector<Rational> q(polynomial->degree(), Rational{BigInt{0}});
+    const auto coefficient = [&](std::size_t index) { return index < q.size() ? q[index] : Rational{BigInt{0}}; };
+    for (std::size_t index = polynomial->degree(); index > 0; --index)
+        q[index - 1] = (polynomial->coefficient(index) - b * coefficient(index)
+            - Rational{BigInt::fromUnsigned(index + 1)} * coefficient(index + 1)) / (Rational{BigInt{2}} * a);
+    const Rational remainder = polynomial->coefficient(0) - b * coefficient(0) - coefficient(1);
+    Expr result = multiply(builtins, mathematics, angles, {
+        *exponential, polynomialToExpandedExpr(RationalPolynomial{std::move(q)}, variable, builtins)});
+    if (!remainder.isZero()) {
+        // a>0の場合もsqrt(-a)を使う。同じentireなerfの式がerfiに相当する。
+        Expr root = call(builtins, BuiltinId::Sqrt, {rational(-a)});
+        Expr centered = add(builtins, mathematics, angles, {Expr{variable}, rational(b / (Rational{BigInt{2}} * a))});
+        Expr base = divide(builtins, mathematics, angles,
+            multiply(builtins, mathematics, angles, {
+                rational(remainder), call(builtins, BuiltinId::Exp, {
+                    rational(exponent->coefficient(0) - b * b / (Rational{BigInt{4}} * a))}),
+                call(builtins, BuiltinId::Sqrt, {pi(mathematics)}),
+                call(builtins, BuiltinId::Erf, {
+                    multiply(builtins, mathematics, angles, {root, std::move(centered)})})}),
+            multiply(builtins, mathematics, angles, {integer(2), root}));
+        result = add(builtins, mathematics, angles, {std::move(result), std::move(base)});
+    }
+    return result;
+}
+
+// 小さいexact係数式だけをNumberへ戻す。近似値，記号，特殊函数は
+// この経路へ入れず，元の係数体・定義域を保った記号的な漸化式を使う。
+[[nodiscard]] std::optional<Number> exactMixedCoefficient(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins) {
+    std::size_t nodes = 0;
+    const auto evaluate = [&](auto&& self, const Expr& value, std::size_t depth) -> std::optional<Number> {
+        if (++nodes > 256 || depth > 24) return std::nullopt;
+        if (value.isNumber()) return value.asNumber();
+        if (!value.isCall()) return std::nullopt;
+        const auto* definition = builtins.find(value.asCall().head);
+        if (!definition) return std::nullopt;
+        const auto& args = value.asCall().arguments;
+        if (definition->id == BuiltinId::Add || definition->id == BuiltinId::Multiply) {
+            Number result{BigInt{definition->id == BuiltinId::Add ? 0 : 1}};
+            for (const auto& child : args) {
+                const auto term = self(self, child, depth + 1); if (!term) return std::nullopt;
+                if (definition->id == BuiltinId::Add) result += *term; else result *= *term;
+            }
+            return result;
+        }
+        if (definition->id == BuiltinId::Negate && args.size() == 1) {
+            const auto term = self(self, args[0], depth + 1);
+            return term ? std::optional<Number>{-*term} : std::nullopt;
+        }
+        if (args.size() != 2) return std::nullopt;
+        if (definition->id == BuiltinId::Power) {
+            const auto exponent = expression::exact::realRational(args[1]);
+            if (!exponent || exponent->denominator() != BigInt{1}) return std::nullopt;
+            const auto order = numeric::tryToUint64(exponent->numerator().abs());
+            const auto base = self(self, args[0], depth + 1);
+            if (!order || *order > 64 || !base || (exponent->numerator().isNegative() && base->isZero()))
+                return std::nullopt;
+            Number result = numeric::integerPower(*base, *order);
+            return exponent->numerator().isNegative() ? Number{BigInt{1}} / result : result;
+        }
+        if (definition->id != BuiltinId::Subtract && definition->id != BuiltinId::Divide)
+            return std::nullopt;
+        const auto left = self(self, args[0], depth + 1), right = self(self, args[1], depth + 1);
+        if (!left || !right || (definition->id == BuiltinId::Divide && right->isZero())) return std::nullopt;
+        return definition->id == BuiltinId::Subtract ? *left - *right : *left / *right;
+    };
+    return evaluate(evaluate, expression, 0);
+}
+
+[[nodiscard]] ExpressionPolynomial exponentialPolynomialWithConstantRate(
+    const ExpressionPolynomial& polynomial, const Expr& rate,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    std::vector<Expr> q(polynomial.degree() + 1, integer(0));
+    if (const auto numericRate = exactMixedCoefficient(rate, builtins); numericRate && !numericRate->isZero()) {
+        std::vector<Number> coefficients;
+        for (const auto& coefficient : polynomial.coefficients()) {
+            const auto value = exactMixedCoefficient(coefficient, builtins);
+            if (!value) break;
+            coefficients.push_back(*value);
+        }
+        if (coefficients.size() == q.size()) {
+            for (std::size_t j = q.size(); j-- > 0;) {
+                evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+                const Number derivative = j + 1 < q.size()
+                    ? Number{BigInt::fromUnsigned(j + 1)} * q[j + 1].asNumber() : Number{BigInt{0}};
+                q[j] = Expr{(coefficients[j] - derivative) / *numericRate};
+            }
+            return ExpressionPolynomial{std::move(q)};
+        }
+    }
+    for (std::size_t j = q.size(); j-- > 0;) {
+        const Expr derivative = j + 1 < q.size() ? multiply(builtins, mathematics, angles,
+            {integer(BigInt::fromUnsigned(j + 1)), q[j + 1]}) : integer(0);
+        q[j] = divide(builtins, mathematics, angles,
+            subtract(builtins, mathematics, angles, polynomial.coefficient(j), derivative), rate);
+    }
+    return ExpressionPolynomial{std::move(q)};
+}
+
+// 複素定数係数も含む P Exp(phi) と P Exp(phi) Log(L) の局所原始函数。
+// phiは一次/二次，Log(L)付きの場合は一次まで。Ei/erfの既存意味を使う。
+[[nodiscard]] std::optional<Expr> mixedExponentialPolynomialPrimitive(
+    const ExpressionPolynomial& polynomial, const ExpressionPolynomial& exponent, const Expr* logarithm,
+    const expression::Symbol& variable, const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics, const mathematics::AngleSemantics& angles, std::size_t depth) {
+    const auto collected = [&](const ExpressionPolynomial& p) {
+        return expressionPolynomialToCollectedExpr(p, variable, builtins, mathematics, angles);
+    };
+    const auto sum = [&](std::vector<Expr> v) { return add(builtins, mathematics, angles, std::move(v)); };
+    const auto product = [&](std::vector<Expr> v) { return multiply(builtins, mathematics, angles, std::move(v)); };
+    const auto quotient = [&](Expr n, Expr d) { return divide(builtins, mathematics, angles, std::move(n), std::move(d)); };
+    const auto difference = [&](Expr l, Expr r) { return subtract(builtins, mathematics, angles, std::move(l), std::move(r)); };
+    const Expr exponential = call(builtins, BuiltinId::Exp, {collected(exponent)});
+    if (exponent.degree() <= 1) {
+        Expr rate = exponent.coefficient(1);
+        if (const auto exact = exactMixedCoefficient(rate, builtins)) rate = Expr{*exact};
+        if (isZero(rate)) {
+            Expr input = collected(polynomial);
+            if (logarithm) input = product({input, *logarithm});
+            Expr primitive = integrateCore(input, variable, builtins, mathematics, angles, depth + 1);
+            if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+            return product({exponential, std::move(primitive)});
+        }
+        if (!provablyNonZero(rate, builtins, mathematics)) return std::nullopt;
+        const auto q = exponentialPolynomialWithConstantRate(polynomial, rate, builtins, mathematics, angles);
+        if (!logarithm) return product({exponential, collected(q)});
+        const auto affine = toRationalPolynomial(logarithm->asCall().arguments[0], variable, builtins, {1, 8});
+        if (!affine || affine->degree() != 1) return std::nullopt;
+        const Rational root = -affine->coefficient(0) / affine->coefficient(1);
+        std::vector<Expr> divided(q.degree(), integer(0));
+        Expr remainder = q.coefficient(q.degree());
+        for (std::size_t j = q.degree(); j > 0; --j) {
+            divided[j - 1] = remainder;
+            remainder = sum({q.coefficient(j - 1), product({rational(root), remainder})});
+        }
+        const auto t = exponentialPolynomialWithConstantRate(ExpressionPolynomial{std::move(divided)},
+            rate, builtins, mathematics, angles);
+        Expr result = product({exponential, difference(product({collected(q), *logarithm}), collected(t))});
+        if (!isZero(remainder)) {
+            const Expr atRoot = sum({exponent.coefficient(0), product({rate, rational(root)})});
+            const Expr eiArgument = product({rate, difference(Expr{variable}, rational(root))});
+            result = difference(result, product({remainder, call(builtins, BuiltinId::Exp, {atRoot}),
+                call(builtins, BuiltinId::ExponentialIntegralEi, {eiArgument})}));
+        }
+        return result;
+    }
+    if (exponent.degree() != 2 || logarithm) return std::nullopt;
+    const Expr a = exponent.coefficient(2), b = exponent.coefficient(1);
+    if (!provablyNonZero(a, builtins, mathematics)) return std::nullopt;
+    std::vector<Expr> q(polynomial.degree(), integer(0));
+    const auto coefficient = [&](std::size_t j) { return j < q.size() ? q[j] : integer(0); };
+    for (std::size_t j = polynomial.degree(); j > 0; --j)
+        q[j - 1] = quotient(difference(polynomial.coefficient(j), sum({product({b, coefficient(j)}),
+            product({integer(BigInt::fromUnsigned(j + 1)), coefficient(j + 1)})})), product({integer(2), a}));
+    const Expr remainder = difference(polynomial.coefficient(0), sum({product({b, coefficient(0)}), coefficient(1)}));
+    Expr result = product({exponential, collected(ExpressionPolynomial{std::move(q)})});
+    if (!isZero(remainder)) {
+        const Expr root = call(builtins, BuiltinId::Sqrt, {negate(builtins, mathematics, angles, a)});
+        const Expr centered = sum({Expr{variable}, quotient(b, product({integer(2), a}))});
+        const Expr constant = difference(exponent.coefficient(0), quotient(
+            power(builtins, mathematics, angles, b, integer(2)), product({integer(4), a})));
+        result = sum({result, quotient(product({remainder, call(builtins, BuiltinId::Exp, {constant}),
+            call(builtins, BuiltinId::Sqrt, {pi(mathematics)}),
+            call(builtins, BuiltinId::Erf, {product({root, centered})})}), product({integer(2), root}))});
+    }
+    return result;
+}
+
+[[nodiscard]] std::optional<Expr> tryMixedExponentialLogTrig(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (depth >= maximumIntegrationDepth || !isHead(expression, builtins, BuiltinId::Multiply)) return std::nullopt;
+    const Expr* exponential = nullptr;
+    const Expr* logarithm = nullptr;
+    const Expr* trig = nullptr;
+    std::vector<Expr> factors;
+    for (const auto& factor : expression.asCall().arguments) {
+        if (isHead(factor, builtins, BuiltinId::Exp) && factor.asCall().arguments.size() == 1) {
+            if (exponential) return std::nullopt;
+            exponential = &factor;
+        }
+        else if (isHead(factor, builtins, BuiltinId::Log) && factor.asCall().arguments.size() == 1) {
+            if (logarithm) return std::nullopt;
+            logarithm = &factor;
+        }
+        else if ((isHead(factor, builtins, BuiltinId::Sin) || isHead(factor, builtins, BuiltinId::Cos))
+            && factor.asCall().arguments.size() == 1) {
+            if (trig) return std::nullopt;
+            trig = &factor;
+        }
+        else factors.push_back(factor);
+    }
+    if (!trig || (!exponential && !logarithm)) return std::nullopt;
+    const auto p = toExpressionPolynomial(multiply(builtins, mathematics, angles, std::move(factors)),
+        variable, builtins, mathematics, angles, {32, 128});
+    const auto phi = toExpressionPolynomial(exponential ? exponential->asCall().arguments[0] : integer(0),
+        variable, builtins, mathematics, angles, {2, 16});
+    const auto info = trigArgument(trig->asCall().arguments[0], builtins, mathematics, angles);
+    const Expr theta = multiply(builtins, mathematics, angles, {info.scale, info.argument});
+    const auto phase = toExpressionPolynomial(theta, variable, builtins, mathematics, angles, {1, 16});
+    if (!p || !phi || !phase || phase->degree() != 1) return std::nullopt;
+    if (logarithm) {
+        const auto l = toRationalPolynomial(logarithm->asCall().arguments[0], variable, builtins, {1, 8});
+        if (!l || l->degree() != 1 || phi->degree() > 1) return std::nullopt;
+    }
+    if (!logarithm && phi->degree() <= 1) {
+        const Expr denominator = add(builtins, mathematics, angles, {
+            power(builtins, mathematics, angles, phi->coefficient(1), integer(2)),
+            power(builtins, mathematics, angles, phase->coefficient(1), integer(2))});
+        if (!isZero(denominator)) return std::nullopt; // 非共鳴一次式は既存の実sin/cos表示を優先する。
+    }
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate, 2*(p->degree() + 1));
+    const Expr imaginary{Number::complex(numeric::RealNumber{BigInt{0}}, numeric::RealNumber{BigInt{1}})};
+    std::vector<Expr> terms;
+    for (const std::int64_t sign : {1, -1}) {
+        const Expr combined = add(builtins, mathematics, angles, {expressionPolynomialToCollectedExpr(*phi,
+            variable, builtins, mathematics, angles), multiply(builtins, mathematics, angles, {integer(sign), imaginary, theta})});
+        const auto exponent = toExpressionPolynomial(combined, variable, builtins, mathematics, angles, {2, 32});
+        if (!exponent) return std::nullopt;
+        auto primitive = mixedExponentialPolynomialPrimitive(*p, *exponent, logarithm,
+            variable, builtins, mathematics, angles, depth);
+        if (!primitive) return std::nullopt;
+        const Expr coefficient = isHead(*trig, builtins, BuiltinId::Cos) ? rational(Rational{BigInt{1}, BigInt{2}})
+            : divide(builtins, mathematics, angles, integer(sign), multiply(builtins, mathematics, angles, {integer(2), imaginary}));
+        terms.push_back(multiply(builtins, mathematics, angles, {coefficient, std::move(*primitive)}));
+    }
+    return add(builtins, mathematics, angles, std::move(terms));
+}
+
+// P Exp(u) sin(theta)/cos(theta)の循環型を，二つの多項式の係数比較で解く。
+[[nodiscard]] std::optional<Expr> tryPolynomialExponentialTrig(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (!isHead(expression, builtins, BuiltinId::Multiply)) return std::nullopt;
+    const Expr* exponential = nullptr;
+    const Expr* trig = nullptr;
+    std::vector<Expr> factors;
+    for (const auto& factor : expression.asCall().arguments) {
+        if (isHead(factor, builtins, BuiltinId::Exp) && factor.asCall().arguments.size() == 1) {
+            if (exponential) return std::nullopt;
+            exponential = &factor;
+        }
+        else if ((isHead(factor, builtins, BuiltinId::Sin) || isHead(factor, builtins, BuiltinId::Cos))
+            && factor.asCall().arguments.size() == 1) {
+            if (trig) return std::nullopt;
+            trig = &factor;
+        }
+        else factors.push_back(factor);
+    }
+    if (!exponential || !trig || factors.empty()) return std::nullopt;
+    const auto p = toExpressionPolynomial(multiply(builtins, mathematics, angles, std::move(factors)),
+        variable, builtins, mathematics, angles, {64, 256});
+    if (!p || p->degree() == 0) return std::nullopt;
+    Expr a = differentiateExpression(exponential->asCall().arguments[0], variable, builtins, mathematics, angles);
+    const auto info = trigArgument(trig->asCall().arguments[0], builtins, mathematics, angles);
+    Expr b = multiply(builtins, mathematics, angles, {
+        info.scale, differentiateExpression(info.argument, variable, builtins, mathematics, angles)});
+    if (containsVariable(a, variable) || containsVariable(b, variable)) return std::nullopt;
+    Expr denominator = add(builtins, mathematics, angles, {
+        power(builtins, mathematics, angles, a, integer(2)), power(builtins, mathematics, angles, b, integer(2))});
+    if (!provablyNonZero(denominator, builtins, mathematics)) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate, p->degree() + 1);
+    std::vector<Expr> sine(p->degree() + 2, integer(0)), cosine(p->degree() + 2, integer(0));
+    const bool sineSource = isHead(*trig, builtins, BuiltinId::Sin);
+    for (std::size_t index = p->degree() + 1; index-- > 0;) {
+        Expr s = subtract(builtins, mathematics, angles, sineSource ? p->coefficient(index) : integer(0),
+            multiply(builtins, mathematics, angles, {integer(static_cast<std::int64_t>(index + 1)), sine[index + 1]}));
+        Expr c = subtract(builtins, mathematics, angles, sineSource ? integer(0) : p->coefficient(index),
+            multiply(builtins, mathematics, angles, {integer(static_cast<std::int64_t>(index + 1)), cosine[index + 1]}));
+        sine[index] = divide(builtins, mathematics, angles, add(builtins, mathematics, angles, {
+            multiply(builtins, mathematics, angles, {a, s}), multiply(builtins, mathematics, angles, {b, c})}), denominator);
+        cosine[index] = divide(builtins, mathematics, angles, subtract(builtins, mathematics, angles,
+            multiply(builtins, mathematics, angles, {a, c}), multiply(builtins, mathematics, angles, {b, s})), denominator);
+    }
+    const auto assemble = [&](const std::vector<Expr>& coefficients, BuiltinId id) {
+        std::vector<Expr> terms;
+        for (std::size_t i = 0; i <= p->degree(); ++i)
+            if (!isZero(coefficients[i])) terms.push_back(multiply(builtins, mathematics, angles, {
+                coefficients[i], i == 0 ? integer(1)
+                    : power(builtins, mathematics, angles, Expr{variable}, integer(static_cast<std::int64_t>(i)))}));
+        return multiply(builtins, mathematics, angles, {
+            add(builtins, mathematics, angles, std::move(terms)), call(builtins, id, {trig->asCall().arguments[0]})});
+    };
+    return multiply(builtins, mathematics, angles, {*exponential, add(builtins, mathematics, angles, {
+        assemble(sine, BuiltinId::Sin), assemble(cosine, BuiltinId::Cos)})});
+}
+
+[[nodiscard]] std::optional<Expr> tryMixedTrigPolynomialProduct(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (depth >= maximumIntegrationDepth || !isHead(expression, builtins, BuiltinId::Multiply))
+        return std::nullopt;
+    std::vector<Expr> trigFactors, otherFactors;
+    for (const auto& factor : expression.asCall().arguments) {
+        const Expr* base = &factor;
+        if (isHead(factor, builtins, BuiltinId::Power) && factor.asCall().arguments.size() == 2)
+            base = &factor.asCall().arguments[0];
+        if ((isHead(*base, builtins, BuiltinId::Sin) || isHead(*base, builtins, BuiltinId::Cos))
+            && base->asCall().arguments.size() == 1) {
+            const auto info = trigArgument(base->asCall().arguments[0], builtins, mathematics, angles);
+            if (!toExpressionPolynomial(info.argument, variable, builtins, mathematics, angles, {1, 16}))
+                return std::nullopt;
+            // 明示・既定単位をRadへ揃えてから位相を加減する。
+            Expr normalized = call(builtins, isHead(*base, builtins, BuiltinId::Sin) ? BuiltinId::Sin : BuiltinId::Cos,
+                {call(builtins, BuiltinId::UnitApplied, {
+                    multiply(builtins, mathematics, angles, {info.scale, info.argument}), Expr{std::string{"Rad"}}})});
+            trigFactors.push_back(base == &factor ? std::move(normalized)
+                : call(builtins, BuiltinId::Power, {std::move(normalized), factor.asCall().arguments[1]}));
+        }
+        else otherFactors.push_back(factor);
+    }
+    if (trigFactors.size() < 2) return std::nullopt;
+    auto reduced = mathematics::reduceMixedTrigProduct(
+        call(builtins, BuiltinId::Multiply, std::move(trigFactors)), builtins, 64, 256);
+    if (!reduced) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate,
+        reduced->asCall().arguments.size());
+    Expr remainder = multiply(builtins, mathematics, angles, std::move(otherFactors));
+    const auto collectPhases = [&](auto&& self, const Expr& value) -> Expr {
+        if (!value.isCall()) return value;
+        if ((isHead(value, builtins, BuiltinId::Sin) || isHead(value, builtins, BuiltinId::Cos))
+            && value.asCall().arguments.size() == 1) {
+            const Expr& argument = value.asCall().arguments[0];
+            const bool unit = isHead(argument, builtins, BuiltinId::UnitApplied);
+            const Expr& raw = unit ? argument.asCall().arguments[0] : argument;
+            const auto affine = toExpressionPolynomial(raw, variable, builtins, mathematics, angles, {1, 32});
+            if (affine) {
+                Expr phase = expressionPolynomialToCollectedExpr(*affine, variable, builtins, mathematics, angles);
+                if (unit) phase = call(builtins, BuiltinId::UnitApplied, {std::move(phase), argument.asCall().arguments[1]});
+                return call(builtins, isHead(value, builtins, BuiltinId::Sin) ? BuiltinId::Sin : BuiltinId::Cos,
+                    {std::move(phase)});
+            }
+        }
+        std::vector<Expr> arguments;
+        for (const auto& argument : value.asCall().arguments) arguments.push_back(self(self, argument));
+        return Expr::rebuildCall(value.asCall(), std::move(arguments));
+    };
+    std::vector<Expr> primitives;
+    for (const auto& term : reduced->asCall().arguments) {
+        auto primitive = integrateCore(multiply(builtins, mathematics, angles, {collectPhases(collectPhases, term), remainder}),
+            variable, builtins, mathematics, angles, depth + 1);
+        if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+        primitives.push_back(std::move(primitive));
+    }
+    return add(builtins, mathematics, angles, std::move(primitives));
 }
 
 [[nodiscard]] std::optional<Expr> tryIntegrationByParts(
@@ -6061,8 +7326,10 @@ multiplyRischPrimitiveFractions(
 [[nodiscard]] std::optional<risch::QuadraticDifferentialElement> parseQuadraticElement(
     const Expr& expression, const RationalPolynomial& radicand, risch::QuadraticDifferentialField& field,
     const expression::Symbol& variable, const evaluation::BuiltinRegistry& builtins, std::size_t& nodes,
-    std::size_t depth = 0) {
+    std::size_t depth = 0, const Expr* constantRoot = nullptr) {
     if (++nodes > 512 || depth > 24) return std::nullopt;
+    if (constantRoot && expression == *constantRoot)
+        return risch::QuadraticDifferentialElement{{}, rischConstantFunction(Rational{BigInt{1}})};
     if (const auto rationalValue = toRischRationalFunction(expression, variable, builtins))
         return risch::QuadraticDifferentialElement{*rationalValue, {}};
     if (!expression.isCall()) return std::nullopt;
@@ -6076,7 +7343,7 @@ multiplyRischPrimitiveFractions(
         if (!polynomial || polynomial->coefficients() != radicand.coefficients()) return std::nullopt;
         return risch::QuadraticDifferentialElement{{}, rischConstantFunction(Rational{BigInt{1}})};
     }
-    const auto parse = [&](const Expr& value) { return parseQuadraticElement(value, radicand, field, variable, builtins, nodes, depth + 1); };
+    const auto parse = [&](const Expr& value) { return parseQuadraticElement(value, radicand, field, variable, builtins, nodes, depth + 1, constantRoot); };
     const auto checked = [](risch::QuadraticDifferentialElement value) -> std::optional<risch::QuadraticDifferentialElement> {
         if (!quadraticCoefficientWithinBudget(value.rationalPart) || !quadraticCoefficientWithinBudget(value.radicalPart)) return std::nullopt;
         return value;
@@ -6121,6 +7388,450 @@ multiplyRischPrimitiveFractions(
         return result;
     }
     return std::nullopt;
+}
+
+// Euler置換の定数体Q(s), s^2=k。変数を含む分母は共役ノルムへ移さない。
+class EulerConstantRationalIntegrator final {
+    struct Scalar { Rational real, radical; };
+    using Polynomial = std::vector<Scalar>;
+    struct Fraction { Polynomial numerator, denominator; };
+    struct Factor { Polynomial polynomial; std::size_t multiplicity; };
+public:
+    EulerConstantRationalIntegrator(Rational k, Expr atom, Expr root, const expression::Symbol& variable,
+        const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+        const mathematics::AngleSemantics& angles)
+        : k_(std::move(k)), atom_(std::move(atom)), root_(std::move(root)), variable_(variable),
+          builtins_(builtins), mathematics_(mathematics), angles_(angles) {}
+
+    [[nodiscard]] std::optional<Expr> integrate(const Expr& expression) {
+        auto input = parse(expression, 0);
+        if (!input || !valid_ || input->denominator.size() > 17) return std::nullopt;
+        auto [whole, remainder] = divide(input->numerator, input->denominator);
+        std::vector<Expr> terms;
+        for (std::size_t j = 0; j < whole.size(); ++j) if (!zero(whole[j]))
+            terms.push_back(product({scalar(scale(whole[j], Rational{BigInt{1}, BigInt::fromUnsigned(j + 1)})),
+                power(builtins_,mathematics_,angles_,Expr{variable_},integer(BigInt::fromUnsigned(j + 1)))}));
+        if (remainder.empty()) return sum(std::move(terms));
+        auto remaining = input->denominator;
+        std::vector<Factor> factors;
+        for (auto candidate : candidates_) {
+            if (candidate.size() < 2 || candidate.size() > 3) continue;
+            candidate = monic(std::move(candidate));
+            if (std::any_of(factors.begin(),factors.end(),[&](const Factor& f) { return equal(f.polynomial,candidate); })) continue;
+            std::size_t count = 0;
+            while (remaining.size() >= candidate.size()) {
+                auto [q,r] = divide(remaining,candidate);
+                if (!r.empty()) break;
+                remaining = std::move(q); ++count;
+            }
+            if (count) factors.push_back({std::move(candidate),count});
+        }
+        if (remaining.size() > 3) return std::nullopt;
+        if (remaining.size() > 1) factors.push_back({monic(remaining),1});
+        if (!valid_) return std::nullopt;
+        const std::size_t size = input->denominator.size() - 1;
+        struct Column { std::size_t factor, exponent, power; };
+        std::vector<Column> columns;
+        std::vector<std::vector<Scalar>> matrix(size,std::vector<Scalar>(size + 1));
+        for (std::size_t i = 0; i < factors.size(); ++i) {
+            Polynomial denominator{one()};
+            for (std::size_t p = 1; p <= factors[i].multiplicity; ++p) {
+                denominator = multiply(denominator,factors[i].polynomial);
+                const auto [basis, rest] = divide(input->denominator,denominator);
+                if (!rest.empty()) return std::nullopt;
+                for (std::size_t j = 0; j + 1 < factors[i].polynomial.size(); ++j) {
+                    if (columns.size() == size) return std::nullopt;
+                    for (std::size_t row = j; row < size; ++row)
+                        matrix[row][columns.size()] = coefficient(basis,row-j);
+                    columns.push_back({i,j,p});
+                }
+            }
+        }
+        if (columns.size() != size) return std::nullopt;
+        for (std::size_t row = 0; row < size; ++row) matrix[row][size] = coefficient(remainder,row);
+        for (std::size_t col = 0; col < size; ++col) {
+            std::size_t pivot = col;
+            while (pivot < size && zero(matrix[pivot][col])) ++pivot;
+            if (pivot == size) return std::nullopt;
+            std::swap(matrix[pivot],matrix[col]);
+            const auto inverse = invert(matrix[col][col]);
+            for (std::size_t j = col; j <= size; ++j) matrix[col][j] = times(matrix[col][j],inverse);
+            for (std::size_t row = 0; row < size; ++row) if (row != col && !zero(matrix[row][col])) {
+                const auto factor = matrix[row][col];
+                for (std::size_t j = col; j <= size; ++j)
+                    matrix[row][j] = minus(matrix[row][j],times(factor,matrix[col][j]));
+            }
+            if (!valid_) return std::nullopt;
+        }
+        // 行列の解からpartial fractionの恒等式をexactに再構成して照合する。
+        Polynomial verified;
+        for (std::size_t col = 0; col < size; ++col) {
+            const auto& descriptor = columns[col];
+            Polynomial denominator{one()};
+            for (std::size_t p = 0; p < descriptor.power; ++p)
+                denominator = multiply(denominator,factors[descriptor.factor].polynomial);
+            auto basis = divide(input->denominator,denominator).first;
+            basis.insert(basis.begin(),descriptor.exponent,Scalar{});
+            verified = add(verified,scaled(basis,matrix[col][size]));
+        }
+        if (!valid_ || !equal(verified,remainder)) return std::nullopt;
+        for (std::size_t col = 0; col < size; ++col) {
+            if (zero(matrix[col][size])) continue;
+            const auto& descriptor = columns[col];
+            auto primitive = partialPrimitive(factors[descriptor.factor].polynomial,descriptor.exponent,descriptor.power);
+            if (!primitive) return std::nullopt;
+            terms.push_back(product({scalar(matrix[col][size]),std::move(*primitive)}));
+        }
+        return valid_ ? std::optional<Expr>{sum(std::move(terms))} : std::nullopt;
+    }
+private:
+    static bool zero(const Scalar& a) { return a.real.isZero() && a.radical.isZero(); }
+    static Scalar one() { return {Rational{BigInt{1}}, {}}; }
+    static Scalar coefficient(const Polynomial& p,std::size_t i) { return i < p.size() ? p[i] : Scalar{}; }
+    static void trim(Polynomial& p) { while (!p.empty() && zero(p.back())) p.pop_back(); }
+    static bool equal(const Polynomial& a,const Polynomial& b) {
+        if (a.size()!=b.size()) return false;
+        for (std::size_t i=0;i<a.size();++i) if (a[i].real!=b[i].real || a[i].radical!=b[i].radical) return false;
+        return true;
+    }
+    Scalar checked(Scalar a) {
+        for (const Rational& r : {a.real,a.radical})
+            if (r.numerator().bitLength()>8192 || r.denominator().bitLength()>8192) valid_=false;
+        return a;
+    }
+    std::optional<int> realSign(const Scalar& a) const {
+        const auto sign=[](const Rational& r) {return r.isZero()?0:r.numerator().isNegative()?-1:1;};
+        if(a.radical.isZero()) return sign(a.real);
+        if(!(k_>Rational{BigInt{0}})) return std::nullopt;
+        if(a.real.isZero() || sign(a.real)==sign(a.radical)) return sign(a.radical);
+        return a.real*a.real>k_*a.radical*a.radical ? sign(a.real):sign(a.radical);
+    }
+    Scalar plus(const Scalar& a,const Scalar& b) { return checked({a.real+b.real,a.radical+b.radical}); }
+    Scalar minus(const Scalar& a,const Scalar& b) { return checked({a.real-b.real,a.radical-b.radical}); }
+    Scalar times(const Scalar& a,const Scalar& b) {
+        return checked({a.real*b.real+k_*a.radical*b.radical,a.real*b.radical+a.radical*b.real});
+    }
+    Scalar scale(const Scalar& a,const Rational& b) { return checked({a.real*b,a.radical*b}); }
+    Scalar invert(const Scalar& a) {
+        const Rational norm=a.real*a.real-k_*a.radical*a.radical;
+        if (norm.isZero()) { valid_=false; return {}; }
+        return checked({a.real/norm,-a.radical/norm});
+    }
+    Polynomial add(Polynomial a,const Polynomial& b) {
+        a.resize(std::max(a.size(),b.size()));
+        for (std::size_t j=0;j<b.size();++j) a[j]=plus(a[j],b[j]);
+        trim(a);return a;
+    }
+    Polynomial scaled(Polynomial a,const Scalar& c) {
+        for (auto& v:a) v=times(v,c);
+        trim(a);return a;
+    }
+    Polynomial multiply(const Polynomial& a,const Polynomial& b) {
+        if (a.empty() || b.empty()) return {};
+        if (a.size()+b.size()>34) { valid_=false;return {}; }
+        Polynomial p(a.size()+b.size()-1);
+        for (std::size_t i=0;i<a.size();++i) for (std::size_t j=0;j<b.size();++j) p[i+j]=plus(p[i+j],times(a[i],b[j]));
+        trim(p);return p;
+    }
+    std::pair<Polynomial,Polynomial> divide(Polynomial a,const Polynomial& b) {
+        trim(a);
+        if (b.empty()) { valid_=false;return {}; }
+        Polynomial q(a.size()>=b.size()?a.size()-b.size()+1:0);
+        const auto inverse=invert(b.back());
+        while (valid_ && !a.empty() && a.size()>=b.size()) {
+            const std::size_t shift=a.size()-b.size();const auto factor=times(a.back(),inverse);q[shift]=factor;
+            for (std::size_t j=0;j<b.size();++j) a[shift+j]=minus(a[shift+j],times(factor,b[j]));
+            trim(a);
+        }
+        trim(q);return {std::move(q),std::move(a)};
+    }
+    Polynomial monic(Polynomial p) { return p.empty()?p:scaled(p,invert(p.back())); }
+    std::optional<Fraction> normalize(Fraction f) {
+        if (!valid_ || f.denominator.empty()) return std::nullopt;
+        if (f.numerator.empty()) return Fraction{{},{one()}};
+        Polynomial a=f.numerator,b=f.denominator;
+        while (valid_ && !b.empty()) { auto r=divide(a,b).second;a=std::move(b);b=std::move(r); }
+        if (!valid_) return std::nullopt;
+        const auto gcd=monic(std::move(a));
+        f.numerator=divide(f.numerator,gcd).first;f.denominator=divide(f.denominator,gcd).first;
+        const auto inverse=invert(f.denominator.back());
+        f.numerator=scaled(std::move(f.numerator),inverse);f.denominator=scaled(std::move(f.denominator),inverse);
+        return valid_?std::optional<Fraction>{std::move(f)}:std::nullopt;
+    }
+    std::optional<Fraction> parse(const Expr& e,std::size_t depth) {
+        if (++nodes_>512 || depth>24 || !valid_) return std::nullopt;
+        if (e==atom_) return Fraction{{Scalar{{},Rational{BigInt{1}}}},{one()}};
+        if (const auto r=expression::exact::realRational(e)) {
+            Polynomial p{{*r,{}}};trim(p);return Fraction{std::move(p),{one()}};
+        }
+        if (e.isSymbol() && e.asSymbol().sameIdentity(variable_)) return Fraction{{Scalar{},one()},{one()}};
+        if (!e.isCall()) return std::nullopt;
+        const auto& args=e.asCall().arguments;
+        if (isHead(e,builtins_,BuiltinId::Negate) && args.size()==1) {
+            auto v=parse(args[0],depth+1);if(v) v->numerator=scaled(std::move(v->numerator),Scalar{Rational{BigInt{-1}},{}});return v;
+        }
+        if (isHead(e,builtins_,BuiltinId::Power) && args.size()==2) {
+            const auto n=expression::exact::realRational(args[1]);
+            if (!n || !n->isInteger() || n->numerator().abs()>BigInt{16}) return std::nullopt;
+            auto v=parse(args[0],depth+1);if(!v) return std::nullopt;
+            if (n->numerator().isNegative()) { candidates_.push_back(v->numerator);std::swap(v->numerator,v->denominator); }
+            Fraction result{{one()},{one()}};
+            const auto magnitude=*numeric::tryToUint64(n->numerator().abs());
+            for(std::uint64_t j=0;j<magnitude;++j) {
+                auto next=normalize({multiply(result.numerator,v->numerator),multiply(result.denominator,v->denominator)});
+                if(!next) return std::nullopt;
+                result=std::move(*next);
+            }
+            return result;
+        }
+        const bool plusHead=isHead(e,builtins_,BuiltinId::Add), productHead=isHead(e,builtins_,BuiltinId::Multiply);
+        const bool subtractHead=isHead(e,builtins_,BuiltinId::Subtract), divideHead=isHead(e,builtins_,BuiltinId::Divide);
+        if (!plusHead && !productHead && !subtractHead && !divideHead) return std::nullopt;
+        if ((subtractHead || divideHead) && args.size()!=2) return std::nullopt;
+        Fraction result{productHead?Polynomial{one()}:Polynomial{},{one()}};
+        for(std::size_t i=0;i<args.size();++i) {
+            auto v=parse(args[i],depth+1);if(!v) return std::nullopt;
+            if ((subtractHead || divideHead) && i==0) { result=std::move(*v);continue; }
+            if (divideHead) { candidates_.push_back(v->numerator);std::swap(v->numerator,v->denominator); }
+            Fraction next;
+            if (productHead || divideHead) next={multiply(result.numerator,v->numerator),multiply(result.denominator,v->denominator)};
+            else {
+                auto rhs=multiply(v->numerator,result.denominator);
+                if(subtractHead) rhs=scaled(std::move(rhs),Scalar{Rational{BigInt{-1}},{}});
+                next={add(multiply(result.numerator,v->denominator),rhs),multiply(result.denominator,v->denominator)};
+            }
+            auto normalized=normalize(std::move(next));if(!normalized) return std::nullopt;result=std::move(*normalized);
+        }
+        return result;
+    }
+    Expr product(std::vector<Expr> v) const { return mmcal::symbolic::multiply(builtins_,mathematics_,angles_,std::move(v)); }
+    Expr sum(std::vector<Expr> v) const { return mmcal::symbolic::add(builtins_,mathematics_,angles_,std::move(v)); }
+    Expr quotient(Expr a,Expr b) const { return mmcal::symbolic::divide(builtins_,mathematics_,angles_,std::move(a),std::move(b)); }
+    Expr scalar(const Scalar& s) const { return sum({rational(s.real),product({rational(s.radical),root_})}); }
+    Expr polynomial(const Polynomial& p) const {
+        std::vector<Expr> c;for(const auto& v:p)c.push_back(scalar(v));
+        return expressionPolynomialToCollectedExpr(ExpressionPolynomial{std::move(c)},variable_,builtins_,mathematics_,angles_);
+    }
+    std::optional<Expr> partialPrimitive(const Polynomial& f,std::size_t exponent,std::size_t p) {
+        const Expr value=polynomial(f);
+        const auto pow=[&](Expr base,std::int64_t n) {return power(builtins_,mathematics_,angles_,std::move(base),integer(n));};
+        if(f.size()==2) return p==1 ? quotient(call(builtins_,BuiltinId::Log,{value}),scalar(f[1]))
+            : quotient(pow(value,1-static_cast<std::int64_t>(p)),product({scalar(f[1]),integer(1-static_cast<std::int64_t>(p))}));
+        if(f.size()!=3 || exponent>1 || p>8) return std::nullopt;
+        const Scalar delta=minus(f[0],times(times(f[1],f[1]),invert(scale(f[2],Rational{BigInt{4}}))));
+        const Scalar discriminant=minus(times(f[1],f[1]),scale(times(f[2],f[0]),Rational{BigInt{4}}));
+        const Expr linear=sum({product({scalar(scale(f[2],Rational{BigInt{2}})),Expr{variable_}}),scalar(f[1])});
+        Expr inversePrimitive=integer(0);
+        if(zero(discriminant)) inversePrimitive=quotient(integer(-2),linear);
+        else if(const auto negativeDiscriminantSign=realSign(discriminant);negativeDiscriminantSign && *negativeDiscriminantSign<0) {
+            const Expr root=call(builtins_,BuiltinId::Sqrt,{scalar(scale(discriminant,Rational{BigInt{-1}}))});
+            inversePrimitive=quotient(product({integer(2),radiansPerInverseAngleUnit(builtins_,mathematics_,angles_),
+                call(builtins_,BuiltinId::Atan,{quotient(linear,root)})}),root);
+        }
+        else if(const auto positiveDiscriminantSign=realSign(discriminant);positiveDiscriminantSign && *positiveDiscriminantSign>0) {
+            const Expr root=call(builtins_,BuiltinId::Sqrt,{scalar(discriminant)});
+            inversePrimitive=quotient(product({integer(-2),call(builtins_,BuiltinId::Atanh,{quotient(linear,root)})}),root);
+        }
+        else {
+            const Expr root=call(builtins_,BuiltinId::Sqrt,{scalar(discriminant)});
+            inversePrimitive=quotient(call(builtins_,BuiltinId::Log,{quotient(
+                subtract(builtins_,mathematics_,angles_,linear,root),sum({linear,root}))}),root);
+        }
+        const Expr centered=sum({Expr{variable_},scalar(times(f[1],invert(scale(f[2],Rational{BigInt{2}}))))});
+        for(std::size_t j=2;j<=p;++j) {
+            if(zero(delta)) inversePrimitive=quotient(pow(centered,1-2*static_cast<std::int64_t>(j)),
+                product({pow(scalar(f[2]),static_cast<std::int64_t>(j)),integer(1-2*static_cast<std::int64_t>(j))}));
+            else inversePrimitive=quotient(sum({quotient(centered,pow(value,static_cast<std::int64_t>(j-1))),
+                    product({integer(2*static_cast<std::int64_t>(j)-3),inversePrimitive})}),
+                product({scalar(delta),integer(2*static_cast<std::int64_t>(j-1))}));
+        }
+        if(exponent==0) return inversePrimitive;
+        const Expr derivativePrimitive=p==1 ? call(builtins_,BuiltinId::Log,{value})
+            : quotient(pow(value,1-static_cast<std::int64_t>(p)),integer(1-static_cast<std::int64_t>(p)));
+        return quotient(subtract(builtins_,mathematics_,angles_,derivativePrimitive,product({scalar(f[1]),inversePrimitive})),
+            scalar(scale(f[2],Rational{BigInt{2}})));
+    }
+    Rational k_;Expr atom_,root_;const expression::Symbol& variable_;
+    const evaluation::BuiltinRegistry& builtins_;const mathematics::MathRegistry& mathematics_;
+    const mathematics::AngleSemantics& angles_;bool valid_=true;std::size_t nodes_=0;
+    std::vector<Polynomial> candidates_;
+};
+
+// 二次定数体のEuler primitiveの区間接続は，有限の有理座標とは別の証明を要する。
+// 未実装の接続を，原始函数が得られたことだけで評価済みへ昇格させない。
+[[nodiscard]] bool requiresEulerConstantField(const Expr& source, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (isHead(source,builtins,BuiltinId::Sqrt)) return false;
+    if (isHead(source,builtins,BuiltinId::Divide) && source.asCall().arguments.size()==2
+        && !containsVariable(source.asCall().arguments[0],variable)
+        && isHead(source.asCall().arguments[1],builtins,BuiltinId::Sqrt)) return false;
+    const auto rationalSquare=[](const Rational& r) {
+        return r>Rational{BigInt{0}} && numeric::isPerfectSquare(r.numerator()) && numeric::isPerfectSquare(r.denominator());
+    };
+    const auto visit=[&](auto&& self,const Expr& value)->bool {
+        if(!value.isCall()) return false;
+        const auto& args=value.asCall().arguments;
+        const auto e=isHead(value,builtins,BuiltinId::Power) && args.size()==2
+            ? expression::exact::realRational(args[1]):std::nullopt;
+        if ((isHead(value,builtins,BuiltinId::Sqrt) && args.size()==1) || (e && e->denominator()==BigInt{2})) {
+            const auto q=toRationalPolynomial(args[0],variable,builtins,{2,32});
+            if(q && q->degree()==2) {
+                const Rational a=q->coefficient(2),b=q->coefficient(1),c=q->coefficient(0);
+                const Rational d=b*b-Rational{BigInt{4}}*a*c;
+                if(!d.isZero() && !rationalSquare(a) && !rationalSquare(c) && !rationalSquare(d)) return true;
+            }
+        }
+        return std::any_of(args.begin(),args.end(),[&](const Expr& child){return self(self,child);});
+    };
+    return visit(visit,source);
+}
+
+// y^2=a x^2+b x+c の三つのEuler座標を，主値のyを保って構成する。
+// 座標の定数sqrt(k)はQ(sqrt(k))(t)でexactに有理化し，既存Q(t)積分へ渡す。
+[[nodiscard]] std::optional<Expr> tryEulerQuadraticSubstitution(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth) {
+    if (depth >= maximumIntegrationDepth) return std::nullopt;
+    std::optional<RationalPolynomial> quadratic;
+    std::optional<Expr> radicand;
+    bool compatible = true;
+    std::size_t nodes = 0;
+    const auto collect = [&](auto&& self, const Expr& value) -> void {
+        if (!compatible || ++nodes > 256) { compatible = false; return; }
+        if (!containsVariable(value, variable)) {
+            if (!expression::exact::realRational(value)) compatible = false;
+            return;
+        }
+        if (value.isSymbol()) return;
+        if (!value.isCall()) { compatible = false; return; }
+        const auto& args = value.asCall().arguments;
+        const bool root = isHead(value, builtins, BuiltinId::Sqrt) && args.size() == 1;
+        const auto exponent = isHead(value, builtins, BuiltinId::Power) && args.size() == 2
+            ? expression::exact::realRational(args[1]) : std::nullopt;
+        if (root || (exponent && exponent->denominator() == BigInt{2})) {
+            const auto q = toRationalPolynomial(args[0], variable, builtins, {2, 32});
+            if (!q || q->degree() != 2 || (quadratic && q->coefficients() != quadratic->coefficients())
+                || (exponent && exponent->numerator().abs() > BigInt{32})) { compatible = false; return; }
+            if (!quadratic) { quadratic = *q; radicand = args[0]; }
+            return;
+        }
+        if (isHead(value, builtins, BuiltinId::Power)) {
+            if (!exponent || !exponent->isInteger() || exponent->numerator().abs() > BigInt{16}) {
+                compatible = false; return;
+            }
+            self(self, args[0]); return;
+        }
+        if (!isHead(value, builtins, BuiltinId::Add) && !isHead(value, builtins, BuiltinId::Subtract)
+            && !isHead(value, builtins, BuiltinId::Negate) && !isHead(value, builtins, BuiltinId::Multiply)
+            && !isHead(value, builtins, BuiltinId::Divide)) { compatible = false; return; }
+        for (const auto& arg : args) self(self, arg);
+    };
+    collect(collect, expression);
+    if (!compatible || !quadratic || !radicand) return std::nullopt;
+    const Rational a = quadratic->coefficient(2), b = quadratic->coefficient(1), c = quadratic->coefficient(0);
+    const Rational discriminant = b*b - Rational{BigInt{4}}*a*c;
+    if (discriminant.isZero()) return std::nullopt; // 可約な二直線は別の枝判定を要する。
+    enum class Chart { Leading, Constant, Root };
+    const auto rationalSquare = [](const Rational& value) {
+        return value > Rational{BigInt{0}} && numeric::isPerfectSquare(value.numerator())
+            && numeric::isPerfectSquare(value.denominator());
+    };
+    // 有理定数だけで済む座標を優先し，共役ノルムが作る見掛けの極を減らす。
+    const Chart chart = rationalSquare(a) ? Chart::Leading : rationalSquare(c) ? Chart::Constant
+        : rationalSquare(discriminant) ? Chart::Root : a > Rational{BigInt{0}} ? Chart::Leading
+        : c > Rational{BigInt{0}} ? Chart::Constant
+        : discriminant > Rational{BigInt{0}} ? Chart::Root : Chart::Leading;
+    const Rational k = chart == Chart::Leading ? a : chart == Chart::Constant ? c : discriminant;
+    symbols::SymbolTable temporarySymbols;
+    const Expr constantAtom{temporarySymbols.intern("$EulerConstant")};
+    const bool rationalConstant = k > Rational{BigInt{0}}
+        && numeric::isPerfectSquare(k.numerator()) && numeric::isPerfectSquare(k.denominator());
+    const Expr s = rationalConstant ? rational(Rational{numeric::integerSqrt(k.numerator()).root,
+        numeric::integerSqrt(k.denominator()).root}) : constantAtom;
+    const Expr sqrtK = call(builtins, BuiltinId::Sqrt, {rational(k)});
+    const Expr t{variable}, y = call(builtins, BuiltinId::Sqrt, {*radicand});
+    const auto sum = [&](std::vector<Expr> v) { return add(builtins, mathematics, angles, std::move(v)); };
+    const auto product = [&](std::vector<Expr> v) { return multiply(builtins, mathematics, angles, std::move(v)); };
+    const auto quotient = [&](Expr n, Expr d) { return divide(builtins, mathematics, angles, std::move(n), std::move(d)); };
+    const auto difference = [&](Expr l, Expr r) { return subtract(builtins, mathematics, angles, std::move(l), std::move(r)); };
+    const auto square = [&](Expr v) { return power(builtins, mathematics, angles, std::move(v), integer(2)); };
+    Expr inverseX = integer(0), inverseY = integer(0), forward = integer(0);
+    if (chart == Chart::Leading) {
+        // y=t+s*x, s^2=a。
+        inverseX = quotient(difference(rational(c), square(t)), difference(product({integer(2), s, t}), rational(b)));
+        inverseY = sum({t, product({s, inverseX})});
+        forward = difference(y, product({sqrtK, Expr{variable}}));
+    }
+    else if (chart == Chart::Constant) {
+        // y=t*x+s, s^2=c。forwardは共役式でx=0の見掛けの穴を避ける。
+        inverseX = quotient(difference(rational(b), product({integer(2), s, t})), difference(square(t), rational(a)));
+        inverseY = sum({s, product({t, inverseX})});
+        forward = quotient(sum({product({rational(a), Expr{variable}}), rational(b)}), sum({y, sqrtK}));
+    }
+    else {
+        // r=(-b+s)/(2a), q(r)=0, y=t*(x-r)。
+        const Expr root = quotient(difference(s, rational(b)), rational(Rational{BigInt{2}}*a));
+        const Expr actualRoot = substituteSymbol(root, constantAtom.asSymbol(), sqrtK);
+        inverseX = sum({root, quotient(s, difference(square(t), rational(a)))});
+        inverseY = product({t, difference(inverseX, root)});
+        forward = quotient(y, difference(Expr{variable}, actualRoot));
+    }
+    const auto rewrite = [&](auto&& self, const Expr& value, std::size_t level) -> std::optional<Expr> {
+        if (level > 24) return std::nullopt;
+        if (!containsVariable(value, variable)) return value;
+        if (value.isSymbol()) return inverseX;
+        const auto& args = value.asCall().arguments;
+        if (isHead(value, builtins, BuiltinId::Sqrt)) return inverseY;
+        if (isHead(value, builtins, BuiltinId::Power)) {
+            const auto e = *expression::exact::realRational(args[1]);
+            if (e.denominator() == BigInt{2}) return power(builtins, mathematics, angles, inverseY,
+                integer(e.numerator()));
+        }
+        std::vector<Expr> replaced;
+        for (const auto& arg : args) {
+            const auto next = self(self, arg, level + 1);
+            if (!next) return std::nullopt;
+            replaced.push_back(*next);
+        }
+        return simplify(Expr::rebuildCall(value.asCall(), std::move(replaced)), builtins, mathematics, angles);
+    };
+    auto transformed = rewrite(rewrite, expression, 0);
+    if (!transformed) return std::nullopt;
+    *transformed = product({*transformed, differentiateExpression(inverseX, variable, builtins, mathematics, angles)});
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate, nodes);
+    std::vector<Expr> terms;
+    if (rationalConstant) {
+        const auto form = toRationalFunctionForm(*transformed, variable, builtins);
+        if (!form || form->denominator.degree() > 32) return std::nullopt;
+        const Expr value = rischRationalFunctionToExpr({form->numerator, form->denominator}, variable, builtins, mathematics, angles);
+        Expr primitive = integrateCore(value, variable, builtins, mathematics, angles, depth + 1);
+        if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+        terms.push_back(std::move(primitive));
+    }
+    else {
+        if (auto primitive = k > Rational{BigInt{0}}
+                ? EulerConstantRationalIntegrator{k,constantAtom,sqrtK,variable,builtins,mathematics,angles}.integrate(*transformed)
+                : std::nullopt)
+            return substituteSymbol(*primitive,variable,forward);
+        const RationalPolynomial constantRadicand{{k}};
+        auto options = towerIntegrationOptions(); options.maximumHermiteDegree = 64;
+        risch::QuadraticDifferentialField field{constantRadicand, options};
+        nodes = 0;
+        const auto value = parseQuadraticElement(*transformed, constantRadicand, field, variable, builtins, nodes, 0, &constantAtom);
+        if (!value || !quadraticCoefficientWithinBudget(value->rationalPart)
+            || !quadraticCoefficientWithinBudget(value->radicalPart)) return std::nullopt;
+        for (const auto& [part, coefficient] : std::array<std::pair<risch::RationalFunction, Expr>, 2>{{
+                {value->rationalPart, integer(1)}, {value->radicalPart, sqrtK}}}) {
+            if (part.numerator.isZero()) continue;
+            if (part.denominator.degree() > 32 || part.numerator.degree() > 64) return std::nullopt;
+            Expr primitive = integrateCore(rischRationalFunctionToExpr(part, variable, builtins, mathematics, angles),
+                variable, builtins, mathematics, angles, depth + 1);
+            if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+            terms.push_back(product({coefficient, std::move(primitive)}));
+        }
+    }
+    return substituteSymbol(sum(std::move(terms)), variable, forward);
 }
 
 [[nodiscard]] std::optional<Expr> integrateQuadraticRisch(
@@ -6733,6 +8444,55 @@ multiplyRischPrimitiveFractions(
     return add(builtins, mathematics, angles, std::move(terms));
 }
 
+// Log(C L(x)^m)は元のLogを分解せず，L/ L' (Log(C L^m)-m)を使う。
+// 零点を原点に置いた代表元なので，各側の有限極限に不要なLog枝を持ち込まない。
+[[nodiscard]] std::optional<Expr> tryAffinePowerLogPrimitive(
+    const Expr& source, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    if (!isHead(source, builtins, BuiltinId::Log) || source.asCall().arguments.size() != 1)
+        return std::nullopt;
+    const Expr& argument = source.asCall().arguments[0];
+    const Expr* dependent = &argument;
+    if (isHead(argument, builtins, BuiltinId::Multiply)) {
+        dependent = nullptr;
+        for (const auto& factor : argument.asCall().arguments) {
+            if (!containsVariable(factor, variable)) continue;
+            if (dependent) return std::nullopt;
+            dependent = &factor;
+        }
+        if (!dependent) return std::nullopt;
+    }
+    std::optional<Expr> affineExpression;
+    std::size_t order = 0;
+    if (isHead(*dependent, builtins, BuiltinId::Power) && dependent->asCall().arguments.size() == 2) {
+        const auto parsed = expression::exact::positiveSize(dependent->asCall().arguments[1]);
+        if (parsed && *parsed >= 2 && *parsed <= 16) {
+            order = *parsed; affineExpression = dependent->asCall().arguments[0];
+        }
+    }
+    if (!affineExpression) {
+        const auto p = toRationalPolynomial(argument, variable, builtins, {16, 128});
+        if (!p || p->degree() < 2) return std::nullopt;
+        order = p->degree();
+        const Rational root = -p->coefficient(order - 1)
+            / (Rational{BigInt::fromUnsigned(order)} * p->coefficient(order));
+        Expr candidate = subtract(builtins, mathematics, angles, Expr{variable}, rational(root));
+        const auto expanded = toRationalPolynomial(multiply(builtins, mathematics, angles, {
+            rational(p->coefficient(order)), power(builtins, mathematics, angles, candidate,
+                integer(BigInt::fromUnsigned(order)))}), variable, builtins, {16, 128});
+        if (!expanded || expanded->coefficients() != p->coefficients()) return std::nullopt;
+        affineExpression = std::move(candidate);
+    }
+    const auto affine = toExpressionPolynomial(*affineExpression, variable, builtins, mathematics, angles, {1, 16});
+    if (!affine || affine->degree() != 1 || !provablyNonZero(affine->coefficient(1), builtins, mathematics))
+        return std::nullopt;
+    return divide(builtins, mathematics, angles, subtract(builtins, mathematics, angles,
+        multiply(builtins, mathematics, angles, {*affineExpression, source}),
+        multiply(builtins, mathematics, angles, {integer(BigInt::fromUnsigned(order)), *affineExpression})),
+        affine->coefficient(1));
+}
+
 [[nodiscard]] Expr integrateCore(
     const Expr& original,
     const expression::Symbol& variable,
@@ -6754,6 +8514,13 @@ multiplyRischPrimitiveFractions(
     if (expression.isSymbol() && expression.asSymbol().sameIdentity(variable))
         return divide(builtins, mathematics, angles,
             power(builtins, mathematics, angles, Expr{variable}, integer(2)), integer(2));
+
+    if (auto logarithm = tryAffinePowerLogPrimitive(expression, variable, builtins, mathematics, angles))
+        return *logarithm;
+
+    if (depth==0)
+        if (auto generated=tryGeneratedDifferentialPrimitive(expression,variable,builtins,mathematics,angles))
+            return *generated;
 
     if (auto primitiveRisch = integrateInverseLogPowerRisch(
             expression, variable, builtins, mathematics, angles))
@@ -6803,6 +8570,22 @@ multiplyRischPrimitiveFractions(
             if (!isHead(result, builtins, BuiltinId::SymbolicIntegral))
                 return result;
         }
+        const auto& arguments = expression.asCall().arguments;
+        if (arguments.size() == 2
+            && (isHead(arguments[0], builtins, BuiltinId::Add)
+                || isHead(arguments[0], builtins, BuiltinId::Subtract))
+            && (containsHead(arguments[0], builtins, BuiltinId::Sin)
+                || containsHead(arguments[0], builtins, BuiltinId::Cos))) {
+            // 三角多項式を半角tanの局所表示へ落とす前に有界な整数冪展開を試す。
+            const auto expanded = expandExpressionDetailed(
+                expression, builtins, mathematics, angles, AlgebraTransformOptions{128});
+            if (!expanded.heldForResourceLimit && expanded.expression != expression) {
+                Expr result = integrateCore(
+                    expanded.expression, variable, builtins, mathematics, angles, depth + 1);
+                if (!containsHead(result, builtins, BuiltinId::SymbolicIntegral))
+                    return result;
+            }
+        }
     }
 
     // 一次sin/cos 2因子の積は積和公式だけで有限和へ落ちる。
@@ -6823,6 +8606,10 @@ multiplyRischPrimitiveFractions(
     if (auto powerChain = tryPowerChainProduct(
             expression, variable, builtins, mathematics, angles))
         return *powerChain;
+
+    if (auto trigSquare = tryTrigSquareSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *trigSquare;
 
     if (auto polynomial = integratePolynomial(
             expression, variable, builtins, mathematics, angles))
@@ -6867,6 +8654,9 @@ multiplyRischPrimitiveFractions(
     if (auto sineCosineIntegral = integrateSineCosineOverArgument(
             expression, variable, builtins, mathematics, angles))
         return *sineCosineIntegral;
+
+    if (auto gaussian = tryGaussianMoments(expression, variable, builtins, mathematics, angles))
+        return *gaussian;
 
     if (expression.isCall()) {
         const auto* definition = builtins.find(expression.asCall().head);
@@ -6983,9 +8773,21 @@ multiplyRischPrimitiveFractions(
                 if (auto logProduct = integrateMonomialTimesLog(
                         expression, variable, builtins, mathematics, angles))
                     return *logProduct;
+                if (auto mixed = tryMixedExponentialLogTrig(
+                        expression, variable, builtins, mathematics, angles, depth))
+                    return *mixed;
                 if (auto expTrig = tryExponentialTrigProduct(
                         expression, variable, builtins, mathematics, angles))
                     return *expTrig;
+                if (auto expLog = tryExponentialLogProduct(
+                        expression, variable, builtins, mathematics, angles))
+                    return *expLog;
+                if (auto expTrigPolynomial = tryPolynomialExponentialTrig(
+                        expression, variable, builtins, mathematics, angles))
+                    return *expTrigPolynomial;
+                if (auto mixedTrig = tryMixedTrigPolynomialProduct(
+                        expression, variable, builtins, mathematics, angles, depth))
+                    return *mixedTrig;
                 // chain-ruleで一発に閉じる式を積への分配より先に試す。
                 // 例えば (3x^2+1)exp[x^3+x] は全体でexp[x^3+x]の微分だが、
                 // 先に分配すると各項が未評価になり、既に持っていた積分能力を失う。
@@ -7152,9 +8954,37 @@ multiplyRischPrimitiveFractions(
             expression, variable, builtins, mathematics, angles))
         return *reverse;
 
+    if (auto trigPrimitive = tryRationalTrigPrimitive(
+            expression, variable, builtins, mathematics, angles))
+        return *trigPrimitive;
+
+    if (auto quotient = tryDistributeTrigQuotient(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *quotient;
+
+    if (auto trigParts = tryTrigPolynomialParts(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *trigParts;
+
+    if (auto mixedRoot = tryBranchPreservingRootSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *mixedRoot;
+
+    if (auto realRoot = tryAffineCbrtSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *realRoot;
+
+    if (auto commonRoot = tryCommonRationalPowerSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *commonRoot;
+
     if (auto rootSubstitution = tryPrincipalSquareRootSubstitution(
             expression, variable, builtins, mathematics, angles, depth))
         return *rootSubstitution;
+
+    if (auto tangent = tryTangentSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *tangent;
 
     // R(sin(theta),cos(theta)) を t=tan(theta/2) で有理函数へ落とす。
     // 局所的な変数変換なのでtanのpoleを跨ぐ大域同値は主張しない。
@@ -7218,6 +9048,9 @@ multiplyRischPrimitiveFractions(
 
     if (auto algebraic = integrateQuadraticRisch(expression, variable, builtins, mathematics, angles, depth))
         return *algebraic;
+    if (auto euler = tryEulerQuadraticSubstitution(
+            expression, variable, builtins, mathematics, angles, depth))
+        return *euler;
     if (auto extension = integrateAlgebraicExtension(expression, variable, builtins, mathematics, angles, depth))
         return *extension;
     if (auto dilog = integrateExponentialDilogSpan(expression, variable, builtins, mathematics, angles))
@@ -7310,6 +9143,115 @@ multiplyRischPrimitiveFractions(
     }
 }
 
+[[nodiscard]] mathematics::AssumptionSet realPathAssumptions(const mathematics::AssumptionSet& source,
+    const expression::Symbol& variable) {
+    mathematics::AssumptionSet result;
+    for (const auto& predicate : source.predicates()) {
+        const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate);
+        const bool depends = relation ? containsVariable(relation->lhs,variable) || containsVariable(relation->rhs,variable)
+            : containsVariable(std::get<mathematics::DomainPredicate>(predicate).expression,variable);
+        if (!depends) result.add(predicate);
+    }
+    result.add(mathematics::elementOf(Expr{variable},mathematics::NumericDomain::Real));
+    return result;
+}
+
+[[nodiscard]] bool certifyOnSubdividedRealInterval(const Expr& expression,
+    const expression::Symbol& variable, const Expr& lower, const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    const auto lo = expression::exact::realRational(lower), hi = expression::exact::realRational(upper);
+    if (!lo || !hi || !(*lo < *hi)) return false;
+    struct Segment { Rational lo, hi; std::size_t depth; };
+    std::vector<Segment> pending{{*lo,*hi,0}};
+    std::size_t attempts = 0;
+    while (!pending.empty()) {
+        if (++attempts > 128) return false;
+        const auto segment = pending.back(); pending.pop_back();
+        if (certifyOnNumericRealInterval(expression,variable,rational(segment.lo),rational(segment.hi),builtins,mathematics,angles))
+            continue;
+        if (segment.depth == 7) return false;
+        const Rational middle = (segment.lo + segment.hi)/Rational{BigInt{2}};
+        pending.push_back({middle,segment.hi,segment.depth+1}); pending.push_back({segment.lo,middle,segment.depth+1});
+    }
+    return true;
+}
+
+// 数値包含が得られることと，主値の枝を跨がないことは別である。
+// 実引数の規約値，又は単一の複素chartを確認してから端点差を使う。
+[[nodiscard]] bool primitiveBranchChartsSafe(
+    const Expr& primitive,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions) {
+    const auto path=realPathAssumptions(assumptions,variable);
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,path};
+    std::size_t nodes=0;
+    const auto scan=[&](auto&& self,const Expr& value,std::size_t depth)->bool {
+        if (++nodes>512 || depth>32) return false;
+        if (!value.isCall()) return true;
+        const auto& args=value.asCall().arguments;
+        for (const auto& child:args) if (!self(self,child,depth+1)) return false;
+        const auto* definition=mathematics.findFunction(value.asCall().head);
+        auto branch=definition ? definition->branchRule:mathematics::FunctionBranchRule::SingleValued;
+        const bool incompleteBeta=isHead(value,builtins,BuiltinId::IncompleteBeta);
+        if (incompleteBeta) branch=mathematics::FunctionBranchRule::PrincipalHypergeometric2F1;
+        if (isHead(value,builtins,BuiltinId::LogGamma)) branch=mathematics::FunctionBranchRule::PrincipalLogarithm;
+        if (isHead(value,builtins,BuiltinId::Power) && args.size()==2) {
+            if (knowledge.facts(args[1]).domain==mathematics::NumericDomain::Integer) return true;
+            branch=mathematics::FunctionBranchRule::PrincipalPower;
+        }
+        if (branch==mathematics::FunctionBranchRule::SingleValued || args.empty()) return true;
+        if (branch==mathematics::FunctionBranchRule::PrincipalAtan2 && containsVariable(value,variable)) return false;
+        std::size_t index=0;
+        if (branch==mathematics::FunctionBranchRule::PrincipalPolylogarithm
+            || branch==mathematics::FunctionBranchRule::PrincipalHypergeometric2F1
+            || branch==mathematics::FunctionBranchRule::PrincipalLambertW) index=args.size()-1;
+        if (isHead(value,builtins,BuiltinId::EllipticPi) && args.size()==3) index=1;
+        if (incompleteBeta) index=args.size()-1;
+        if (branch!=mathematics::FunctionBranchRule::PrincipalPower)
+            for (std::size_t i=0;i<args.size();++i)
+                if (i!=index && containsVariable(args[i],variable) && !knowledge.facts(args[i]).isProvablyReal()) return false;
+        const Expr& argument=args[index];
+        if (!containsVariable(argument,variable) || knowledge.facts(argument).isProvablyReal()) return true;
+        try {
+            constexpr std::size_t bits=192;
+            CertifiedEvaluator evaluator{builtins,mathematics,angles};
+            const auto lo=evaluator.enclose(lower,bits),hi=evaluator.enclose(upper,bits);
+            if (!lo || !hi || !lo->isReal() || !hi->isReal()) return false;
+            const CertifiedBinding binding{variable,CertifiedValue{approximation::hull(lo->asReal(),hi->asReal())}};
+            const auto enclosure=evaluator.enclose(argument,bits,std::span<const CertifiedBinding>{&binding,1});
+            if (!enclosure) return false;
+            if (enclosure->isReal()) return true;
+            const auto& z=enclosure->asComplex();
+            const auto rlo=z.real().lower().toRational(),rhi=z.real().upper().toRational();
+            const auto ilo=z.imaginary().lower().toRational(),ihi=z.imaginary().upper().toRational();
+            if (incompleteBeta)
+                return (rlo>Rational{} && rhi<Rational{BigInt{1}}) || ilo>Rational{} || ihi<Rational{};
+            using Branch=mathematics::FunctionBranchRule;
+            switch(branch) {
+            case Branch::PrincipalSquareRoot:case Branch::PrincipalPower:case Branch::PrincipalLogarithm:
+            case Branch::PrincipalArgument:case Branch::PrincipalExponentialIntegral:case Branch::PrincipalCosineIntegral:
+            case Branch::PrincipalLambertW:
+                return rlo>Rational{} || ilo>Rational{} || ihi<Rational{};
+            case Branch::PrincipalLogarithmicIntegral:
+                return rlo>Rational{BigInt{1}} || ilo>Rational{} || ihi<Rational{};
+            case Branch::PrincipalArcSine:case Branch::PrincipalArcCosine:case Branch::PrincipalAreaHyperbolicTangent:
+                return (rlo>Rational{BigInt{-1}} && rhi<Rational{BigInt{1}}) || ilo>Rational{} || ihi<Rational{};
+            case Branch::PrincipalArcTangent:case Branch::PrincipalAreaHyperbolicSine:
+                return (ilo>Rational{BigInt{-1}} && ihi<Rational{BigInt{1}}) || rlo>Rational{} || rhi<Rational{};
+            case Branch::PrincipalAreaHyperbolicCosine:
+                return rlo>Rational{BigInt{1}} || ilo>Rational{} || ihi<Rational{};
+            case Branch::PrincipalPolylogarithm:case Branch::PrincipalHypergeometric2F1:
+                return rhi<Rational{BigInt{1}} || ilo>Rational{} || ihi<Rational{};
+            default:return false;
+            }
+        } catch (const approximation::PrecisionInsufficient&) {return false;}
+        catch (const approximation::CertifiedBackendUnsupported&) {return false;}
+        catch (const std::domain_error&) {return false;}
+    };
+    return scan(scan,primitive,0);
+}
+
 [[nodiscard]] bool safeForDefiniteIntegral(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -7321,12 +9263,202 @@ multiplyRischPrimitiveFractions(
     const mathematics::AssumptionSet& assumptions) {
     if (!boundsAreProvablyReal(lower, upper, builtins, mathematics, assumptions))
         return false;
+    if (realRegularityOnInterval(expression,variable,lower,upper,builtins,mathematics,angles,assumptions)
+            .orders[0] == mathematics::TruthValue::True)
+        return true;
+    if (realIntegralBounds(expression,variable,lower,upper,builtins,mathematics,angles,
+            realPathAssumptions(assumptions,variable))) return true;
     if (integrandHasNoDomainConditions(expression, builtins, mathematics))
         return true;
-    if (domainConditionsProven(expression, builtins, mathematics, assumptions))
+    if (domainConditionsProven(expression, builtins, mathematics, realPathAssumptions(assumptions,variable)))
         return true;
-    return certifyOnNumericRealInterval(
-        expression, variable, lower, upper, builtins, mathematics, angles);
+    if (certifyOnNumericRealInterval(expression, variable, lower, upper, builtins, mathematics, angles)) return true;
+    return certifyOnSubdividedRealInterval(expression,variable,lower,upper,builtins,mathematics,angles);
+}
+
+// 半角座標のpoleを跨ぐときは，中心k Piの重なり合うchartへ移る。
+// 各chartを幅Pi以下に抑え，原始函数の端点差を区間ごとに足す。atanの枝定数は相殺される。
+[[nodiscard]] std::optional<RealInterval> encloseContinuousRationalTrig(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, std::size_t depth = 0) {
+    if (depth > 64) return std::nullopt;
+    constexpr std::size_t bits = 192;
+    if (!containsVariable(expression, variable)) {
+        const auto value = CertifiedEvaluator{builtins, mathematics, angles}.enclose(expression, bits);
+        return value && value->isReal() ? std::optional<RealInterval>{value->asReal()} : std::nullopt;
+    }
+    if (!expression.isCall()) return std::nullopt;
+    const auto* definition = builtins.find(expression.asCall().head);
+    if (!definition) return std::nullopt;
+    const auto& arguments = expression.asCall().arguments;
+    if ((definition->id == BuiltinId::Sin || definition->id == BuiltinId::Cos) && arguments.size() == 1) {
+        const auto info = trigArgument(arguments[0], builtins, mathematics, angles);
+        const auto affine = toExpressionPolynomial(info.argument, variable, builtins, mathematics, angles, {1, 16});
+        if (!affine) return std::nullopt;
+        const mathematics::AssumptionSet noAssumptions;
+        const mathematics::KnowledgeContext knowledge{builtins, mathematics, noAssumptions};
+        for (const auto& coefficient : affine->coefficients())
+            if (!knowledge.facts(coefficient).isProvablyReal()) return std::nullopt;
+        // 位相は実一次式で連続である。独立な[-1,1]包含を使い，相関を仮定しない。
+        return RealInterval::fromRationalBounds(Rational{BigInt{-1}}, Rational{BigInt{1}}, bits);
+    }
+    if (definition->id == BuiltinId::Power && arguments.size() == 2) {
+        const auto exponent = expression::exact::realRational(arguments[1]);
+        if (!exponent || !exponent->isInteger() || exponent->numerator().abs() > BigInt{64}) return std::nullopt;
+        auto base = encloseContinuousRationalTrig(arguments[0], variable, builtins, mathematics, angles, depth + 1);
+        if (!base || (base->containsZero() && exponent->numerator() <= BigInt{0})) return std::nullopt;
+        const std::uint64_t n = *numeric::tryToUint64(exponent->numerator().abs());
+        const Rational atLo = numeric::pow(base->lower().toRational(), n);
+        const Rational atHi = numeric::pow(base->upper().toRational(), n);
+        const Rational lo = (n & 1U) == 0 && base->containsZero() ? Rational{BigInt{0}} : std::min(atLo, atHi);
+        RealInterval result = RealInterval::fromRationalBounds(lo, std::max(atLo, atHi), bits);
+        if (exponent->numerator().isNegative()) result = approximation::divide(
+            RealInterval::fromRational(Rational{BigInt{1}}, bits), result, bits);
+        return result;
+    }
+    if (definition->id != BuiltinId::Add && definition->id != BuiltinId::Subtract
+        && definition->id != BuiltinId::Multiply && definition->id != BuiltinId::Divide
+        && definition->id != BuiltinId::Negate) return std::nullopt;
+    std::vector<RealInterval> values;
+    for (const auto& argument : arguments) {
+        auto value = encloseContinuousRationalTrig(argument, variable, builtins, mathematics, angles, depth + 1);
+        if (!value) return std::nullopt;
+        values.push_back(std::move(*value));
+    }
+    if (definition->id == BuiltinId::Negate && values.size() == 1) return approximation::negate(values[0]);
+    if (definition->id == BuiltinId::Subtract && values.size() == 2)
+        return approximation::subtract(values[0], values[1], bits);
+    if (definition->id == BuiltinId::Divide && values.size() == 2) {
+        if (values[1].containsZero()) return std::nullopt;
+        return approximation::divide(values[0], values[1], bits);
+    }
+    if (definition->id == BuiltinId::Add || definition->id == BuiltinId::Multiply) {
+        RealInterval result = RealInterval::fromRational(Rational{BigInt{definition->id == BuiltinId::Add ? 0 : 1}}, bits);
+        for (const auto& value : values) result = definition->id == BuiltinId::Add
+            ? approximation::add(result, value, bits) : approximation::multiply(result, value, bits);
+        return result;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<Expr> tryConnectedWeierstrassDefinite(
+    const Expr& expression, const expression::Symbol& variable,
+    const Expr& lower, const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto phase = rationalTrigPhase(expression, variable, builtins, mathematics, angles);
+    if (!phase || !boundsAreProvablyReal(lower, upper, builtins, mathematics, assumptions)) return std::nullopt;
+    const auto affine = toExpressionPolynomial(phase->raw, variable, builtins, mathematics, angles, {1, 16});
+    if (!affine || affine->degree() != 1) return std::nullopt;
+    const auto slope = expression::exact::realRational(affine->coefficient(1));
+    if (!slope || slope->isZero()) return std::nullopt;
+    const Expr rate = multiply(builtins, mathematics, angles, {phase->scale, rational(*slope)});
+    const auto coordinate = [&](const Expr& point) {
+        const Expr theta = multiply(builtins, mathematics, angles, {
+            phase->scale, simplify(substituteSymbol(phase->raw, variable, point), builtins, mathematics, angles)});
+        if (const auto ratio = PrimitiveIdentityProof{builtins}.factor(theta, pi(mathematics))) return rational(*ratio);
+        return divide(builtins, mathematics, angles, theta, pi(mathematics));
+    };
+    const Expr from = coordinate(lower), to = coordinate(upper);
+    try {
+        if (!safeForDefiniteIntegral(expression, variable, lower, upper, builtins, mathematics, angles, assumptions)
+            && !encloseContinuousRationalTrig(expression, variable, builtins, mathematics, angles))
+            return std::nullopt; // 元のtan/cot/sec/cscの穴や真の分母poleは補完しない。
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
+        CertifiedEvaluator evaluator{builtins, mathematics, angles};
+        const auto fromValue = evaluator.enclose(from, 192), toValue = evaluator.enclose(to, 192);
+        if (!fromValue || !toValue || !fromValue->isReal() || !toValue->isReal()) return std::nullopt;
+        const auto fromExact = expression::exact::realRational(from), toExact = expression::exact::realRational(to);
+        const auto compare = [](const std::optional<Rational>& exact, const RealInterval& enclosure, const Rational& value)
+            -> std::optional<int> {
+            if (exact) return *exact < value ? -1 : (*exact == value ? 0 : 1);
+            if (enclosure.upper().toRational() < value) return -1;
+            if (enclosure.lower().toRational() > value) return 1;
+            return std::nullopt;
+        };
+        const bool forward = fromExact && toExact ? *fromExact < *toExact
+            : fromValue->asReal().upper() < toValue->asReal().lower();
+        const bool backward = fromExact && toExact ? *toExact < *fromExact
+            : toValue->asReal().upper() < fromValue->asReal().lower();
+        if (!forward && !backward) return from == to ? std::optional<Expr>{integer(0)} : std::nullopt;
+        const Expr& lo = forward ? from : to;
+        const Expr& hi = forward ? to : from;
+        const auto& loExact = forward ? fromExact : toExact;
+        const auto& hiExact = forward ? toExact : fromExact;
+        const RealInterval& loValue = forward ? fromValue->asReal() : toValue->asReal();
+        const RealInterval& hiValue = forward ? toValue->asReal() : fromValue->asReal();
+        const auto floor = [](const Rational& value) {
+            BigInt result = value.numerator() / value.denominator();
+            if (value.numerator().isNegative() && !(value.numerator() % value.denominator()).isZero()) result -= BigInt{1};
+            return result;
+        };
+        const Rational half{BigInt{1}, BigInt{2}};
+        const BigInt first = floor((loExact ? *loExact : loValue.lower().toRational()) + half);
+        const BigInt last = floor((hiExact ? *hiExact : hiValue.upper().toRational()) + half);
+        const auto count = numeric::tryToUint64(last - first + BigInt{1});
+        if (!count || *count > 128) return std::nullopt;
+        std::optional<Expr> raw = phase->raw, scale = phase->scale;
+        auto unit = phase->unit;
+        bool sawTrig = false;
+        auto rewritten = rewriteWeierstrassRational(expression, variable, builtins, mathematics, angles, raw, scale, unit, sawTrig);
+        if (!rewritten || !sawTrig) return std::nullopt;
+        // 奇数中心ではt=-1/u。sin/cosの符号もこの厳密な有理置換に含まれる。
+        std::array<std::optional<Expr>, 2> primitives;
+        std::vector<Expr> increments;
+        for (std::uint64_t index = 0; index < *count; ++index) {
+            const BigInt center = first + BigInt::fromUnsigned(index);
+            const Rational left = Rational{center} - half, right = Rational{center} + half;
+            const auto beforeHi = compare(hiExact, hiValue, left), afterLo = compare(loExact, loValue, right);
+            if (!beforeHi || !afterLo) return std::nullopt;
+            if (*beforeHi <= 0 || *afterLo >= 0) continue;
+            const auto loSide = compare(loExact, loValue, left), hiSide = compare(hiExact, hiValue, right);
+            if (!loSide || !hiSide) return std::nullopt;
+            const Expr qlo = *loSide >= 0 ? lo : rational(left);
+            const Expr qhi = *hiSide <= 0 ? hi : rational(right);
+            const auto chartPoint = [&](const Expr& q) {
+                return simplify(call(builtins, BuiltinId::Tan, {
+                    call(builtins, BuiltinId::UnitApplied, {
+                        multiply(builtins, mathematics, angles, {
+                            rational(half), pi(mathematics), subtract(builtins, mathematics, angles, q, rational(Rational{center}))}),
+                        Expr{std::string{"Rad"}}})}), builtins, mathematics, angles);
+            };
+            const Expr ulo = chartPoint(qlo), uhi = chartPoint(qhi);
+            const std::size_t parity = (center % BigInt{2}).isZero() ? 0 : 1;
+            if (!primitives[parity]) {
+                Expr rationalSource = parity == 0 ? *rewritten : substituteSymbol(*rewritten, variable,
+                    divide(builtins, mathematics, angles, integer(-1), Expr{variable}));
+                rationalSource = multiply(builtins, mathematics, angles, {rationalSource,
+                    divide(builtins, mathematics, angles, integer(2), add(builtins, mathematics, angles, {
+                        integer(1), power(builtins, mathematics, angles, Expr{variable}, integer(2))}))});
+                const auto normalized = normalizeRationalFunction(rationalSource, variable, builtins, mathematics, angles);
+                if (!normalized) return std::nullopt;
+                Expr primitive = integrateCore(*normalized, variable, builtins, mathematics, angles, 0);
+                if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) return std::nullopt;
+                primitives[parity] = std::move(primitive);
+            }
+            if (realRegularityOnInterval(*primitives[parity], variable, ulo, uhi,
+                    builtins, mathematics, angles, assumptions).orders[0] != mathematics::TruthValue::True
+                && !certifyOnNumericRealInterval(*primitives[parity], variable, ulo, uhi, builtins, mathematics, angles))
+                return std::nullopt; // chart内のLog/atan等の別の枝・穴も証明が必要である。
+            evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+            increments.push_back(subtract(builtins, mathematics, angles,
+                simplify(substituteSymbol(*primitives[parity], variable, uhi), builtins, mathematics, angles),
+                simplify(substituteSymbol(*primitives[parity], variable, ulo), builtins, mathematics, angles)));
+        }
+        Expr result = divide(builtins, mathematics, angles, add(builtins, mathematics, angles, std::move(increments)), rate);
+        return forward ? result : negate(builtins, mathematics, angles, std::move(result));
+    }
+    catch (const error::CalcError& failure) {
+        if (failure.type() != error::CalcErrorType::Domain) throw;
+        return std::nullopt;
+    }
+    catch (const std::domain_error&) { return std::nullopt; }
+    catch (const approximation::PrecisionInsufficient&) { return std::nullopt; }
+    catch (const approximation::CertifiedBackendUnsupported&) { return std::nullopt; }
 }
 
 [[nodiscard]] bool rationalDenominatorHasNoRealPoleOnImproperPath(
@@ -7639,6 +9771,1460 @@ multiplyRischPrimitiveFractions(
         simplification::FullSimplificationOptions{48});
 }
 
+[[nodiscard]] bool containsDependentRadical(const Expr& value, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!value.isCall()) return false;
+    const auto& args=value.asCall().arguments;
+    if (isHead(value,builtins,BuiltinId::Sqrt) && args.size()==1 && containsVariable(args[0],variable)) return true;
+    if (isHead(value,builtins,BuiltinId::Power) && args.size()==2 && containsVariable(args[0],variable)) {
+        const auto exponent=expression::exact::realRational(args[1]);
+        if(exponent && !exponent->isInteger()) return true;
+    }
+    return std::any_of(args.begin(),args.end(),[&](const Expr& child) {return containsDependentRadical(child,variable,builtins);});
+}
+
+[[nodiscard]] bool containsNonFiniteValue(const Expr& value) {
+    if (value.isSymbol()) {
+        const auto name=value.asSymbol().view();
+        return name=="Infinity" || name=="ComplexInfinity" || name=="Indeterminate";
+    }
+    if (!value.isCall()) return false;
+    return std::any_of(value.asCall().arguments.begin(),value.asCall().arguments.end(),containsNonFiniteValue);
+}
+
+// 局所原始函数の区間接続。全区間のsource証明は呼び出し側が担当する。
+// 各小区間はC^0又は認証包含で証明し，有限な片側値の差だけを足す。
+[[nodiscard]] std::optional<Expr> tryCertifiedFinitePrimitive(
+    const Expr& primitive, const expression::Symbol& variable, const Expr& lower, const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const expression::Symbol& infinity,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto lo = expression::exact::realRational(lower), hi = expression::exact::realRational(upper);
+    if (!lo || !hi || !(*lo < *hi)) return std::nullopt;
+    std::vector<Rational> cuts{*lo, *hi};
+    if (const auto conditions = mathematics::expressionDomainConditions(primitive, builtins, mathematics)) {
+        for (const auto& predicate : conditions->predicates()) {
+            const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate);
+            if (!relation || relation->relation != mathematics::RelationKind::NotEqual) continue;
+            const auto p = toRationalPolynomial(subtract(builtins, mathematics, angles, relation->lhs, relation->rhs),
+                variable, builtins, {16, 128});
+            if (!p) continue;
+            const auto roots = detail::rationalCaseRoots(*p);
+            if (!roots) continue;
+            for (const auto& root : *roots) if (*lo < root && root < *hi) cuts.push_back(root);
+        }
+    }
+    std::sort(cuts.begin(), cuts.end()); cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    if (cuts.size() > 18) return std::nullopt;
+    struct Segment { Rational lower, upper; std::size_t depth; };
+    std::vector<Segment> pending;
+    for (std::size_t i = 1; i < cuts.size(); ++i) pending.push_back({cuts[i - 1], cuts[i], 0});
+    std::vector<Expr> pieces;
+    std::size_t attempts = 0;
+    while (!pending.empty()) {
+        if (++attempts > 256) return std::nullopt;
+        const auto segment = pending.back(); pending.pop_back();
+        const Expr a = rational(segment.lower), b = rational(segment.upper);
+        const bool closed = realRegularityOnInterval(primitive, variable, a, b, builtins, mathematics, angles, assumptions)
+                .orders[0] == mathematics::TruthValue::True
+            || certifyOnNumericRealInterval(primitive, variable, a, b, builtins, mathematics, angles);
+        const bool open = closed || detail::realContinuityOnOpenInterval(primitive, variable, a, b,
+            builtins, mathematics, angles, assumptions) == mathematics::TruthValue::True;
+        if (!open) {
+            if (segment.depth == 8) return std::nullopt;
+            const Rational middle = (segment.lower + segment.upper) / Rational{BigInt{2}};
+            pending.push_back({middle, segment.upper, segment.depth + 1});
+            pending.push_back({segment.lower, middle, segment.depth + 1});
+            continue;
+        }
+        const auto endpoint = [&](const Expr& point, LimitDirection direction) {
+            return closed ? endpointPrimitiveValue(primitive, variable, point, direction,
+                builtins, mathematics, angles, infinity, assumptions)
+                : limitExpression(primitive, variable, point, direction, builtins, mathematics, angles, infinity, assumptions);
+        };
+        Expr low = endpoint(a, LimitDirection::Right), high = endpoint(b, LimitDirection::Left);
+        if (containsHead(low, builtins, BuiltinId::Limit) || containsHead(high, builtins, BuiltinId::Limit)
+            || isInfinityExpr(low, infinity) || isNegativeInfinityExpr(low, builtins, infinity)
+            || isInfinityExpr(high, infinity) || isNegativeInfinityExpr(high, builtins, infinity)) return std::nullopt;
+        pieces.push_back(subtract(builtins, mathematics, angles, std::move(high), std::move(low)));
+    }
+    return add(builtins, mathematics, angles, std::move(pieces));
+}
+
+[[nodiscard]] std::optional<Expr> tryFinitePiecewiseIntegral(
+    const Expr& expression, const expression::Symbol& variable, const Expr& lower, const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const expression::Symbol& infinity,
+    const mathematics::AssumptionSet& assumptions) {
+    const auto lo = expression::exact::realRational(lower), hi = expression::exact::realRational(upper);
+    if (!lo || !hi || !(*lo < *hi)) return std::nullopt;
+    Expr source = expression;
+    if (isHead(source, builtins, BuiltinId::Abs) && source.asCall().arguments.size() == 1) {
+        const Expr value = source.asCall().arguments[0];
+        if (!toRationalPolynomial(value, variable, builtins, {16, 128})) return std::nullopt;
+        source = detail::makeCases(builtins, {
+            detail::makeCaseBranch(builtins, negate(builtins, mathematics, angles, value),
+                call(builtins, BuiltinId::Less, {value, integer(0)})), detail::makeCaseBranch(builtins, value)});
+    }
+    if (!isHead(source, builtins, BuiltinId::Cases)) return std::nullopt;
+    const auto partition = detail::partitionRealCases(source, variable, builtins, mathematics);
+    if (!partition || partition->boundaries.size() > 16) return std::nullopt;
+    std::vector<Rational> cuts{*lo};
+    for (const auto& point : partition->boundaries) if (*lo < point && point < *hi) cuts.push_back(point);
+    cuts.push_back(*hi);
+    const auto select = [&](const Rational& point, bool actualPoint) -> std::optional<Expr> {
+        const auto pos = std::lower_bound(partition->boundaries.begin(), partition->boundaries.end(), point);
+        const auto index = static_cast<std::size_t>(pos - partition->boundaries.begin());
+        const auto chosen = actualPoint && pos != partition->boundaries.end() && *pos == point
+            ? partition->points[index] : partition->cells[index];
+        if (!chosen) return std::nullopt;
+        return *detail::caseBranchView(source.asCall().arguments[*chosen], builtins)->value;
+    };
+    // 実際に選択される孤立点の値を確認する。未定義の点を別の枝で補わない。
+    for (const auto& point : cuts) {
+        const auto chosen = select(point, true);
+        if (!chosen) return std::nullopt;
+        const auto actual=detail::rationalCasePointValue(*chosen,variable,rational(point),builtins,mathematics,angles,assumptions);
+        if (!actual || containsNonFiniteValue(*actual)) return std::nullopt;
+    }
+    std::vector<Expr> pieces;
+    for (std::size_t i = 1; i < cuts.size(); ++i) {
+        const auto chosen = select((cuts[i - 1] + cuts[i]) / Rational{BigInt{2}}, false);
+        if (!chosen || !detail::rationalCaseValue(*chosen, builtins)) return std::nullopt;
+        Expr value = integrateExpression(*chosen, variable, rational(cuts[i - 1]), rational(cuts[i]),
+            builtins, mathematics, angles, infinity, assumptions);
+        if (containsHead(value, builtins, BuiltinId::SymbolicIntegral) || containsHead(value, builtins, BuiltinId::Limit)
+            || isInfinityExpr(value, infinity) || isNegativeInfinityExpr(value, builtins, infinity)) return std::nullopt;
+        pieces.push_back(std::move(value));
+    }
+    return add(builtins, mathematics, angles, std::move(pieces));
+}
+
+// 反転恒等式と区間上の定義性は別々に証明する。恒等式による相殺で元の穴を埋めない。
+class DefiniteReflectionContext final {
+public:
+    DefiniteReflectionContext(const expression::Symbol& variable, Expr lower, Expr upper,
+        const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+        const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions)
+        : variable_(variable), lower_(std::move(lower)), upper_(std::move(upper)), builtins_(builtins),
+          mathematics_(mathematics), angles_(angles), context_{builtins,mathematics,angles,assumptions},
+          knowledge_{builtins,mathematics,assumptions} {}
+
+    [[nodiscard]] Expr normalized(Expr value) const {
+        return simplification::Simplifier{}.simplify(std::move(value),context_);
+    }
+    [[nodiscard]] Expr plus(std::vector<Expr> values) const {
+        return normalized(call(builtins_,BuiltinId::Add,std::move(values)));
+    }
+    [[nodiscard]] Expr times(std::vector<Expr> values) const {
+        return normalized(call(builtins_,BuiltinId::Multiply,std::move(values)));
+    }
+    [[nodiscard]] Expr minus(Expr lhs, Expr rhs) const {
+        return normalized(call(builtins_,BuiltinId::Subtract,{std::move(lhs),std::move(rhs)}));
+    }
+    [[nodiscard]] Expr over(Expr lhs, Expr rhs) const {
+        return normalized(call(builtins_,BuiltinId::Divide,{std::move(lhs),std::move(rhs)}));
+    }
+    [[nodiscard]] bool relation(mathematics::RelationKind kind, const Expr& lhs, const Expr& rhs) const {
+        if (knowledge_.prove(mathematics::relation(kind,lhs,rhs))==mathematics::TruthValue::True) return true;
+        const Expr difference=normalized(call(builtins_,BuiltinId::Subtract,{lhs,rhs}));
+        if (knowledge_.prove(mathematics::relation(kind,difference,integer(0)))==mathematics::TruthValue::True) return true;
+        if (PrimitiveIdentityProof{builtins_}.zero(difference))
+            return kind==mathematics::RelationKind::Equal || kind==mathematics::RelationKind::LessEqual
+                || kind==mathematics::RelationKind::GreaterEqual;
+        // piの有理倍同士は，近似比較ではなく正の共通因子を除いて比較する。
+        if (const auto multiple=PrimitiveIdentityProof{builtins_}.factor(difference,pi(mathematics_));multiple)
+            return knowledge_.prove(mathematics::relation(kind,rational(*multiple),integer(0)))==mathematics::TruthValue::True;
+        for (const auto& predicate:context_.assumptions.predicates()) {
+            const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate);
+            if (!order) continue;
+            const Expr reference=minus(order->lhs,order->rhs);
+            const auto factor=PrimitiveIdentityProof{builtins_}.factor(difference,reference);
+            if (!factor || factor->isZero()) continue;
+            const auto requested=factor->numerator().isNegative() ? mathematics::reverseRelation(kind):kind;
+            if (requested==order->relation
+                || (requested==mathematics::RelationKind::NotEqual && (order->relation==mathematics::RelationKind::Less || order->relation==mathematics::RelationKind::Greater))
+                || (requested==mathematics::RelationKind::LessEqual && (order->relation==mathematics::RelationKind::Less || order->relation==mathematics::RelationKind::Equal))
+                || (requested==mathematics::RelationKind::GreaterEqual && (order->relation==mathematics::RelationKind::Greater || order->relation==mathematics::RelationKind::Equal))) return true;
+            if (knowledge_.prove(mathematics::relation(requested,reference,integer(0)))==mathematics::TruthValue::True)
+                return true;
+        }
+        // 少数の順序前提の非負線形結合だけを証明する。厳密不等号には正の項を要する。
+        if (kind!=mathematics::RelationKind::Equal) {
+            std::vector<Expr> positiveReferences;std::vector<bool> strict;
+            for (const auto& predicate:context_.assumptions.predicates()) {
+                const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate);
+                if (!order) continue;
+                const bool less=order->relation==mathematics::RelationKind::Less || order->relation==mathematics::RelationKind::LessEqual;
+                const bool greater=order->relation==mathematics::RelationKind::Greater || order->relation==mathematics::RelationKind::GreaterEqual;
+                if ((!less && !greater) || positiveReferences.size()==7) continue;
+                positiveReferences.push_back(less ? minus(order->rhs,order->lhs):minus(order->lhs,order->rhs));
+                strict.push_back(order->relation==mathematics::RelationKind::Less || order->relation==mathematics::RelationKind::Greater);
+            }
+            if (!positiveReferences.empty()) {
+                positiveReferences.push_back(integer(1));strict.push_back(true);
+                const bool less=kind==mathematics::RelationKind::Less || kind==mathematics::RelationKind::LessEqual;
+                const bool weak=kind==mathematics::RelationKind::LessEqual || kind==mathematics::RelationKind::GreaterEqual;
+                const auto provePositive=[&](const Expr& target) {
+                    const auto weights=PrimitiveIdentityProof{builtins_}.combination(target,positiveReferences);
+                    if (!weights) return false;
+                    bool positive=false;
+                    for (std::size_t i=0;i<weights->size();++i) {
+                        if ((*weights)[i]<Rational{}) return false;
+                        if (!(*weights)[i].isZero() && strict[i]) positive=true;
+                    }
+                    return weak || positive;
+                };
+                const Expr target=less ? times({integer(-1),difference}):difference;
+                if (provePositive(target) || (kind==mathematics::RelationKind::NotEqual && provePositive(times({integer(-1),target})))) return true;
+            }
+        }
+        // 定数境界の順序だけを保証付き包含で判定する。未知記号は評価しない。
+        try {
+            const auto value=CertifiedEvaluator{builtins_,mathematics_,angles_}.enclose(difference,192);
+            if (value && value->isReal()) {
+                const auto lo=value->asReal().lower().toRational(),hi=value->asReal().upper().toRational();
+                const bool positive=lo>Rational{},negative=hi<Rational{};
+                if (kind==mathematics::RelationKind::NotEqual) return positive || negative;
+                if (kind==mathematics::RelationKind::Greater || kind==mathematics::RelationKind::GreaterEqual) return positive;
+                if (kind==mathematics::RelationKind::Less || kind==mathematics::RelationKind::LessEqual) return negative;
+            }
+        }
+        catch (const approximation::PrecisionInsufficient&) {}
+        catch (const approximation::CertifiedBackendUnsupported&) {}
+        return false;
+    }
+    [[nodiscard]] Expr physicalPhase(const Expr& argument) const {
+        const auto info=trigArgument(argument,builtins_,mathematics_,angles_);
+        return times({info.scale,info.argument});
+    }
+
+    // pi/2の整数倍の平行移動と偶奇だけを使う。任意の主値冪は分解しない。
+    [[nodiscard]] std::optional<Expr> normalizeTrig(const Expr& source, std::size_t depth=0) {
+        if (++normalizationNodes_>512 || depth>32) return std::nullopt;
+        if (!source.isCall()) return source;
+        std::vector<Expr> args;
+        for (const auto& child:source.asCall().arguments) {
+            auto next=normalizeTrig(child,depth+1);
+            if (!next) return std::nullopt;
+            args.push_back(std::move(*next));
+        }
+        Expr value=normalized(Expr::rebuildCall(source.asCall(),std::move(args)));
+        // 反転でできるx+1-1や(x-2)^2を同じ多項式へ集める。元の式の定義性は別に確認する。
+        if (containsVariable(value,variable_)) {
+            if (const auto p=toExpressionPolynomial(value,variable_,builtins_,mathematics_,angles_,{8,128});p)
+                value=normalized(expressionPolynomialToCollectedExpr(*p,variable_,builtins_,mathematics_,angles_));
+        }
+        if ((!isHead(value,builtins_,BuiltinId::Sin) && !isHead(value,builtins_,BuiltinId::Cos))
+            || value.asCall().arguments.size()!=1) return value;
+        Expr phase=physicalPhase(value.asCall().arguments[0]);
+        auto id=isHead(value,builtins_,BuiltinId::Sin) ? BuiltinId::Sin:BuiltinId::Cos;
+        bool negative=false;
+        if (const auto p=toExpressionPolynomial(phase,variable_,builtins_,mathematics_,angles_,{1,32});p) {
+            const Expr halfPi=over(pi(mathematics_),integer(2));
+            std::optional<Rational> shift=isZero(p->coefficient(0)) ? std::optional<Rational>{Rational{}}
+                : PrimitiveIdentityProof{builtins_}.factor(p->coefficient(0),halfPi);
+            Expr core=times({p->coefficient(1),Expr{variable_}});
+            if (!shift || !shift->isInteger()) {
+                for (const auto& anchor:phaseAnchors_) {
+                    const auto direction=PrimitiveIdentityProof{builtins_}.factor(p->coefficient(1),anchor.first);
+                    if (!direction || (*direction!=Rational{BigInt{1}} && *direction!=Rational{BigInt{-1}})) continue;
+                    const Expr offset=minus(p->coefficient(0),times({rational(*direction),anchor.second}));
+                    shift=isZero(offset) ? std::optional<Rational>{Rational{}}
+                        : PrimitiveIdentityProof{builtins_}.factor(offset,halfPi);
+                    if (!shift || !shift->isInteger()) continue;
+                    core=times({rational(*direction),plus({times({anchor.first,Expr{variable_}}),anchor.second})});
+                    break;
+                }
+            }
+            if (shift && shift->isInteger()) {
+                const auto turn=*numeric::tryToUint64((shift->numerator()%BigInt{4}+BigInt{4})%BigInt{4});
+                phase=std::move(core);
+                if (turn==1 || turn==3) id=id==BuiltinId::Sin ? BuiltinId::Cos:BuiltinId::Sin;
+                negative=isHead(value,builtins_,BuiltinId::Sin) ? turn>=2 : turn==1 || turn==2;
+            }
+            else if (!isZero(p->coefficient(1)) && phaseAnchors_.size()<16)
+                phaseAnchors_.emplace_back(p->coefficient(1),p->coefficient(0));
+        }
+        if (isHead(phase,builtins_,BuiltinId::Negate) && phase.asCall().arguments.size()==1) {
+            phase=phase.asCall().arguments[0];
+            if (id==BuiltinId::Sin) negative=!negative;
+        }
+        else if (const auto p=toExpressionPolynomial(phase,variable_,builtins_,mathematics_,angles_,{1,32});
+            p && isZero(p->coefficient(0)) && relation(mathematics::RelationKind::Less,p->coefficient(1),integer(0))) {
+            phase=normalized(call(builtins_,BuiltinId::Negate,{phase}));
+            if (id==BuiltinId::Sin) negative=!negative;
+        }
+        Expr argument=angles_.defaultUnit()==mathematics::AngleUnit::Radian ? phase
+            : call(builtins_,BuiltinId::UnitApplied,{phase,Expr{std::string{"Rad"}}});
+        Expr result=normalized(call(builtins_,id,{std::move(argument)}));
+        return negative ? normalized(call(builtins_,BuiltinId::Negate,{result})):result;
+    }
+
+    // 不透明な函数・大きい冪を形式的原子へ置き，有限の有理恒等式だけを簡約する。
+    [[nodiscard]] std::optional<Expr> paired(const Expr& source, const Expr& reflected) {
+        auto mask=[&](auto&& self,const Expr& value,std::size_t depth)->std::optional<Expr> {
+            if (++algebraNodes_>512 || depth>32) return std::nullopt;
+            bool arithmetic=false;
+            if (value.isCall()) {
+                arithmetic=isHead(value,builtins_,BuiltinId::Add) || isHead(value,builtins_,BuiltinId::Subtract)
+                    || isHead(value,builtins_,BuiltinId::Multiply) || isHead(value,builtins_,BuiltinId::Divide)
+                    || isHead(value,builtins_,BuiltinId::Negate);
+                if (isHead(value,builtins_,BuiltinId::Power) && value.asCall().arguments.size()==2) {
+                    const auto e=expression::exact::realRational(value.asCall().arguments[1]);
+                    arithmetic=e && e->isInteger() && e->numerator().abs()<=BigInt{8};
+                }
+                if (arithmetic) {
+                    std::vector<Expr> args;
+                    for (const auto& child:value.asCall().arguments) {
+                        auto next=self(self,child,depth+1);if (!next) return std::nullopt;
+                        args.push_back(std::move(*next));
+                    }
+                    return Expr::rebuildCall(value.asCall(),std::move(args));
+                }
+            }
+            if (!value.isCall()) return value;
+            auto found=std::find(atoms_.begin(),atoms_.end(),value);
+            if (found==atoms_.end()) {
+                if (atoms_.size()==32) return std::nullopt;
+                atoms_.push_back(value);found=atoms_.end()-1;
+            }
+            return Expr{temporarySymbols_.intern("$ReflectionAtom"+std::to_string(found-atoms_.begin()))};
+        };
+        const auto left=mask(mask,source,0),right=mask(mask,reflected,0);
+        if (!left || !right) return std::nullopt;
+        const Expr sum=call(builtins_,BuiltinId::Add,{*left,*right});
+        if (PrimitiveIdentityProof{builtins_}.zero(sum)) return integer(0);
+        if (const auto constant=PrimitiveIdentityProof{builtins_}.factor(sum,integer(1))) return rational(*constant);
+        auto proofContext=context_;
+        proofContext.assumeExpressionsDefined=true; // 採用前に元の区間の定義性を別に確認する。
+        Expr combined=sum;
+        if (isHead(*left,builtins_,BuiltinId::Divide) && isHead(*right,builtins_,BuiltinId::Divide)
+            && left->asCall().arguments.size()==2 && right->asCall().arguments.size()==2
+            && left->asCall().arguments[1]==right->asCall().arguments[1]) {
+            const auto numerator=expandExpressionDetailed(call(builtins_,BuiltinId::Add,
+                {left->asCall().arguments[0],right->asCall().arguments[0]}),builtins_,mathematics_,angles_,{128});
+            if (numerator.heldForResourceLimit) return std::nullopt;
+            combined=call(builtins_,BuiltinId::Divide,{simplification::fullSimplify(numerator.expression,proofContext,
+                simplification::FullSimplificationOptions{8}),left->asCall().arguments[1]});
+        }
+        const auto expanded=expandExpressionDetailed(combined,builtins_,mathematics_,angles_,{128});
+        if (expanded.heldForResourceLimit) return std::nullopt;
+        Expr result=simplification::fullSimplify(expanded.expression,proofContext,
+            simplification::FullSimplificationOptions{8});
+        for (std::size_t i=0;i<atoms_.size();++i)
+            result=substituteSymbol(result,temporarySymbols_.intern("$ReflectionAtom"+std::to_string(i)),atoms_[i]);
+        return normalized(std::move(result));
+    }
+
+    [[nodiscard]] bool continuous(const Expr& value, std::size_t depth=0) {
+        if (++domainNodes_>512 || depth>32) return false;
+        const auto shared=realRegularityOnInterval(value,variable_,lower_,upper_,builtins_,mathematics_,angles_,
+            context_.assumptions).orders[0];
+        if (shared==mathematics::TruthValue::True) return true;
+        if (shared==mathematics::TruthValue::False) return false;
+        if (!value.isCall()) return knowledge_.facts(value).isProvablyReal()
+            && domainConditionsProven(value,builtins_,mathematics_,context_.assumptions);
+        const auto& args=value.asCall().arguments;
+        if (isHead(value,builtins_,BuiltinId::Power) && args.size()==2) {
+            if (!continuous(args[0],depth+1) || containsVariable(args[1],variable_)
+                || !knowledge_.facts(args[1]).isProvablyReal()
+                || !domainConditionsProven(args[1],builtins_,mathematics_,context_.assumptions)) return false;
+            return positive(args[0],true,depth+1)
+                || (relation(mathematics::RelationKind::Greater,args[1],integer(0)) && positive(args[0],false,depth+1));
+        }
+        if (isHead(value,builtins_,BuiltinId::UnitApplied) && args.size()==2)
+            return continuous(args[0],depth+1);
+        if (isHead(value,builtins_,BuiltinId::Sqrt) && args.size()==1)
+            return continuous(args[0],depth+1) && positive(args[0],false,depth+1);
+        const bool arithmetic=isHead(value,builtins_,BuiltinId::Add) || isHead(value,builtins_,BuiltinId::Subtract)
+            || isHead(value,builtins_,BuiltinId::Multiply) || isHead(value,builtins_,BuiltinId::Negate)
+            || isHead(value,builtins_,BuiltinId::Divide);
+        const bool entire=isHead(value,builtins_,BuiltinId::Sin) || isHead(value,builtins_,BuiltinId::Cos)
+            || isHead(value,builtins_,BuiltinId::Exp) || isHead(value,builtins_,BuiltinId::Sinh)
+            || isHead(value,builtins_,BuiltinId::Cosh) || isHead(value,builtins_,BuiltinId::Abs);
+        const bool logarithm=isHead(value,builtins_,BuiltinId::Log) && args.size()==1;
+        if (!arithmetic && !entire && !logarithm) return false;
+        for (const auto& child:args) if (!continuous(child,depth+1)) return false;
+        if (isHead(value,builtins_,BuiltinId::Divide))
+            return args.size()==2 && (relation(mathematics::RelationKind::NotEqual,args[1],integer(0))
+                || positive(args[1],true,depth+1));
+        return !logarithm || positive(args[0],true,depth+1);
+    }
+
+private:
+    [[nodiscard]] bool positive(const Expr& value,bool strict,std::size_t depth) {
+        if (++signNodes_>512 || depth>32) return false;
+        const auto kind=strict ? mathematics::RelationKind::Greater:mathematics::RelationKind::GreaterEqual;
+        if (relation(kind,value,integer(0))) return true;
+        if (const auto p=toExpressionPolynomial(value,variable_,builtins_,mathematics_,angles_,{1,32});p) {
+            if (relation(kind,normalized(substituteSymbol(value,variable_,lower_)),integer(0))
+                && relation(kind,normalized(substituteSymbol(value,variable_,upper_)),integer(0))) return true;
+        }
+        if (toRationalPolynomial(value,variable_,builtins_,{16,128})
+            && realRegularityOnInterval(call(builtins_,BuiltinId::Log,{value}),variable_,lower_,upper_,builtins_,
+                mathematics_,angles_,context_.assumptions).orders[0]==mathematics::TruthValue::True) return true;
+        if (!value.isCall()) return false;
+        const auto& args=value.asCall().arguments;
+        if (isHead(value,builtins_,BuiltinId::Exp) && args.size()==1)
+            return knowledge_.facts(args[0]).isProvablyReal();
+        if (isHead(value,builtins_,BuiltinId::Abs) && args.size()==1 && !strict) return true;
+        if (isHead(value,builtins_,BuiltinId::Sqrt) && args.size()==1)
+            return positive(args[0],strict,depth+1);
+        if (isHead(value,builtins_,BuiltinId::Power) && args.size()==2
+            && !containsVariable(args[1],variable_) && knowledge_.facts(args[1]).isProvablyReal()) {
+            if (positive(args[0],true,depth+1)) return true;
+            if (!relation(mathematics::RelationKind::Greater,args[1],integer(0))) return false;
+            const auto e=expression::exact::realRational(args[1]);
+            if (!strict && e && e->isInteger() && (e->numerator()%BigInt{2}).isZero()
+                && knowledge_.facts(args[0]).isProvablyReal()) return true;
+            return !strict && positive(args[0],false,depth+1);
+        }
+        if (isHead(value,builtins_,BuiltinId::Multiply)) {
+            for (const auto& child:args) if (!positive(child,strict,depth+1)) return false;
+            return !args.empty();
+        }
+        if (isHead(value,builtins_,BuiltinId::Add)) {
+            bool oneStrict=false;
+            for (const auto& child:args) {
+                if (!positive(child,false,depth+1)) return false;
+                oneStrict|=positive(child,true,depth+1);
+            }
+            if (!strict || oneStrict) return !args.empty();
+            std::vector<Expr> generators;
+            for (const auto& child:args) {
+                Expr base=child;
+                if (isHead(base,builtins_,BuiltinId::Power) && base.asCall().arguments.size()==2
+                    && !containsVariable(base.asCall().arguments[1],variable_)
+                    && relation(mathematics::RelationKind::Greater,base.asCall().arguments[1],integer(0)))
+                    base=base.asCall().arguments[0];
+                else if (isHead(base,builtins_,BuiltinId::Sqrt) && base.asCall().arguments.size()==1)
+                    base=base.asCall().arguments[0];
+                else if (!isHead(base,builtins_,BuiltinId::Sin) && !isHead(base,builtins_,BuiltinId::Cos)) return false;
+                generators.push_back(std::move(base));
+            }
+            // 非負な冪の和は，基底が同時に0にならなければ正である。
+            const Expr sum=plus(generators);
+            if (relation(mathematics::RelationKind::Greater,sum,integer(0))) return true;
+            if (generators.size()==2 && complementary(generators[0],generators[1])) return true;
+            return sum!=value && positive(sum,true,depth+1);
+        }
+        if ((isHead(value,builtins_,BuiltinId::Sin) || isHead(value,builtins_,BuiltinId::Cos)) && args.size()==1) {
+            const Expr phase=physicalPhase(args[0]);
+            const auto p=toExpressionPolynomial(phase,variable_,builtins_,mathematics_,angles_,{1,32});
+            if (!p || !knowledge_.facts(phase).isProvablyReal()) return false;
+            Expr low=normalized(substituteSymbol(phase,variable_,lower_));
+            Expr high=normalized(substituteSymbol(phase,variable_,upper_));
+            if (relation(mathematics::RelationKind::LessEqual,high,low)) std::swap(low,high);
+            else if (!relation(mathematics::RelationKind::LessEqual,low,high)) return false;
+            const bool sine=isHead(value,builtins_,BuiltinId::Sin);
+            const Expr a=sine ? integer(0):over(normalized(call(builtins_,BuiltinId::Negate,{pi(mathematics_)})),integer(2));
+            const Expr b=sine ? pi(mathematics_):over(pi(mathematics_),integer(2));
+            const auto compare=strict ? mathematics::RelationKind::Less:mathematics::RelationKind::LessEqual;
+            return relation(compare,a,low) && relation(compare,high,b);
+        }
+        return false;
+    }
+    [[nodiscard]] bool complementary(const Expr& left,const Expr& right) const {
+        const bool pair=(isHead(left,builtins_,BuiltinId::Sin) && isHead(right,builtins_,BuiltinId::Cos))
+            || (isHead(left,builtins_,BuiltinId::Cos) && isHead(right,builtins_,BuiltinId::Sin));
+        if (!pair || left.asCall().arguments.size()!=1 || right.asCall().arguments.size()!=1) return false;
+        const Expr a=physicalPhase(left.asCall().arguments[0]),b=physicalPhase(right.asCall().arguments[0]);
+        return a==b && knowledge_.facts(a).isProvablyReal();
+    }
+    const expression::Symbol& variable_;Expr lower_,upper_;
+    const evaluation::BuiltinRegistry& builtins_;const mathematics::MathRegistry& mathematics_;
+    const mathematics::AngleSemantics& angles_;simplification::SimplificationContext context_;
+    mathematics::KnowledgeContext knowledge_;symbols::SymbolTable temporarySymbols_;std::vector<Expr> atoms_;
+    std::vector<std::pair<Expr,Expr>> phaseAnchors_;
+    std::size_t normalizationNodes_=0,algebraNodes_=0,domainNodes_=0,signNodes_=0;
+};
+
+thread_local bool activeDefiniteReflection=false;
+class DefiniteReflectionScope final {
+public:
+    DefiniteReflectionScope():previous_(std::exchange(activeDefiniteReflection,true)) {}
+    ~DefiniteReflectionScope() {activeDefiniteReflection=previous_;}
+private:bool previous_;
+};
+
+[[nodiscard]] std::optional<Expr> tryDefiniteReflection(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,
+    const mathematics::AssumptionSet& assumptions) {
+    if (activeDefiniteReflection || !containsVariable(source,variable) || containsNonFiniteValue(lower)
+        || containsNonFiniteValue(upper) || containsVariable(lower,variable) || containsVariable(upper,variable)) return std::nullopt;
+    const auto size=[&](auto&& self,const Expr& value)->std::size_t {
+        std::size_t result=1;
+        if (value.isCall()) for (const auto& child:value.asCall().arguments) {
+            result+=self(self,child);if (result>128) return result;
+        }
+        return result;
+    };
+    if (size(size,source)>128) return std::nullopt;
+    const auto path=realPathAssumptions(assumptions,variable);
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,path};
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,path)
+        || !domainConditionsProven(lower,builtins,mathematics,path)
+        || !domainConditionsProven(upper,builtins,mathematics,path)) return std::nullopt;
+    if (!proof.relation(mathematics::RelationKind::Less,lower,upper)) {
+        if (!proof.relation(mathematics::RelationKind::Less,upper,lower)) return std::nullopt;
+        const auto result=tryDefiniteReflection(source,variable,upper,lower,builtins,mathematics,angles,infinity,path);
+        return result ? std::optional<Expr>{proof.times({integer(-1),*result})}:std::nullopt;
+    }
+    const auto original=proof.normalizeTrig(source);
+    const auto reflected=proof.normalizeTrig(substituteSymbol(source,variable,proof.minus(proof.plus({lower,upper}),Expr{variable})));
+    if (!original || !reflected) return std::nullopt;
+    const auto pair=proof.paired(*original,*reflected);
+    if (!pair) return std::nullopt;
+    const bool constant=!containsVariable(*pair,variable);
+    const bool even=*original==*reflected;
+    const auto occurrences=[&](auto&& self,const Expr& value)->std::size_t {
+        if (value.isSymbol()) return value.asSymbol().sameIdentity(variable) ? 1:0;
+        std::size_t result=0;
+        if (value.isCall()) for (const auto& child:value.asCall().arguments) result+=self(self,child);
+        return result;
+    };
+    const bool reduced=occurrences(occurrences,*pair)<occurrences(occurrences,*original)
+        && size(size,*pair)<=128;
+    if (!constant && !even && !reduced) return std::nullopt;
+    if (!proof.continuous(source)) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+    if (constant) return proof.over(proof.times({proof.minus(upper,lower),*pair}),integer(2));
+    const DefiniteReflectionScope scope;
+    Expr value=even ? integrateExpression(source,variable,proof.over(proof.plus({lower,upper}),integer(2)),upper,
+            builtins,mathematics,angles,infinity,path)
+        : integrateExpression(*pair,variable,lower,upper,builtins,mathematics,angles,infinity,path);
+    if (containsHead(value,builtins,BuiltinId::SymbolicIntegral) || containsHead(value,builtins,BuiltinId::Limit)
+        || containsNonFiniteValue(value)) return std::nullopt;
+    return even ? proof.times({integer(2),value}):proof.over(value,integer(2));
+}
+
+// 有限の証明で閉じる定積分族。Unknownを成功へ読み替えない。
+class DefiniteExtensionScope final {
+public:
+    explicit DefiniteExtensionScope(bool& flag):flag_(flag),previous_(std::exchange(flag,true)) {}
+    ~DefiniteExtensionScope() {flag_=previous_;}
+private: bool& flag_;bool previous_;
+};
+
+[[nodiscard]] BigInt rationalFloor(const Rational& value) {
+    BigInt result=value.numerator()/value.denominator();
+    if (value.numerator().isNegative() && !(value.numerator()%value.denominator()).isZero()) result-=BigInt{1};
+    return result;
+}
+
+[[nodiscard]] std::optional<std::pair<BigInt,BigInt>> certifiedFloors(
+    const Expr& source,const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,const mathematics::AngleSemantics& angles) {
+    if (const auto q=expression::exact::realRational(source)) return std::pair{rationalFloor(*q),rationalFloor(*q)};
+    try {
+        const auto value=CertifiedEvaluator{builtins,mathematics,angles}.enclose(source,192);
+        if (!value || !value->isReal()) return std::nullopt;
+        return std::pair{rationalFloor(value->asReal().lower().toRational()),rationalFloor(value->asReal().upper().toRational())};
+    }
+    catch (const approximation::PrecisionInsufficient&) {return std::nullopt;}
+    catch (const approximation::CertifiedBackendUnsupported&) {return std::nullopt;}
+}
+
+[[nodiscard]] bool closedFiniteIntegralValue(const Expr& value,const evaluation::BuiltinRegistry& builtins) {
+    return !containsHead(value,builtins,BuiltinId::SymbolicIntegral)
+        && !containsHead(value,builtins,BuiltinId::Limit) && !containsNonFiniteValue(value);
+}
+
+[[nodiscard]] Expr finiteBetaValue(const Expr& a,const Expr& b,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions = {}) {
+    // 正の半整数のBetaは有限積でexactに計算し，既存の整数Wallis表示を保つ。
+    const auto gammaCoefficient=[](const Expr& argument)->std::optional<std::pair<Rational,bool>> {
+        const auto value=expression::exact::realRational(argument);
+        if (!value || *value<=Rational{}) return std::nullopt;
+        const Rational twice=*value*Rational{BigInt{2}};
+        if (!twice.isInteger()) return std::nullopt;
+        const auto count=numeric::tryToUint64(twice.numerator());
+        if (!count || *count>256) return std::nullopt;
+        const bool half=*count%2;Rational coefficient{BigInt{1}};
+        for (std::uint64_t k=half ? 1:2;k+2<=*count;k+=2) coefficient*=Rational{BigInt::fromUnsigned(k),BigInt{2}};
+        return std::pair{coefficient,half};
+    };
+    const auto left=gammaCoefficient(a),right=gammaCoefficient(b),sum=gammaCoefficient(add(builtins,mathematics,angles,{a,b}));
+    if (left && right && sum) {
+        const Rational factor=left->first*right->first/sum->first;
+        return left->second && right->second ? multiply(builtins,mathematics,angles,{rational(factor),pi(mathematics)}):rational(factor);
+    }
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,assumptions};
+    const auto normalized=[&](const Expr& value) {return simplification::Simplifier{}.simplify(value,simplification::SimplificationContext{builtins,mathematics,angles,assumptions});};
+    const auto shifted=[&](const Expr& value)->std::pair<Expr,std::uint64_t> {
+        std::vector<expression::Symbol> variables;
+        const auto collect=[&](auto&& self,const Expr& term,std::size_t depth)->void {
+            if (depth>16 || variables.size()>16) return;
+            if (term.isSymbol() && !mathematics.findConstant(term.asSymbol()) && std::find(variables.begin(),variables.end(),term.asSymbol())==variables.end()) variables.push_back(term.asSymbol());
+            else if (term.isCall()) for (const auto& arg:term.asCall().arguments) self(self,arg,depth+1);
+        };
+        collect(collect,value,0);
+        for (const auto& symbol:variables) {
+            const auto affine=toExpressionPolynomial(value,symbol,builtins,mathematics,angles,{1,128});if (!affine || affine->degree()!=1) continue;
+            const auto offset=expression::exact::realRational(affine->coefficient(0));if (!offset || *offset<Rational{BigInt{1}}) continue;
+            const auto amount=numeric::tryToUint64(offset->numerator()/offset->denominator());if (!amount || *amount>16) continue;
+            const auto remainder=*offset-Rational{BigInt::fromUnsigned(*amount)};
+            Expr base=normalized(expressionPolynomialToCollectedExpr(ExpressionPolynomial{{rational(remainder),affine->coefficient(1)}},symbol,builtins,mathematics,angles));
+            if (const auto rate=expression::exact::realRational(affine->coefficient(1))) {
+                const auto denominator=rate->denominator()/numeric::gcd(rate->denominator(),remainder.denominator())*remainder.denominator();
+                base=normalized(call(builtins,BuiltinId::Divide,{call(builtins,BuiltinId::Add,{call(builtins,BuiltinId::Multiply,{Expr{Number{rate->numerator()*(denominator/rate->denominator())}},Expr{symbol}}),Expr{Number{remainder.numerator()*(denominator/remainder.denominator())}}}),Expr{Number{denominator}}}));
+            }
+            if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,base,integer(0)))==mathematics::TruthValue::True) return {base,*amount};
+        }
+        return {value,0};
+    };
+    const auto [baseA,shiftA]=shifted(a);const auto [baseB,shiftB]=shifted(b);
+    if (shiftA+shiftB>0 && shiftA+shiftB<=16
+        && knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,baseA,integer(0)))==mathematics::TruthValue::True
+        && knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,baseB,integer(0)))==mathematics::TruthValue::True) {
+        std::vector<Expr> numerator,denominator;
+        for (std::uint64_t k=0;k<shiftA;++k) numerator.push_back(normalized(call(builtins,BuiltinId::Add,{baseA,Expr{Number{BigInt::fromUnsigned(k)}}})));
+        for (std::uint64_t k=0;k<shiftB;++k) numerator.push_back(normalized(call(builtins,BuiltinId::Add,{baseB,Expr{Number{BigInt::fromUnsigned(k)}}})));
+        for (std::uint64_t k=0;k<shiftA+shiftB;++k) denominator.push_back(normalized(call(builtins,BuiltinId::Add,{baseA,baseB,Expr{Number{BigInt::fromUnsigned(k)}}})));
+        Expr coefficient=normalized(call(builtins,BuiltinId::Divide,{normalized(call(builtins,BuiltinId::Multiply,std::move(numerator))),normalized(call(builtins,BuiltinId::Multiply,std::move(denominator)))}));
+        for (const auto& predicate:assumptions.predicates()) if (const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate))
+            for (const auto& side:{order->lhs,order->rhs}) if (side.isSymbol()) if (const auto reduced=normalizeRationalExpression(coefficient,side.asSymbol(),builtins,mathematics,angles)) coefficient=normalized(*reduced);
+        return normalized(call(builtins,BuiltinId::Multiply,{coefficient,call(builtins,BuiltinId::Beta,{baseA,baseB})}));
+    }
+    const auto positiveA=expression::exact::realRational(a),positiveB=expression::exact::realRational(b);
+    if (positiveA && positiveB && *positiveA>Rational{} && *positiveB>*positiveA)
+        return call(builtins,BuiltinId::Beta,{b,a});
+    return call(builtins,BuiltinId::Beta,{a,b});
+}
+
+class FiniteIntegralPartition final {
+public:
+    FiniteIntegralPartition(const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+        const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+        const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions)
+        :variable_(variable),lower_(lower),upper_(upper),builtins_(builtins),mathematics_(mathematics),angles_(angles),
+         assumptions_(assumptions),proof_(variable,lower,upper,builtins,mathematics,angles,assumptions),cuts_{lower,upper} {}
+    [[nodiscard]] const std::vector<Expr>& cuts() const {return cuts_;}
+    [[nodiscard]] bool addCut(Expr point) {
+        point=proof_.normalized(std::move(point));
+        for (const auto& cut:cuts_) if (proof_.relation(mathematics::RelationKind::Equal,point,cut)) return true;
+        if (proof_.relation(mathematics::RelationKind::Less,point,lower_)
+            || proof_.relation(mathematics::RelationKind::Greater,point,upper_)) return true;
+        if (!proof_.relation(mathematics::RelationKind::Greater,point,lower_)
+            || !proof_.relation(mathematics::RelationKind::Less,point,upper_) || cuts_.size()>=34) return false;
+        for (auto i=cuts_.begin();i!=cuts_.end();++i) {
+            if (proof_.relation(mathematics::RelationKind::Less,point,*i)) {cuts_.insert(i,std::move(point));return true;}
+            if (!proof_.relation(mathematics::RelationKind::Greater,point,*i)) return false;
+        }
+        return false;
+    }
+    // 全零点を列挙できる族だけを使う。数値の符号標本で零点を推測しない。
+    [[nodiscard]] bool roots(const Expr& source) {
+        if (!containsVariable(source,variable_)) return domainConditionsProven(source,builtins_,mathematics_,assumptions_);
+        if (const auto p=toExpressionPolynomial(source,variable_,builtins_,mathematics_,angles_,{1,32});p) {
+            if (p->degree()==0) return domainConditionsProven(source,builtins_,mathematics_,assumptions_);
+            if (!proof_.relation(mathematics::RelationKind::NotEqual,p->coefficient(1),integer(0))) return false;
+            const Expr point=proof_.over(proof_.times({integer(-1),p->coefficient(0)}),p->coefficient(1));
+            return mathematics::KnowledgeContext{builtins_,mathematics_,assumptions_}.facts(point).isProvablyReal() && addCut(point);
+        }
+        if (const auto p=toRationalPolynomial(source,variable_,builtins_,{16,128});p) {
+            if (p->degree()==2) {
+                const auto a=p->coefficient(2),b=p->coefficient(1),c=p->coefficient(0);
+                const auto d=b*b-Rational{BigInt{4}}*a*c;
+                if (d<Rational{}) return true;
+                const Expr root=proof_.normalized(call(builtins_,BuiltinId::Sqrt,{rational(d)}));
+                const Expr center=proof_.over(rational(-b),rational(Rational{BigInt{2}}*a));
+                const Expr radius=proof_.over(root,rational(Rational{BigInt{2}}*a));
+                return addCut(proof_.minus(center,radius)) && addCut(proof_.plus({center,radius}));
+            }
+            const auto values=detail::rationalCaseRoots(*p);
+            if (!values) return false;
+            for (const auto& value:*values) if (!addCut(rational(value))) return false;
+            return true;
+        }
+        if ((isHead(source,builtins_,BuiltinId::Sin) || isHead(source,builtins_,BuiltinId::Cos))
+            && source.asCall().arguments.size()==1) {
+            const auto phase=toExpressionPolynomial(proof_.physicalPhase(source.asCall().arguments[0]),variable_,
+                builtins_,mathematics_,angles_,{1,32});
+            if (!phase || phase->degree()!=1 || !proof_.relation(mathematics::RelationKind::NotEqual,phase->coefficient(1),integer(0))) return false;
+            const Expr offset=isHead(source,builtins_,BuiltinId::Cos) ? proof_.over(pi(mathematics_),integer(2)):integer(0);
+            const auto index=[&](const Expr& endpoint)->std::optional<std::pair<BigInt,BigInt>> {
+                const Expr value=proof_.minus(proof_.plus({proof_.times({phase->coefficient(1),endpoint}),phase->coefficient(0)}),offset);
+                if (isZero(value)) return std::pair{BigInt{},BigInt{}};
+                if (const auto q=PrimitiveIdentityProof{builtins_}.factor(value,pi(mathematics_))) return std::pair{rationalFloor(*q),rationalFloor(*q)};
+                return certifiedFloors(proof_.over(value,pi(mathematics_)),builtins_,mathematics_,angles_);
+            };
+            const auto lo=index(lower_),hi=index(upper_);
+            if (!lo || !hi) return false;
+            const BigInt from=std::min(lo->first,hi->first)-BigInt{1},to=std::max(lo->second,hi->second)+BigInt{1};
+            if (to-from>BigInt{34}) return false;
+            for (BigInt k=from;k<=to;k+=BigInt{1})
+                if (!addCut(proof_.over(proof_.minus(proof_.plus({proof_.times({Expr{Number{k}},pi(mathematics_)}),offset}),phase->coefficient(0)),phase->coefficient(1)))) return false;
+            return true;
+        }
+        return false;
+    }
+    [[nodiscard]] bool conditionCuts(const Expr& condition,std::size_t depth=0) {
+        if (depth>32) return false;
+        if (!containsVariable(condition,variable_)) return true;
+        if (!condition.isCall()) return false;
+        const auto* head=builtins_.find(condition.asCall().head);if (!head) return false;
+        const auto& a=condition.asCall().arguments;
+        if (head->id==BuiltinId::LogicalAnd) {
+            for (const auto& child:a) if (!conditionCuts(child,depth+1)) return false;
+            return true;
+        }
+        if (a.size()!=2 || !relationKind(head->id)) return false;
+        return roots(proof_.minus(a[0],a[1]));
+    }
+    [[nodiscard]] bool collect(const Expr& source,std::size_t depth=0) {
+        if (++nodes_>2048 || depth>32) return false;
+        if (!source.isCall()) return true;
+        if (isHead(source,builtins_,BuiltinId::Cases)) {
+            for (const auto& item:source.asCall().arguments) {
+                const auto branch=detail::caseBranchView(item,builtins_);
+                if (!branch || (branch->condition && !conditionCuts(*branch->condition,depth+1))) return false;
+                // 枝の値は実際に選ばれるセルでだけ調べる。
+                if (!branch->condition) break;
+            }
+            return true;
+        }
+        if (isHead(source,builtins_,BuiltinId::Abs) && source.asCall().arguments.size()==1)
+            return roots(source.asCall().arguments[0]) && collect(source.asCall().arguments[0],depth+1);
+        for (const auto& child:source.asCall().arguments) if (!collect(child,depth+1)) return false;
+        return true;
+    }
+    [[nodiscard]] std::optional<bool> predicate(const Expr& source,const Expr& point,std::size_t depth=0) {
+        if (depth>32) return std::nullopt;
+        const Expr value=proof_.normalized(substituteSymbol(source,variable_,point));
+        if (value.isBoolean()) return value.asBoolean();
+        if (!value.isCall()) return std::nullopt;
+        const auto* head=builtins_.find(value.asCall().head);if (!head) return std::nullopt;
+        const auto& a=value.asCall().arguments;
+        if (head->id==BuiltinId::LogicalAnd) {
+            const bool andOp=head->id==BuiltinId::LogicalAnd;bool unknown=false;
+            for (const auto& child:a) {const auto result=predicate(child,point,depth+1);if (!result) unknown=true;else if (*result!=andOp) return !andOp;}
+            return unknown ? std::nullopt:std::optional<bool>{andOp};
+        }
+        const auto kind=relationKind(head->id);if (!kind || a.size()!=2) return std::nullopt;
+        if (proof_.relation(*kind,a[0],a[1])) return true;
+        mathematics::RelationKind opposite=mathematics::RelationKind::NotEqual;
+        switch (*kind) {
+        case mathematics::RelationKind::Equal:break;
+        case mathematics::RelationKind::NotEqual:opposite=mathematics::RelationKind::Equal;break;
+        case mathematics::RelationKind::Less:opposite=mathematics::RelationKind::GreaterEqual;break;
+        case mathematics::RelationKind::LessEqual:opposite=mathematics::RelationKind::Greater;break;
+        case mathematics::RelationKind::Greater:opposite=mathematics::RelationKind::LessEqual;break;
+        case mathematics::RelationKind::GreaterEqual:opposite=mathematics::RelationKind::Less;break;
+        }
+        if (proof_.relation(opposite,a[0],a[1])) return false;
+        return std::nullopt;
+    }
+    [[nodiscard]] std::optional<Expr> selected(const Expr& source,const Expr& point,std::size_t depth=0) {
+        if (++selectionNodes_>4096 || depth>32) return std::nullopt;
+        if (!source.isCall()) return source;
+        if (isHead(source,builtins_,BuiltinId::Cases)) {
+            for (const auto& item:source.asCall().arguments) {
+                const auto branch=detail::caseBranchView(item,builtins_);if (!branch) return std::nullopt;
+                const auto use=branch->condition ? predicate(*branch->condition,point):std::optional<bool>{true};
+                if (!use) return std::nullopt;
+                if (*use) return selected(*branch->value,point,depth+1);
+            }
+            return std::nullopt;
+        }
+        if (isHead(source,builtins_,BuiltinId::Abs) && source.asCall().arguments.size()==1) {
+            auto child=selected(source.asCall().arguments[0],point,depth+1);if (!child) return std::nullopt;
+            const Expr at=proof_.normalized(substituteSymbol(*child,variable_,point));
+            if (proof_.relation(mathematics::RelationKind::GreaterEqual,at,integer(0))) return child;
+            if (proof_.relation(mathematics::RelationKind::Less,at,integer(0))) return proof_.times({integer(-1),*child});
+            return std::nullopt;
+        }
+        std::vector<Expr> args;
+        for (const auto& child:source.asCall().arguments) {auto value=selected(child,point,depth+1);if (!value) return std::nullopt;args.push_back(std::move(*value));}
+        // 区分を除く間は定義域の穴を消す正規化を行わない。
+        return Expr::rebuildCall(source.asCall(),std::move(args));
+    }
+private:
+    [[nodiscard]] static std::optional<mathematics::RelationKind> relationKind(BuiltinId id) {
+        switch (id) {
+        case BuiltinId::Equal:return mathematics::RelationKind::Equal;
+        case BuiltinId::NotEqual:return mathematics::RelationKind::NotEqual;
+        case BuiltinId::Less:return mathematics::RelationKind::Less;
+        case BuiltinId::LessEqual:return mathematics::RelationKind::LessEqual;
+        case BuiltinId::Greater:return mathematics::RelationKind::Greater;
+        case BuiltinId::GreaterEqual:return mathematics::RelationKind::GreaterEqual;
+        default:return std::nullopt;
+        }
+    }
+    const expression::Symbol& variable_;Expr lower_,upper_;
+    const evaluation::BuiltinRegistry& builtins_;const mathematics::MathRegistry& mathematics_;
+    const mathematics::AngleSemantics& angles_;const mathematics::AssumptionSet& assumptions_;
+    DefiniteReflectionContext proof_;std::vector<Expr> cuts_;std::size_t nodes_=0,selectionNodes_=0;
+};
+
+thread_local bool activeFinitePartition=false;
+[[nodiscard]] std::optional<Expr> tryBoundedPiecewiseIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (activeFinitePartition || containsNonFiniteValue(lower) || containsNonFiniteValue(upper)
+        || (!containsHead(source,builtins,BuiltinId::Cases) && !containsHead(source,builtins,BuiltinId::Abs))) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)
+        || !proof.relation(mathematics::RelationKind::Less,lower,upper)) return std::nullopt;
+    FiniteIntegralPartition partition{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!partition.collect(source)) return std::nullopt;
+    // 選択枝内の境界を追加してから全セルを再構成する。未選択枝は評価しない。
+    bool stable=false;
+    for (std::size_t pass=0;pass<8 && !stable;++pass) {
+        const auto cuts=partition.cuts();
+        for (std::size_t i=1;i<cuts.size();++i) {
+            const auto value=partition.selected(source,proof.over(proof.plus({cuts[i-1],cuts[i]}),integer(2)));
+            if (!value || !partition.collect(*value)) return std::nullopt;
+        }
+        stable=cuts.size()==partition.cuts().size();
+    }
+    if (!stable) return std::nullopt;
+    for (const auto& point:partition.cuts()) {
+        const auto value=partition.selected(source,point);if (!value) return std::nullopt;
+        const auto defined=detail::rationalCasePointValue(*value,variable,point,builtins,mathematics,angles,assumptions);
+        if (!defined || containsNonFiniteValue(*defined)) return std::nullopt;
+    }
+    const DefiniteExtensionScope scope{activeFinitePartition};std::vector<Expr> values;
+    const auto cuts=partition.cuts();
+    for (std::size_t i=1;i<cuts.size();++i) {
+        const auto value=partition.selected(source,proof.over(proof.plus({cuts[i-1],cuts[i]}),integer(2)));
+        if (!value) return std::nullopt;
+        const Expr integral=integrateExpression(*value,variable,cuts[i-1],cuts[i],builtins,mathematics,angles,infinity,assumptions);
+        if (!closedFiniteIntegralValue(integral,builtins)) return std::nullopt;
+        values.push_back(integral);
+    }
+    return proof.plus(std::move(values));
+}
+
+thread_local bool activePeriodicIntegral=false;
+[[nodiscard]] std::optional<Expr> tryPeriodicIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (activePeriodicIntegral || containsNonFiniteValue(lower) || containsNonFiniteValue(upper)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)
+        || !proof.relation(mathematics::RelationKind::Less,lower,upper)) return std::nullopt;
+    std::vector<Expr> periods;std::size_t nodes=0;
+    const auto collect=[&](auto&& self,const Expr& value,std::size_t depth)->bool {
+        if (++nodes>128 || depth>32) return false;
+        if (isHead(value,builtins,BuiltinId::Cases) || isHead(value,builtins,BuiltinId::CaseBranch)) {
+            for (const auto& child:value.asCall().arguments) if (!self(self,child,depth+1)) return false;
+            return true;
+        }
+        if (!containsVariable(value,variable)) return domainConditionsProven(value,builtins,mathematics,assumptions);
+        if (!value.isCall()) return false;
+        const auto* head=builtins.find(value.asCall().head);if (!head) return false;
+        const auto& a=value.asCall().arguments;
+        if ((head->id==BuiltinId::Sin || head->id==BuiltinId::Cos || head->id==BuiltinId::Tan
+                || head->id==BuiltinId::Cot || head->id==BuiltinId::Sec || head->id==BuiltinId::Csc) && a.size()==1) {
+            const auto phase=toExpressionPolynomial(proof.physicalPhase(a[0]),variable,builtins,mathematics,angles,{1,32});
+            if (!phase || phase->degree()!=1 || !boundsAreProvablyReal(phase->coefficient(0),phase->coefficient(1),builtins,mathematics,assumptions)) return false;
+            Expr rate=phase->coefficient(1);
+            if (proof.relation(mathematics::RelationKind::Less,rate,integer(0))) rate=proof.times({integer(-1),rate});
+            if (!proof.relation(mathematics::RelationKind::Greater,rate,integer(0)) || periods.size()==16) return false;
+            periods.push_back(proof.over(proof.times({integer(2),pi(mathematics)}),rate));return true;
+        }
+        switch (head->id) {
+        case BuiltinId::Add:case BuiltinId::Subtract:case BuiltinId::Multiply:case BuiltinId::Divide:
+        case BuiltinId::Negate:case BuiltinId::Power:case BuiltinId::Abs:case BuiltinId::Sqrt:
+        case BuiltinId::Exp:case BuiltinId::Log:case BuiltinId::Cases:case BuiltinId::CaseBranch:
+        case BuiltinId::Equal:case BuiltinId::NotEqual:case BuiltinId::Less:case BuiltinId::LessEqual:
+        case BuiltinId::Greater:case BuiltinId::GreaterEqual:case BuiltinId::LogicalAnd:break;
+        default:return false;
+        }
+        for (const auto& child:a) if (!self(self,child,depth+1)) return false;
+        return true;
+    };
+    if (!collect(collect,source,0) || periods.empty()) return std::nullopt;
+    Expr period=periods.front();
+    for (const auto& candidate:periods) {
+        const auto ratio=PrimitiveIdentityProof{builtins}.factor(period,candidate);if (!ratio || ratio->isZero()) return std::nullopt;
+        period=proof.times({period,Expr{Number{ratio->denominator()}}});
+    }
+    // 半周期は元の式の恒等性を確認したときだけ採用する。
+    {
+        DefiniteReflectionContext halfProof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+        const auto original=halfProof.normalizeTrig(source),shifted=halfProof.normalizeTrig(substituteSymbol(source,variable,proof.plus({Expr{variable},proof.over(period,integer(2))})));
+        if (original && shifted && (*original==*shifted || PrimitiveIdentityProof{builtins}.zero(proof.minus(*original,*shifted))))
+            period=proof.over(period,integer(2));
+    }
+    const Expr length=proof.minus(upper,lower);Expr quotient=proof.over(length,period),remainder=integer(0),count=integer(0);
+    if (const auto ratio=PrimitiveIdentityProof{builtins}.factor(length,period)) {
+        const BigInt n=rationalFloor(*ratio);if (n<BigInt{1}) return std::nullopt;
+        count=Expr{Number{n}};remainder=proof.minus(length,proof.times({count,period}));
+    }
+    else if (mathematics::KnowledgeContext{builtins,mathematics,assumptions}.facts(quotient).domain==mathematics::NumericDomain::Integer
+        && proof.relation(mathematics::RelationKind::Greater,quotient,integer(0))) count=quotient;
+    else {
+        const auto range=certifiedFloors(quotient,builtins,mathematics,angles);
+        if (!range || range->first!=range->second || range->first<BigInt{1}) return std::nullopt;
+        count=Expr{Number{range->first}};remainder=proof.minus(length,proof.times({count,period}));
+    }
+    if (isOne(count) && isZero(remainder)) return std::nullopt;
+    const DefiniteExtensionScope scope{activePeriodicIntegral};
+    // 有限な一周期の通常積分が証明できれば，その周期移送で収束性も保存される。
+    const Expr cell=integrateExpression(source,variable,integer(0),period,builtins,mathematics,angles,infinity,assumptions);
+    if (!closedFiniteIntegralValue(cell,builtins)) return std::nullopt;
+    Expr rest=integer(0);
+    if (!proof.relation(mathematics::RelationKind::Equal,remainder,integer(0))) {
+        rest=integrateExpression(source,variable,lower,proof.plus({lower,remainder}),builtins,mathematics,angles,infinity,assumptions);
+        if (!closedFiniteIntegralValue(rest,builtins)) return std::nullopt;
+    }
+    return proof.plus({proof.times({count,cell}),rest});
+}
+
+
+// Betaのパラメータ微分から得る対数三角moment。開区間では正の実枝，
+// 端点では可積分なLog特異性であることが族の一部として証明されている。
+thread_local std::size_t finiteLinearityDepth=0;
+[[nodiscard]] std::optional<Expr> tryFiniteIntegralLinearity(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,
+    const mathematics::AssumptionSet& assumptions) {
+    if (finiteLinearityDepth>=8 || !source.isCall()
+        || (!containsHead(source,builtins,BuiltinId::Log) && !containsHead(source,builtins,BuiltinId::Sin)
+            && !containsHead(source,builtins,BuiltinId::Cos) && !containsHead(source,builtins,BuiltinId::Tan)
+            && !containsHead(source,builtins,BuiltinId::Cot) && !containsHead(source,builtins,BuiltinId::Sec)
+            && !containsHead(source,builtins,BuiltinId::Csc))) return std::nullopt;
+    Expr sum=source;std::vector<Expr> coefficients;
+    std::optional<Expr> denominator;
+    if (isHead(source,builtins,BuiltinId::Multiply)) {
+        bool selected=false;
+        for(const auto& factor:source.asCall().arguments) {
+            if (!selected && (isHead(factor,builtins,BuiltinId::Add) || isHead(factor,builtins,BuiltinId::Subtract))) {sum=factor;selected=true;}
+            else coefficients.push_back(factor);
+        }
+        if (!selected) return std::nullopt;
+    } else if (isHead(source,builtins,BuiltinId::Divide) && source.asCall().arguments.size()==2) {
+        sum=source.asCall().arguments[0];denominator=source.asCall().arguments[1];
+    }
+    if ((!isHead(sum,builtins,BuiltinId::Add) && !isHead(sum,builtins,BuiltinId::Subtract))
+        || sum.asCall().arguments.size()>8) return std::nullopt;
+    struct RestoreDepth final {~RestoreDepth(){--finiteLinearityDepth;}} restore;
+    ++finiteLinearityDepth;
+    std::vector<Expr> results;
+    for (const auto& term:sum.asCall().arguments) {
+        std::vector<Expr> factors=coefficients;factors.push_back(term);
+        Expr piece=multiply(builtins,mathematics,angles,std::move(factors));
+        if (denominator) piece=divide(builtins,mathematics,angles,piece,*denominator);
+        const Expr result=integrateExpression(piece,variable,lower,upper,builtins,mathematics,angles,infinity,assumptions);
+        // 個々の通常積分の収束を要求し，発散項の相殺を証明としない。
+        if (containsHead(result,builtins,BuiltinId::SymbolicIntegral) || containsHead(result,builtins,BuiltinId::Limit)
+            || containsNonFiniteValue(result) || containsVariable(result,variable)
+            || !domainConditionsProven(result,builtins,mathematics,assumptions)) return std::nullopt;
+        results.push_back(result);
+    }
+    return simplify(Expr::rebuildCall(sum.asCall(),std::move(results)),builtins,mathematics,angles);
+}
+
+[[nodiscard]] std::optional<Expr> tryLogTrigDefiniteIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions) {
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    const Expr halfPi=proof.over(pi(mathematics),integer(2));
+    const Expr logTwo=call(builtins,BuiltinId::Log,{integer(2)});
+    const Expr piCubed=power(builtins,mathematics,angles,pi(mathematics),integer(3));
+    const Expr j1=proof.times({integer(-1),halfPi,logTwo});
+    const Expr j2=proof.plus({proof.times({halfPi,power(builtins,mathematics,angles,logTwo,integer(2))}),
+        proof.over(piCubed,integer(24))});
+    struct LogFactor { BuiltinId kind;Expr phase;Expr shift;Expr scale;bool absolute=false; };
+    const auto matchLog=[&](const Expr& node)->std::optional<LogFactor> {
+        if (!isHead(node,builtins,BuiltinId::Log) || node.asCall().arguments.size()!=1) return std::nullopt;
+        Expr argument=node.asCall().arguments[0],constant=integer(1),scale=integer(1);
+        if (isHead(argument,builtins,BuiltinId::Multiply)) {
+            std::vector<Expr> constants,dependent;
+            for (const auto& factor:argument.asCall().arguments)
+                (containsVariable(factor,variable) ? dependent:constants).push_back(factor);
+            if (dependent.size()!=1) return std::nullopt;
+            argument=dependent.front();constant=proof.times(std::move(constants));
+        }
+        bool absolute=false;
+        if (isHead(argument,builtins,BuiltinId::Power) && argument.asCall().arguments.size()==2) {
+            scale=argument.asCall().arguments[1];argument=argument.asCall().arguments[0];
+            const auto exponent=expression::exact::realRational(scale);
+            if (!exponent || exponent->isZero()) return std::nullopt;
+            absolute=exponent->isInteger() && (exponent->numerator()%BigInt{2}).isZero();
+        }
+        if (isHead(argument,builtins,BuiltinId::Abs) && argument.asCall().arguments.size()==1) {
+            argument=argument.asCall().arguments[0];absolute=true;
+        }
+        if (!proof.relation(mathematics::RelationKind::Greater,constant,integer(0))
+            || !domainConditionsProven(constant,builtins,mathematics,assumptions)) return std::nullopt;
+        const auto* definition=argument.isCall() ? builtins.find(argument.asCall().head):nullptr;
+        if (!definition || argument.asCall().arguments.size()!=1
+            || (definition->id!=BuiltinId::Sin && definition->id!=BuiltinId::Cos && definition->id!=BuiltinId::Tan))
+            return std::nullopt;
+        return LogFactor{definition->id,proof.physicalPhase(argument.asCall().arguments[0]),
+            isOne(constant) ? integer(0):call(builtins,BuiltinId::Log,{constant}),scale,absolute};
+    };
+    std::size_t terms=0;
+    const auto integrateTerm=[&](auto&& self,const Expr& expression)->std::optional<Expr> {
+        if (++terms>32) return std::nullopt;
+        if (isHead(expression,builtins,BuiltinId::Add) || isHead(expression,builtins,BuiltinId::Subtract)) {
+            std::vector<Expr> values;
+            for (const auto& child:expression.asCall().arguments) {
+                const auto next=self(self,child);if (!next) return std::nullopt;values.push_back(*next);
+            }
+            return proof.normalized(Expr::rebuildCall(expression.asCall(),std::move(values)));
+        }
+        if (isHead(expression,builtins,BuiltinId::Negate) && expression.asCall().arguments.size()==1) {
+            const auto next=self(self,expression.asCall().arguments[0]);
+            return next ? std::optional{proof.times({integer(-1),*next})}:std::nullopt;
+        }
+        std::vector<Expr> factors=isHead(expression,builtins,BuiltinId::Multiply)
+            ? expression.asCall().arguments:std::vector<Expr>{expression};
+        std::vector<LogFactor> logs;std::vector<Expr> other;
+        for (const auto& factor:factors) {
+            if (const auto logMatch=matchLog(factor)) logs.push_back(*logMatch);
+            else if (isHead(factor,builtins,BuiltinId::Power) && factor.asCall().arguments.size()==2
+                && factor.asCall().arguments[1]==integer(2)) {
+                const auto powerLogMatch=matchLog(factor.asCall().arguments[0]);
+                if (!powerLogMatch) other.push_back(factor);else {logs.push_back(*powerLogMatch);logs.push_back(*powerLogMatch);}
+            } else other.push_back(factor);
+        }
+        // Jensenの実数族：a+b cos(theta) の半周期，または一周期。
+        if (logs.empty() && factors.size()==1 && isHead(expression,builtins,BuiltinId::Log)) {
+            const Expr argument=expression.asCall().arguments[0];
+            std::vector<Expr> summands;
+            const auto collect=[&](auto&& recur,const Expr& value,bool negative,std::size_t level)->bool {
+                if (level>8 || summands.size()>8) return false;
+                if (isHead(value,builtins,BuiltinId::Add) || isHead(value,builtins,BuiltinId::Subtract)) {
+                    for (std::size_t i=0;i<value.asCall().arguments.size();++i)
+                        if (!recur(recur,value.asCall().arguments[i],negative != (isHead(value,builtins,BuiltinId::Subtract) && i>0),level+1)) return false;
+                } else summands.push_back(negative ? proof.times({integer(-1),value}):value);
+                return true;
+            };
+            if (!collect(collect,argument,false,0)) return std::nullopt;
+            Expr a=integer(0),b=integer(0),c=integer(0);std::optional<Expr> phase;
+            for (const auto& summand:summands) {
+                if (!containsVariable(summand,variable)) {a=proof.plus({a,summand});continue;}
+                const auto split=splitConstantFactor(summand,variable,builtins,mathematics,angles);
+                std::vector<Expr> parts=isHead(split.dependent,builtins,BuiltinId::Multiply)
+                    ? split.dependent.asCall().arguments:std::vector<Expr>{split.dependent};
+                std::vector<Expr> coefficient{split.constant};
+                bool sine=false,sawTrig=false;
+                for (const auto& part:parts) {
+                    if ((isHead(part,builtins,BuiltinId::Cos) || isHead(part,builtins,BuiltinId::Sin))
+                        && part.asCall().arguments.size()==1 && !sawTrig) {
+                        const auto current=proof.physicalPhase(part.asCall().arguments[0]);
+                        if (phase && *phase!=current) return std::nullopt;
+                        phase=current;sine=isHead(part,builtins,BuiltinId::Sin);sawTrig=true;
+                    }
+                    else if (!containsVariable(part,variable)) coefficient.push_back(part);
+                    else return std::nullopt;
+                }
+                if (!sawTrig) return std::nullopt;
+                (sine ? c:b)=proof.plus({sine ? c:b,proof.times(std::move(coefficient))});
+            }
+            const Expr amplitude=isZero(c) ? call(builtins,BuiltinId::Abs,{b}):call(builtins,BuiltinId::Sqrt,{
+                proof.plus({power(builtins,mathematics,angles,b,integer(2)),power(builtins,mathematics,angles,c,integer(2))})});
+            if (!phase || !boundsAreProvablyReal(b,c,builtins,mathematics,assumptions)
+                || !proof.continuous(a) || !proof.continuous(b) || !proof.continuous(c)
+                || !proof.relation(mathematics::RelationKind::Greater,a,integer(0))
+                || !proof.relation(mathematics::RelationKind::GreaterEqual,a,amplitude)) return std::nullopt;
+            const auto polynomial=toExpressionPolynomial(*phase,variable,builtins,mathematics,angles,{1,32});
+            if (!polynomial || !boundsAreProvablyReal(polynomial->coefficient(0),polynomial->coefficient(1),builtins,mathematics,assumptions)
+                || !proof.relation(mathematics::RelationKind::Greater,polynomial->coefficient(1),integer(0)))
+                return std::nullopt;
+            const auto start=proof.normalized(substituteSymbol(*phase,variable,lower));
+            const auto finish=proof.normalized(substituteSymbol(*phase,variable,upper));
+            const Expr span=proof.minus(finish,start);
+            const bool whole=proof.relation(mathematics::RelationKind::Equal,span,proof.times({integer(2),pi(mathematics)}));
+            if (!whole && (!isZero(c) || !proof.relation(mathematics::RelationKind::Equal,start,integer(0))
+                || !proof.relation(mathematics::RelationKind::Equal,span,pi(mathematics)))) return std::nullopt;
+            return proof.times({proof.minus(upper,lower),call(builtins,BuiltinId::Log,{
+                proof.over(proof.plus({a,call(builtins,BuiltinId::Sqrt,{
+                    proof.minus(power(builtins,mathematics,angles,a,integer(2)),proof.plus({power(builtins,mathematics,angles,b,integer(2)),
+                        power(builtins,mathematics,angles,c,integer(2))}))})}),integer(2))})});
+        }
+        if (logs.empty() || logs.size()>2) return std::nullopt;
+        for (const auto& item:logs) if (item.phase!=logs.front().phase) return std::nullopt;
+        const Expr phase=logs.front().phase;
+        const auto affine=toExpressionPolynomial(phase,variable,builtins,mathematics,angles,{1,32});
+        // 一般のWallis重みも，Betaの1・2階パラメータ微分として閉じる。
+        // Log特異性を掛けても，指数 > -1 という絶対収束条件は変わらない。
+        Expr sineExponent=integer(0),cosineExponent=integer(0);std::vector<Expr> constants;
+        bool sawSine=false,sawCosine=false,weightValid=true;
+        for (Expr item:other) {
+            if (!containsVariable(item,variable)) {constants.push_back(item);continue;}
+            Expr exponent=integer(1);
+            if (isHead(item,builtins,BuiltinId::Power) && item.asCall().arguments.size()==2) {
+                exponent=item.asCall().arguments[1];item=item.asCall().arguments[0];
+            } else if (isHead(item,builtins,BuiltinId::Sqrt) && item.asCall().arguments.size()==1) {
+                exponent=rational(Rational{BigInt{1},BigInt{2}});item=item.asCall().arguments[0];
+            }
+            if (isHead(item,builtins,BuiltinId::Abs) && item.asCall().arguments.size()==1) item=item.asCall().arguments[0];
+            const bool sine=isHead(item,builtins,BuiltinId::Sin),cosine=isHead(item,builtins,BuiltinId::Cos);
+            if ((!sine && !cosine) || item.asCall().arguments.size()!=1 || containsVariable(exponent,variable)
+                || !domainConditionsProven(exponent,builtins,mathematics,assumptions)
+                || !proof.relation(mathematics::RelationKind::Greater,exponent,integer(-1))
+                || !proof.relation(mathematics::RelationKind::Equal,proof.physicalPhase(item.asCall().arguments[0]),phase)
+                || (sine ? sawSine:sawCosine)) {weightValid=false;break;}
+            (sine ? sineExponent:cosineExponent)=exponent;(sine ? sawSine:sawCosine)=true;
+        }
+        if (weightValid && (sawSine || sawCosine) && affine) {
+            const Expr coefficient=proof.times(std::move(constants)),rate=affine->coefficient(1);
+            const Expr start=proof.normalized(substituteSymbol(phase,variable,lower)),finish=proof.normalized(substituteSymbol(phase,variable,upper));
+            const bool forward=proof.relation(mathematics::RelationKind::Equal,start,integer(0))
+                && proof.relation(mathematics::RelationKind::Equal,finish,halfPi);
+            const bool backward=proof.relation(mathematics::RelationKind::Equal,finish,integer(0))
+                && proof.relation(mathematics::RelationKind::Equal,start,halfPi);
+            if ((!forward && !backward) || !boundsAreProvablyReal(affine->coefficient(0),rate,builtins,mathematics,assumptions)
+                || !proof.relation(mathematics::RelationKind::NotEqual,rate,integer(0))
+                || !proof.continuous(coefficient) || !proof.continuous(affine->coefficient(0)) || !proof.continuous(rate)) return std::nullopt;
+            const Expr a=proof.over(proof.plus({sineExponent,integer(1)}),integer(2));
+            const Expr b=proof.over(proof.plus({cosineExponent,integer(1)}),integer(2)),sum=proof.plus({a,b});
+            const auto polygamma=[&](const Expr& argument,bool second) {
+                const auto q=expression::exact::realRational(argument);
+                const auto twice=q ? *q*Rational{BigInt{2}}:Rational{};
+                const auto count=q && *q>Rational{} && twice.isInteger() ? numeric::tryToUint64(twice.numerator()):std::nullopt;
+                const auto countValue=count.value_or(0);
+                if (countValue==0 || countValue>256) return call(builtins,second ? BuiltinId::Trigamma:BuiltinId::Digamma,{argument});
+                const bool half=countValue%2;
+                Expr result=second ? proof.over(power(builtins,mathematics,angles,pi(mathematics),integer(2)),integer(half ? 2:6)):
+                    (half ? proof.minus(call(builtins,BuiltinId::Digamma,{integer(1)}),proof.times({integer(2),logTwo})):
+                        call(builtins,BuiltinId::Digamma,{integer(1)}));
+                for (std::uint64_t k=half ? 1:2;k<countValue;k+=2) {
+                    const Rational t{BigInt::fromUnsigned(k),BigInt{2}};
+                    result=proof.plus({result,rational(second ? -Rational{BigInt{1}}/(t*t):Rational{BigInt{1}}/t)});
+                }
+                return result;
+            };
+            const Expr psiA=polygamma(a,false),psiB=polygamma(b,false),psiSum=polygamma(sum,false);
+            const auto direction=[](BuiltinId kind) {return kind==BuiltinId::Sin ? std::pair{1,0}:
+                kind==BuiltinId::Cos ? std::pair{0,1}:std::pair{1,-1};};
+            const auto derivativeMoment=[&](const LogFactor& f) {
+                const auto [u,v]=direction(f.kind);
+                return proof.over(proof.plus({proof.times({integer(u),psiA}),proof.times({integer(v),psiB}),
+                    proof.times({integer(-u-v),psiSum})}),integer(2));
+            };
+            Expr moment=proof.plus({logs[0].shift,proof.times({logs[0].scale,derivativeMoment(logs[0])})});
+            if (logs.size()==2) {
+                const auto [u,v]=direction(logs[0].kind);const auto [r,s]=direction(logs[1].kind);
+                const Expr covariance=proof.over(proof.plus({proof.times({integer(u*r),polygamma(a,true)}),
+                    proof.times({integer(v*s),polygamma(b,true)}),proof.times({integer(-(u+v)*(r+s)),polygamma(sum,true)})}),integer(4));
+                moment=proof.plus({proof.times({moment,proof.plus({logs[1].shift,proof.times({logs[1].scale,derivativeMoment(logs[1])})})}),
+                    proof.times({logs[0].scale,logs[1].scale,covariance})});
+            }
+            return proof.over(proof.times({coefficient,integer(forward ? 1:-1),finiteBetaValue(a,b,builtins,mathematics,angles,assumptions),moment}),proof.times({integer(2),rate}));
+        }
+        const auto coefficient=toExpressionPolynomial(proof.times(std::move(other)),variable,builtins,mathematics,angles,{1,32});
+        if (!affine || !coefficient || !boundsAreProvablyReal(affine->coefficient(0),affine->coefficient(1),builtins,mathematics,assumptions)
+            || !proof.continuous(affine->coefficient(0))
+            || !proof.continuous(affine->coefficient(1)) || !proof.continuous(coefficient->coefficient(0))
+            || !proof.continuous(coefficient->coefficient(1))) return std::nullopt;
+        const Expr rate=affine->coefficient(1);
+        if (!proof.relation(mathematics::RelationKind::NotEqual,rate,integer(0))) return std::nullopt;
+        const auto start=proof.normalized(substituteSymbol(phase,variable,lower));
+        const auto finish=proof.normalized(substituteSymbol(phase,variable,upper));
+        const bool forward=proof.relation(mathematics::RelationKind::Less,start,finish);
+        const Expr phaseLow=forward ? start:finish,phaseHigh=forward ? finish:start;
+        const Expr orientation=integer(forward ? 1:-1);
+        const bool quarter=proof.relation(mathematics::RelationKind::Equal,phaseLow,integer(0))
+            && proof.relation(mathematics::RelationKind::Equal,phaseHigh,halfPi);
+        bool sineHalf=proof.relation(mathematics::RelationKind::Equal,phaseLow,integer(0))
+            && proof.relation(mathematics::RelationKind::Equal,phaseHigh,pi(mathematics));
+        Expr repetitions=integer(1);
+        if (!quarter && !sineHalf && std::all_of(logs.begin(),logs.end(),[](const LogFactor& f){return f.absolute && f.kind==BuiltinId::Sin;})
+            && coefficient->degree()==0) {
+            const auto first=PrimitiveIdentityProof{builtins}.factor(phaseLow,pi(mathematics));
+            const auto last=PrimitiveIdentityProof{builtins}.factor(phaseHigh,pi(mathematics));
+            const auto zeroFirst=isZero(phaseLow) ? std::optional<Rational>{Rational{}}:first;
+            if (!zeroFirst || !last || !zeroFirst->isInteger() || !last->isInteger() || *last<=*zeroFirst) return std::nullopt;
+            repetitions=rational(*last-*zeroFirst);sineHalf=true;
+        }
+        if (!quarter && !sineHalf) return std::nullopt;
+        if (sineHalf && (std::any_of(logs.begin(),logs.end(),[](const LogFactor& f){return f.kind!=BuiltinId::Sin;}) || coefficient->degree()!=0)) return std::nullopt;
+        Expr moment=integer(0);
+        if (logs.size()==1) {
+            const auto& f=logs[0];
+            const Expr basic=f.kind==BuiltinId::Tan ? integer(0):j1;
+            moment=proof.plus({proof.times({halfPi,f.shift}),proof.times({f.scale,basic})});
+            if (coefficient->degree()==1) {
+                const Expr zeta3=call(builtins,BuiltinId::Zeta,{integer(3)});
+                const Expr weightedSine=proof.plus({proof.times({rational(Rational{BigInt{-1},BigInt{8}}),
+                    power(builtins,mathematics,angles,pi(mathematics),integer(2)),logTwo}),
+                    proof.times({rational(Rational{BigInt{7},BigInt{16}}),zeta3})});
+                const Expr weighted=f.kind==BuiltinId::Sin ? weightedSine:
+                    (f.kind==BuiltinId::Cos ? proof.minus(proof.times({halfPi,j1}),weightedSine):
+                        proof.minus(proof.times({integer(2),weightedSine}),proof.times({halfPi,j1})));
+                const Expr firstMoment=proof.plus({proof.times({f.shift,proof.over(power(builtins,mathematics,angles,halfPi,integer(2)),integer(2))}),
+                    proof.times({f.scale,weighted})});
+                const Expr linear=proof.over(coefficient->coefficient(1),rate);
+                return proof.over(proof.times({orientation,proof.plus({proof.times({proof.minus(coefficient->coefficient(0),proof.times({linear,affine->coefficient(0)})),moment}),
+                    proof.times({linear,firstMoment})})}),rate);
+            }
+        } else {
+            if (coefficient->degree()!=0) return std::nullopt;
+            const auto& f=logs[0];const auto& g=logs[1];
+            if ((f.kind==BuiltinId::Tan)!=(g.kind==BuiltinId::Tan)) return std::nullopt;
+            const Expr first=f.kind==BuiltinId::Tan ? integer(0):j1;
+            const Expr second=f.kind==g.kind ? (f.kind==BuiltinId::Tan ? proof.over(piCubed,integer(8)):j2):
+                proof.minus(proof.times({halfPi,power(builtins,mathematics,angles,logTwo,integer(2))}),proof.over(piCubed,integer(48)));
+            moment=proof.plus({proof.times({halfPi,f.shift,g.shift}),proof.times({first,f.shift,g.scale}),
+                proof.times({first,g.shift,f.scale}),proof.times({second,f.scale,g.scale})});
+        }
+        return proof.over(proof.times({orientation,coefficient->coefficient(0),moment,repetitions,sineHalf ? integer(2):integer(1)}),rate);
+    };
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)
+        || !proof.relation(mathematics::RelationKind::Less,lower,upper)) return std::nullopt;
+    return integrateTerm(integrateTerm,source);
+}
+
+[[nodiscard]] std::optional<Expr> tryRealCosineRootIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (!isHead(source,builtins,BuiltinId::Sqrt) || source.asCall().arguments.size()!=1) return std::nullopt;
+    const auto& radicand=source.asCall().arguments[0];
+    if ((!isHead(radicand,builtins,BuiltinId::Add) && !isHead(radicand,builtins,BuiltinId::Subtract)) || radicand.asCall().arguments.size()!=2) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    Expr constant=integer(0),coefficient=integer(0);std::optional<Expr> phase;
+    for (std::size_t i=0;i<2;++i) {
+        const auto term=isHead(radicand,builtins,BuiltinId::Subtract) && i==1 ? proof.times({integer(-1),radicand.asCall().arguments[i]}):radicand.asCall().arguments[i];
+        if (!containsVariable(term,variable)) {constant=proof.plus({constant,term});continue;}
+        const auto part=splitConstantFactor(term,variable,builtins,mathematics,angles);
+        if (phase || !isHead(part.dependent,builtins,BuiltinId::Cos) || part.dependent.asCall().arguments.size()!=1) return std::nullopt;
+        phase=proof.physicalPhase(part.dependent.asCall().arguments[0]);coefficient=part.constant;
+    }
+    if (!phase || !proof.relation(mathematics::RelationKind::Greater,constant,integer(0)) || !isZero(proof.plus({constant,coefficient}))) return std::nullopt;
+    const auto affine=toExpressionPolynomial(*phase,variable,builtins,mathematics,angles,{1,64});
+    if (!affine || affine->degree()!=1 || !boundsAreProvablyReal(affine->coefficient(0),affine->coefficient(1),builtins,mathematics,assumptions)) return std::nullopt;
+    Expr half=proof.over(*phase,integer(2));if (angles.defaultUnit()!=mathematics::AngleUnit::Radian) half=call(builtins,BuiltinId::UnitApplied,{half,Expr{std::string{"Rad"}}});
+    const auto value=integrateExpression(call(builtins,BuiltinId::Abs,{call(builtins,BuiltinId::Sin,{half})}),variable,lower,upper,builtins,mathematics,angles,infinity,assumptions);
+    if (containsHead(value,builtins,BuiltinId::SymbolicIntegral)) return std::nullopt;
+    return proof.times({call(builtins,BuiltinId::Sqrt,{proof.times({integer(2),constant})}),value});
+}
+
+[[nodiscard]] std::optional<Expr> tryRadialBetaIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions) {
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    Expr numerator=integer(1),base=integer(0),exponent=integer(0);bool found=false;
+    const auto radical=[&](const Expr& term,bool reciprocal)->bool {
+        Expr argument=integer(0),powerValue=integer(0);
+        if (isHead(term,builtins,BuiltinId::Sqrt) && term.asCall().arguments.size()==1) {
+            argument=term.asCall().arguments[0];powerValue=rational(Rational{BigInt{1},BigInt{2}});
+        }
+        else if (isHead(term,builtins,BuiltinId::Power) && term.asCall().arguments.size()==2) {
+            argument=term.asCall().arguments[0];powerValue=term.asCall().arguments[1];
+        }
+        else return false;
+        const auto polynomial=toRationalPolynomial(argument,variable,builtins,{2,8});
+        if (!polynomial || polynomial->degree()!=2 || !polynomial->coefficient(1).isZero()
+            || polynomial->coefficient(0)<=Rational{} || polynomial->coefficient(2)>=Rational{} || found) return false;
+        base=argument;exponent=reciprocal ? proof.times({integer(-1),powerValue}):powerValue;found=true;return true;
+    };
+    if (isHead(source,builtins,BuiltinId::Divide) && source.asCall().arguments.size()==2) {
+        if (!radical(source.asCall().arguments[1],true)) return std::nullopt;
+        numerator=source.asCall().arguments[0];
+    }
+    else {
+        std::vector<Expr> values=isHead(source,builtins,BuiltinId::Multiply) ? source.asCall().arguments:std::vector<Expr>{source},rest;
+        for (const auto& term:values) {if (!radical(term,false)) rest.push_back(term);}
+        numerator=proof.times(std::move(rest));
+    }
+    if (!found || containsVariable(exponent,variable) || !proof.relation(mathematics::RelationKind::Greater,exponent,integer(-1))) return std::nullopt;
+    const auto radial=toRationalPolynomial(base,variable,builtins,{2,8});
+    const auto polynomial=toExpressionPolynomial(numerator,variable,builtins,mathematics,angles,{16,64});
+    if (!radial || !polynomial) return std::nullopt;
+    const Expr scale=rational(-radial->coefficient(2)),radius=proof.normalized(call(builtins,BuiltinId::Sqrt,{
+        rational(radial->coefficient(0)/(-radial->coefficient(2)))}));
+    const bool centered=proof.relation(mathematics::RelationKind::Equal,lower,proof.times({integer(-1),radius})) && proof.relation(mathematics::RelationKind::Equal,upper,radius);
+    const bool right=proof.relation(mathematics::RelationKind::Equal,lower,integer(0)) && proof.relation(mathematics::RelationKind::Equal,upper,radius);
+    const bool left=proof.relation(mathematics::RelationKind::Equal,lower,proof.times({integer(-1),radius})) && proof.relation(mathematics::RelationKind::Equal,upper,integer(0));
+    if (!centered && !right && !left) return std::nullopt;
+    std::vector<Expr> values;
+    for (std::size_t k=0;k<=polynomial->degree();++k) {
+        if (centered && k%2) continue;
+        if (!domainConditionsProven(polynomial->coefficient(k),builtins,mathematics,assumptions)) return std::nullopt;
+        values.push_back(proof.times({polynomial->coefficient(k),centered ? integer(1):rational(Rational{BigInt{left && k%2 ? -1:1},BigInt{2}}),
+            isOne(scale) ? integer(1):call(builtins,BuiltinId::Power,{scale,exponent}),isOne(radius) ? integer(1):call(builtins,BuiltinId::Power,{radius,proof.plus({integer(k+1),proof.times({integer(2),exponent})})}),
+            finiteBetaValue(rational(Rational{BigInt::fromUnsigned(k+1),BigInt{2}}),proof.plus({exponent,integer(1)}),builtins,mathematics,angles,assumptions)}));
+    }
+    return proof.plus(std::move(values));
+}
+
+[[nodiscard]] std::optional<Expr> tryWallisIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions) {
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    const FactorSplit factors=splitConstantFactor(source,variable,builtins,mathematics,angles);
+    std::vector<Expr> terms=isHead(factors.dependent,builtins,BuiltinId::Multiply) ? factors.dependent.asCall().arguments:std::vector<Expr>{factors.dependent};
+    Expr sine=integer(0),cosine=integer(0);std::optional<Expr> phase;bool absSine=false,absCosine=false,seenSine=false,seenCosine=false;
+    for (Expr term:terms) {
+        Expr exponent=integer(1);
+        if (isHead(term,builtins,BuiltinId::Power) && term.asCall().arguments.size()==2) {exponent=term.asCall().arguments[1];term=term.asCall().arguments[0];}
+        else if (isHead(term,builtins,BuiltinId::Sqrt) && term.asCall().arguments.size()==1) {exponent=rational(Rational{BigInt{1},BigInt{2}});term=term.asCall().arguments[0];}
+        bool absolute=false;
+        if (isHead(term,builtins,BuiltinId::Abs) && term.asCall().arguments.size()==1) {absolute=true;term=term.asCall().arguments[0];}
+        if ((!isHead(term,builtins,BuiltinId::Sin) && !isHead(term,builtins,BuiltinId::Cos)) || term.asCall().arguments.size()!=1
+            || containsVariable(exponent,variable) || !domainConditionsProven(exponent,builtins,mathematics,assumptions)
+            || !proof.relation(mathematics::RelationKind::Greater,exponent,integer(-1))) return std::nullopt;
+        const Expr argument=proof.physicalPhase(term.asCall().arguments[0]);
+        if (phase && !proof.relation(mathematics::RelationKind::Equal,*phase,argument)) return std::nullopt;
+        phase=argument;
+        if (isHead(term,builtins,BuiltinId::Sin)) {if (seenSine) return std::nullopt;seenSine=true;sine=exponent;absSine=absolute;}
+        else {if (seenCosine) return std::nullopt;seenCosine=true;cosine=exponent;absCosine=absolute;}
+    }
+    if (!phase || !domainConditionsProven(factors.constant,builtins,mathematics,assumptions)) return std::nullopt;
+    const auto affine=toExpressionPolynomial(*phase,variable,builtins,mathematics,angles,{1,32});
+    if (!affine || affine->degree()!=1 || !boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)
+        || !boundsAreProvablyReal(affine->coefficient(0),affine->coefficient(1),builtins,mathematics,assumptions)) return std::nullopt;
+    Expr lo=proof.normalized(substituteSymbol(*phase,variable,lower)),hi=proof.normalized(substituteSymbol(*phase,variable,upper)),rate=affine->coefficient(1);
+    if (proof.relation(mathematics::RelationKind::Less,rate,integer(0))) {std::swap(lo,hi);rate=proof.times({integer(-1),rate});}
+    if (!proof.relation(mathematics::RelationKind::Greater,rate,integer(0))) return std::nullopt;
+    const Expr halfPi=proof.over(pi(mathematics),integer(2));Expr multiplier=integer(0);
+    if (proof.relation(mathematics::RelationKind::Equal,lo,integer(0)) && proof.relation(mathematics::RelationKind::Equal,hi,halfPi)) multiplier=rational(Rational{BigInt{1},BigInt{2}});
+    else if (isZero(cosine) && proof.relation(mathematics::RelationKind::Equal,lo,integer(0)) && proof.relation(mathematics::RelationKind::Equal,hi,pi(mathematics))) multiplier=integer(1);
+    else if (isZero(sine) && proof.relation(mathematics::RelationKind::Equal,lo,proof.times({integer(-1),halfPi})) && proof.relation(mathematics::RelationKind::Equal,hi,halfPi)) multiplier=integer(1);
+    else if (((absSine && isZero(cosine)) || (absCosine && isZero(sine)))
+        && proof.relation(mathematics::RelationKind::Equal,proof.minus(hi,lo),pi(mathematics))) multiplier=integer(1);
+    else return std::nullopt;
+    return proof.over(proof.times({factors.constant,multiplier,finiteBetaValue(
+        proof.over(proof.plus({sine,integer(1)}),integer(2)),proof.over(proof.plus({cosine,integer(1)}),integer(2)),builtins,mathematics,angles,assumptions)}),rate);
+}
+
+[[nodiscard]] std::optional<Expr> tryReciprocalIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    const bool halfLine=isZero(lower) && isInfinityExpr(upper,infinity);
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!halfLine && (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)
+        || !proof.relation(mathematics::RelationKind::Greater,lower,integer(0))
+        || !proof.relation(mathematics::RelationKind::Less,lower,upper)
+        || !proof.relation(mathematics::RelationKind::Equal,proof.times({lower,upper}),integer(1)) || !proof.continuous(source))) return std::nullopt;
+    // 収束証明は有理函数係数の有限log多項式に限定する。
+    symbols::SymbolTable local;const auto logVariable=local.intern("$ReciprocalLog");bool sawLog=false;std::size_t nodes=0;
+    const auto mask=[&](auto&& self,const Expr& value)->std::optional<Expr> {
+        if (++nodes>256) return std::nullopt;
+        if (isHead(value,builtins,BuiltinId::Log) && value.asCall().arguments.size()==1 && value.asCall().arguments[0]==Expr{variable}) {sawLog=true;return Expr{logVariable};}
+        if (!value.isCall()) return value;
+        std::vector<Expr> args;for (const auto& child:value.asCall().arguments) {auto next=self(self,child);if (!next) return std::nullopt;args.push_back(*next);}
+        return Expr::rebuildCall(value.asCall(),std::move(args));
+    };
+    const auto masked=mask(mask,source);if (!masked || !sawLog) return std::nullopt;
+    const auto conversion=toExpressionPolynomialWithConditions(*masked,logVariable,builtins,mathematics,angles,{32,128});
+    if (!conversion) return std::nullopt;
+    const auto& logarithmic=conversion->polynomial;
+    if (halfLine) for (const auto& coefficient:logarithmic.coefficients()) {
+        if (isZero(coefficient)) continue;
+        const auto form=toRationalFunctionForm(coefficient,variable,builtins);if (!form || form->denominator.isZero()) return std::nullopt;
+        const Expr denominator=polynomialToExpandedExpr(form->denominator,variable,builtins);
+        if (!rationalDenominatorHasNoRealPoleOnImproperPath(call(builtins,BuiltinId::Divide,{integer(1),denominator}),variable,integer(0),Expr{infinity},builtins,infinity)) return std::nullopt;
+        std::size_t numeratorOrder=0,denominatorOrder=0;
+        while (numeratorOrder<form->numerator.degree() && form->numerator.coefficient(numeratorOrder).isZero()) ++numeratorOrder;
+        while (denominatorOrder<form->denominator.degree() && form->denominator.coefficient(denominatorOrder).isZero()) ++denominatorOrder;
+        if (numeratorOrder<denominatorOrder || form->numerator.degree()+2>form->denominator.degree()) return std::nullopt;
+    }
+    const Expr inverse=proof.over(integer(1),Expr{variable});
+    Expr transformed=integer(0);
+    std::vector<Expr> transformedTerms;
+    for (std::size_t k=0;k<=logarithmic.degree();++k) {
+        const Expr coefficient=substituteSymbol(logarithmic.coefficient(k),variable,inverse);
+        transformedTerms.push_back(proof.times({coefficient,call(builtins,BuiltinId::Power,{
+            proof.times({integer(-1),call(builtins,BuiltinId::Log,{Expr{variable}})}),integer(k)}),proof.over(integer(1),call(builtins,BuiltinId::Power,{Expr{variable},integer(2)}))}));
+    }
+    transformed=proof.plus(std::move(transformedTerms));
+    if (!PrimitiveIdentityProof{builtins}.zero(proof.plus({source,transformed}))) return std::nullopt;
+    return integer(0);
+}
+
+[[nodiscard]] std::optional<Expr> tryFiniteExponentialParameterIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper) || containsVariable(lower,variable) || containsVariable(upper,variable)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions) || !proof.relation(mathematics::RelationKind::Less,lower,upper)) return std::nullopt;
+    std::vector<Expr> factors=isHead(source,builtins,BuiltinId::Multiply) ? source.asCall().arguments:std::vector<Expr>{source};
+    std::optional<Expr> argument;std::vector<Expr> rest;
+    for (const auto& factor:factors) {
+        if (isHead(factor,builtins,BuiltinId::Exp) && factor.asCall().arguments.size()==1 && containsVariable(factor,variable)) {
+            if (argument) return std::nullopt;
+            argument=factor.asCall().arguments[0];
+        }
+        else rest.push_back(factor);
+    }
+    if (!argument) return std::nullopt;
+    const auto phase=toExpressionPolynomial(*argument,variable,builtins,mathematics,angles,{1,32});
+    const auto polynomial=toExpressionPolynomial(proof.times(std::move(rest)),variable,builtins,mathematics,angles,{16,64});
+    if (!phase || phase->degree()!=1 || !polynomial) return std::nullopt;
+    const Expr rate=phase->coefficient(1);
+    // 有限区間上の多項式×expは複素パラメータについてもentireである。
+    // 裸の形式パラメータも含め，a=0を除く局所表示だけを大域値にしない。
+    if (rate.isNumber() || containsNonFiniteValue(rate)
+        || (!rate.isSymbol() && !mathematics::KnowledgeContext{builtins,mathematics,assumptions}.facts(rate).isProvablyComplex())
+        || !domainConditionsProven(rate,builtins,mathematics,assumptions) || !domainConditionsProven(phase->coefficient(0),builtins,mathematics,assumptions)) return std::nullopt;
+    std::vector<Expr> zeroTerms;
+    for (std::size_t k=0;k<=polynomial->degree();++k) {
+        if (!domainConditionsProven(polynomial->coefficient(k),builtins,mathematics,assumptions)) return std::nullopt;
+        zeroTerms.push_back(proof.times({polynomial->coefficient(k),proof.over(proof.minus(
+            call(builtins,BuiltinId::Power,{upper,integer(k+1)}),call(builtins,BuiltinId::Power,{lower,integer(k+1)})),integer(k+1))}));
+    }
+    const Expr zeroValue=proof.times({call(builtins,BuiltinId::Exp,{phase->coefficient(0)}),proof.plus(std::move(zeroTerms))});
+    if (proof.relation(mathematics::RelationKind::Equal,rate,integer(0))) return zeroValue;
+    if (proof.relation(mathematics::RelationKind::NotEqual,rate,integer(0))) return std::nullopt;
+    Expr primitive=integrateCore(source,variable,builtins,mathematics,angles,0);
+    if (!closedFiniteIntegralValue(primitive,builtins)) return std::nullopt;
+    auto nonzero=assumptions;nonzero.add(mathematics::relation(mathematics::RelationKind::NotEqual,rate,integer(0)));
+    const Expr high=endpointPrimitiveValue(primitive,variable,upper,LimitDirection::Left,builtins,mathematics,angles,infinity,nonzero);
+    const Expr low=endpointPrimitiveValue(primitive,variable,lower,LimitDirection::Right,builtins,mathematics,angles,infinity,nonzero);
+    if (!closedFiniteIntegralValue(high,builtins) || !closedFiniteIntegralValue(low,builtins)) return std::nullopt;
+    return detail::makeCases(builtins,{
+        detail::makeCaseBranch(builtins,proof.minus(high,low),call(builtins,BuiltinId::NotEqual,{rate,integer(0)})),
+        detail::makeCaseBranch(builtins,zeroValue,call(builtins,BuiltinId::Equal,{rate,integer(0)}))});
+}
+
+// 元の函数の開区間連続性と，各切断点の片側極限を別々に確認する。
+// 通常の広義積分であり，発散する左右の値を主値として相殺しない。
+[[nodiscard]] std::optional<Expr> tryPuncturedFiniteIntegral(
+    const Expr& source,const Expr& primitive,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const expression::Symbol& infinity,const mathematics::AssumptionSet& assumptions) {
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper) || containsHead(source,builtins,BuiltinId::Cases)
+        || containsHead(source,builtins,BuiltinId::Abs)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions) || !proof.relation(mathematics::RelationKind::Less,lower,upper)) return std::nullopt;
+    const auto conditions=mathematics::expressionDomainConditions(source,builtins,mathematics);if (!conditions || conditions->empty()) return std::nullopt;
+    FiniteIntegralPartition partition{variable,lower,upper,builtins,mathematics,angles,assumptions};bool dependent=false;
+    for (const auto& predicate:conditions->predicates()) {
+        const auto* relation=std::get_if<mathematics::RelationPredicate>(&predicate);
+        if (!relation || (!containsVariable(relation->lhs,variable) && !containsVariable(relation->rhs,variable))) continue;
+        dependent=true;
+        if (!partition.roots(proof.minus(relation->lhs,relation->rhs))) return std::nullopt;
+    }
+    if (!dependent) return std::nullopt;
+    const auto& cuts=partition.cuts();
+    std::vector<Expr> increments;
+    for (std::size_t i=1;i<cuts.size();++i) {
+        auto cellAssumptions = assumptions;
+        cellAssumptions.add(mathematics::relation(mathematics::RelationKind::Greater, Expr{variable}, cuts[i-1]));
+        cellAssumptions.add(mathematics::relation(mathematics::RelationKind::Less, Expr{variable}, cuts[i]));
+        if (detail::realContinuityOnOpenInterval(source,variable,cuts[i-1],cuts[i],builtins,mathematics,angles,cellAssumptions)!=mathematics::TruthValue::True) return std::nullopt;
+        // Log等の被積分函数自身は切断点で発散してよい。各開区間の
+        // 原始函数が内向きの両端で有限値を持つことを個別に証明する。
+        const Expr high=endpointPrimitiveValue(primitive,variable,cuts[i],LimitDirection::Left,builtins,mathematics,angles,infinity,cellAssumptions);
+        const Expr low=endpointPrimitiveValue(primitive,variable,cuts[i-1],LimitDirection::Right,builtins,mathematics,angles,infinity,cellAssumptions);
+        if (!closedFiniteIntegralValue(high,builtins) || !closedFiniteIntegralValue(low,builtins)) return std::nullopt;
+        increments.push_back(proof.minus(high,low));
+    }
+    return proof.plus(std::move(increments));
+}
+
 } // namespace
 
 namespace {
@@ -7696,15 +11282,39 @@ namespace {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AssumptionSet& assumptions) {
-    return mathematics::KnowledgeContext{builtins, mathematics, assumptions}.prove(
-        mathematics::relation(mathematics::RelationKind::Greater, lhs, rhs))
-        == mathematics::TruthValue::True;
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,assumptions};
+    if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,lhs,rhs))==mathematics::TruthValue::True) return true;
+    for (const auto& predicate:assumptions.predicates()) {
+        const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate);if (!order) continue;
+        const bool direct=order->lhs==lhs && (order->relation==mathematics::RelationKind::Greater || order->relation==mathematics::RelationKind::GreaterEqual);
+        const bool reversed=order->rhs==lhs && (order->relation==mathematics::RelationKind::Less || order->relation==mathematics::RelationKind::LessEqual);
+        if (!direct && !reversed) continue;
+        const auto& bound=direct ? order->rhs:order->lhs;
+        const bool strict=order->relation==mathematics::RelationKind::Greater || order->relation==mathematics::RelationKind::Less;
+        if (knowledge.prove(mathematics::relation(strict ? mathematics::RelationKind::GreaterEqual:mathematics::RelationKind::Greater,bound,rhs))==mathematics::TruthValue::True) return true;
+    }
+    const Expr difference=call(builtins,BuiltinId::Subtract,{lhs,rhs});
+    for (const auto& predicate:assumptions.predicates()) {
+        const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate);
+        if (!order || (order->relation!=mathematics::RelationKind::Greater
+            && order->relation!=mathematics::RelationKind::Less)) continue;
+        const Expr reference=call(builtins,BuiltinId::Subtract,{order->lhs,order->rhs});
+        if (const auto factor=PrimitiveIdentityProof{builtins}.factor(difference,reference);factor
+            && ((order->relation==mathematics::RelationKind::Greater && *factor>Rational{})
+                || (order->relation==mathematics::RelationKind::Less && *factor<Rational{}))) return true;
+    }
+    return false;
 }
 
 [[nodiscard]] std::optional<Expr> variablePowerExponent(
     const Expr& expression,
     const expression::Symbol& variable,
     const evaluation::BuiltinRegistry& builtins) {
+    if ((isHead(expression,builtins,BuiltinId::Sqrt) || isHead(expression,builtins,BuiltinId::Cbrt))
+        && expression.asCall().arguments.size()==1 && expression.asCall().arguments[0].isSymbol()
+        && expression.asCall().arguments[0].asSymbol().sameIdentity(variable))
+        return rational(Rational{BigInt{1},BigInt{isHead(expression,builtins,BuiltinId::Sqrt) ? 2:3}});
+    if (isExactOneExpr(expression)) return integer(0);
     if (expression.isSymbol() && expression.asSymbol().sameIdentity(variable))
         return integer(1);
     if (isHead(expression, builtins, BuiltinId::Power)
@@ -7740,24 +11350,29 @@ struct GammaKernelMatch final {
     else
         factors.push_back(outer.dependent);
 
-    const Expr* exponential = nullptr;
-    std::optional<Expr> monomialExponent;
-    for (const Expr& factor : factors) {
-        if (isHead(factor, builtins, BuiltinId::Exp)
-            && factor.asCall().arguments.size() == 1) {
-            if (exponential)
-                return std::nullopt;
-            exponential = &factor;
-            continue;
+    const Expr* exponential = nullptr;int exponentialSign=1;
+    Expr monomialExponent=integer(0);std::size_t nodes=0;
+    const auto collect=[&](auto&& self,const Expr& factor,int sign,std::size_t depth)->bool {
+        if (++nodes>128 || depth>24) return false;
+        if (isOne(factor)) return true;
+        if (isHead(factor,builtins,BuiltinId::Multiply)) {
+            for (const auto& term:factor.asCall().arguments) if (!self(self,term,sign,depth+1)) return false;
+            return true;
         }
-        if (isOne(factor))
-            continue;
-        if (monomialExponent)
-            return std::nullopt;
-        monomialExponent = variablePowerExponent(factor, variable, builtins);
-        if (!monomialExponent)
-            return std::nullopt;
-    }
+        if (isHead(factor,builtins,BuiltinId::Divide) && factor.asCall().arguments.size()==2)
+            return self(self,factor.asCall().arguments[0],sign,depth+1)
+                && self(self,factor.asCall().arguments[1],-sign,depth+1);
+        if (isHead(factor,builtins,BuiltinId::Exp) && factor.asCall().arguments.size()==1) {
+            if (exponential) return false;
+            exponential=&factor;exponentialSign=sign;return true;
+        }
+        const auto exponent=variablePowerExponent(factor,variable,builtins);
+        if (!exponent) return false;
+        monomialExponent=simplify(add(builtins,mathematics,angles,{monomialExponent,
+            multiply(builtins,mathematics,angles,{integer(sign),*exponent})}),builtins,mathematics,angles);
+        return true;
+    };
+    for (const Expr& factor:factors) if (!collect(collect,factor,1,0)) return std::nullopt;
     if (!exponential)
         return std::nullopt;
 
@@ -7772,11 +11387,11 @@ struct GammaKernelMatch final {
         return std::nullopt;
 
     Expr scale = simplify(
-        negate(builtins, mathematics, angles, exponentSplit.constant),
+        negate(builtins, mathematics, angles, multiply(builtins,mathematics,angles,{integer(exponentialSign),exponentSplit.constant})),
         builtins, mathematics, angles);
     Expr nu = simplify(
         add(builtins, mathematics, angles,
-            {monomialExponent ? *monomialExponent : integer(0), integer(1)}),
+            {monomialExponent, integer(1)}),
         builtins, mathematics, angles);
     return GammaKernelMatch{std::move(outer.constant), std::move(nu), *mu, std::move(scale)};
 }
@@ -8348,6 +11963,222 @@ struct MellinBinomialKernel final {
         multiply(builtins, mathematics, angles, {rational(kernel->q), scalePower})), context);
 }
 
+// 実数と分かる辺との順序前提から，相手の単一パラメータの実数性を得る。
+// 合成式の実数性から内側の記号を実数とみなす逆向き推論は行わない。
+[[nodiscard]] mathematics::AssumptionSet conditionalOrderAssumptions(
+    const mathematics::AssumptionSet& source,const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics) {
+    auto result=source;
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,result};
+    for (const auto& predicate:source.predicates()) {
+        const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate);
+        if (!order || (order->relation!=mathematics::RelationKind::Greater
+            && order->relation!=mathematics::RelationKind::GreaterEqual
+            && order->relation!=mathematics::RelationKind::Less
+            && order->relation!=mathematics::RelationKind::LessEqual)) continue;
+        if (order->lhs.isSymbol() && knowledge.facts(order->rhs).isProvablyReal())
+            result.add(mathematics::elementOf(order->lhs,mathematics::NumericDomain::Real));
+        if (order->rhs.isSymbol() && knowledge.facts(order->lhs).isProvablyReal())
+            result.add(mathematics::elementOf(order->rhs,mathematics::NumericDomain::Real));
+    }
+    return result;
+}
+
+// 記号係数は証明された実数・符号条件だけを使う。数値標本で枝を選ばない。
+struct ConditionalQuadraticPrimitive final {
+    Expr primitive;
+    Expr radicand;
+    Expr leading;
+    Expr offset;
+    Rational exponent;
+};
+
+[[nodiscard]] std::optional<Expr> tryAffineReciprocalPower(
+    const Expr& source, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& sourceAssumptions) {
+    const auto assumptions=conditionalOrderAssumptions(sourceAssumptions,builtins,mathematics);
+    if (!isHead(source,builtins,BuiltinId::Divide) || source.asCall().arguments.size()!=2)
+        return std::nullopt;
+    const auto& args=source.asCall().arguments;
+    if (containsVariable(args[0],variable) || !isHead(args[1],builtins,BuiltinId::Power)
+        || args[1].asCall().arguments.size()!=2
+        || !domainConditionsProven(args[0],builtins,mathematics,assumptions)) return std::nullopt;
+    const auto& powerArgs=args[1].asCall().arguments;
+    const auto exponent=expression::exact::realRational(powerArgs[1]);
+    if (!exponent || *exponent<=Rational{}) return std::nullopt;
+    const auto affine=toExpressionPolynomial(powerArgs[0],variable,builtins,mathematics,angles,{1,32});
+    if (!affine || affine->degree()!=1
+        || !domainConditionsProven(affine->coefficient(0),builtins,mathematics,assumptions)
+        || !domainConditionsProven(affine->coefficient(1),builtins,mathematics,assumptions)) return std::nullopt;
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,assumptions};
+    if (knowledge.prove(mathematics::relation(mathematics::RelationKind::NotEqual,
+            affine->coefficient(1),integer(0)))!=mathematics::TruthValue::True) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+    const Rational next=Rational{BigInt{1}}-*exponent;
+    if (next<Rational{})
+        return divide(builtins,mathematics,angles,negate(builtins,mathematics,angles,args[0]),
+            multiply(builtins,mathematics,angles,{affine->coefficient(1),rational(-next),
+                power(builtins,mathematics,angles,powerArgs[0],rational(-next))}));
+    const Expr primitive=next.isZero() ? call(builtins,BuiltinId::Log,{powerArgs[0]})
+        : divide(builtins,mathematics,angles,power(builtins,mathematics,angles,powerArgs[0],rational(next)),rational(next));
+    return multiply(builtins,mathematics,angles,{args[0],
+        divide(builtins,mathematics,angles,primitive,affine->coefficient(1))});
+}
+
+[[nodiscard]] std::optional<ConditionalQuadraticPrimitive> tryConditionalQuadraticPrimitive(
+    const Expr& source, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& sourceAssumptions) {
+    const auto assumptions=conditionalOrderAssumptions(sourceAssumptions,builtins,mathematics);
+    const auto split=splitConstantFactor(source,variable,builtins,mathematics,angles);
+    if (!domainConditionsProven(split.constant,builtins,mathematics,assumptions)) return std::nullopt;
+    Expr base=split.dependent,outsideFactor=split.constant;Rational exponent{BigInt{1}};
+    if (isHead(base,builtins,BuiltinId::Divide) && base.asCall().arguments.size()==2
+        && !containsVariable(base.asCall().arguments[0],variable)) {
+        const Expr numerator=base.asCall().arguments[0];
+        if (!domainConditionsProven(numerator,builtins,mathematics,assumptions)) return std::nullopt;
+        outsideFactor=multiply(builtins,mathematics,angles,{outsideFactor,numerator});
+        base=Expr{base.asCall().arguments[1]};exponent=Rational{BigInt{-1}};
+    }
+    if (isHead(base,builtins,BuiltinId::Sqrt) && base.asCall().arguments.size()==1) {
+        exponent*=Rational{BigInt{1},BigInt{2}};base=Expr{base.asCall().arguments[0]};
+    } else if (isHead(base,builtins,BuiltinId::Power) && base.asCall().arguments.size()==2) {
+        const auto value=expression::exact::realRational(base.asCall().arguments[1]);if (!value) return std::nullopt;
+        exponent*=*value;base=Expr{base.asCall().arguments[0]};
+    }
+    if (exponent!=Rational{BigInt{-1}} && exponent!=Rational{BigInt{-1},BigInt{2}}
+        && exponent!=Rational{BigInt{1},BigInt{2}}) return std::nullopt;
+    const auto polynomial=toExpressionPolynomial(base,variable,builtins,mathematics,angles,{2,64});
+    if (!polynomial || polynomial->degree()!=2) return std::nullopt;
+    const auto& a=polynomial->coefficient(2);const auto& b=polynomial->coefficient(1);const auto& c=polynomial->coefficient(0);
+    if (expression::exact::realRational(a) && expression::exact::realRational(b)
+        && expression::exact::realRational(c)) return std::nullopt;
+    const mathematics::KnowledgeContext knowledge{builtins,mathematics,assumptions};
+    for (const auto& coefficient:{a,b,c})
+        if (!knowledge.facts(coefficient).isProvablyReal()
+            || !domainConditionsProven(coefficient,builtins,mathematics,assumptions)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,integer(0),integer(1),builtins,mathematics,angles,assumptions};
+    const bool positive=proof.relation(mathematics::RelationKind::Greater,a,integer(0));
+    if (!positive && !proof.relation(mathematics::RelationKind::Less,a,integer(0))) return std::nullopt;
+    const Expr shift=proof.over(b,proof.times({integer(2),a}));
+    const Expr offset=proof.minus(c,proof.over(power(builtins,mathematics,angles,b,integer(2)),proof.times({integer(4),a})));
+    if (!proof.relation(mathematics::RelationKind::Greater,offset,integer(0))) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
+    const Expr magnitude=positive ? a:proof.times({integer(-1),a});
+    const Expr rootA=call(builtins,BuiltinId::Sqrt,{magnitude}),rootOffset=call(builtins,BuiltinId::Sqrt,{offset});
+    const Expr centered=proof.plus({Expr{variable},shift});
+    const Expr argument=proof.over(proof.times({rootA,centered}),rootOffset);
+    Expr primitive=integer(0);
+    if (exponent==Rational{BigInt{-1}}) {
+        primitive=proof.over(call(builtins,positive ? BuiltinId::Atan:BuiltinId::Atanh,{argument}),proof.times({rootA,rootOffset}));
+        if (positive) primitive=proof.times({primitive,radiansPerInverseAngleUnit(builtins,mathematics,angles)});
+    } else {
+        Expr inverseRootPrimitive=proof.over(call(builtins,positive ? BuiltinId::Asinh:BuiltinId::Asin,{argument}),rootA);
+        if (!positive) inverseRootPrimitive=proof.times({inverseRootPrimitive,radiansPerInverseAngleUnit(builtins,mathematics,angles)});
+        primitive=exponent==Rational{BigInt{-1},BigInt{2}} ? inverseRootPrimitive
+            : proof.over(proof.plus({proof.times({centered,call(builtins,BuiltinId::Sqrt,{base})}),
+                proof.times({offset,inverseRootPrimitive})}),integer(2));
+    }
+    return ConditionalQuadraticPrimitive{proof.times({outsideFactor,primitive}),base,a,offset,exponent};
+}
+
+[[nodiscard]] std::optional<Expr> tryConditionalQuadraticDefiniteIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& sourceAssumptions) {
+    const auto assumptions=conditionalOrderAssumptions(sourceAssumptions,builtins,mathematics);
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper)
+        || !boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)) return std::nullopt;
+    const auto match=tryConditionalQuadraticPrimitive(source,variable,builtins,mathematics,angles,assumptions);
+    if (!match) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!proof.relation(mathematics::RelationKind::Less,lower,upper)) {
+        const Expr width=simplification::fullSimplify(proof.minus(upper,lower),
+            simplification::SimplificationContext{builtins,mathematics,angles,assumptions},{16});
+        if (!proof.relation(mathematics::RelationKind::Greater,width,integer(0))) return std::nullopt;
+    }
+    if (proof.relation(mathematics::RelationKind::Less,match->leading,integer(0))) {
+        // 下向き二次式は両端の非負性から開区間の正値性を得る。
+        // 逆一次冪は端点の真の極を許さない。根号の端点零は可積分である。
+        const auto order=match->exponent==Rational{BigInt{-1}} ? mathematics::RelationKind::Greater:mathematics::RelationKind::GreaterEqual;
+        for (const auto& endpoint:{lower,upper})
+            if (!proof.relation(order,simplification::fullSimplify(
+                    proof.normalized(substituteSymbol(match->radicand,variable,endpoint)),
+                    simplification::SimplificationContext{builtins,mathematics,angles,assumptions},{16}),integer(0))) return std::nullopt;
+    }
+    const auto endpointValue=[&](const Expr& endpoint) {
+        return simplification::fullSimplify(proof.normalized(substituteSymbol(match->primitive,variable,endpoint)),
+            simplification::SimplificationContext{builtins,mathematics,angles,assumptions},{16});
+    };
+    return proof.minus(endpointValue(upper),endpointValue(lower));
+}
+
+// 正の一次尺度だけを分離し，元の開区間の実主値を保ったEuler積分へ写す。
+[[nodiscard]] std::optional<Expr> tryAffineEulerBetaIntegral(
+    const Expr& source,const expression::Symbol& variable,const Expr& lower,const Expr& upper,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& sourceAssumptions) {
+    const auto assumptions=conditionalOrderAssumptions(sourceAssumptions,builtins,mathematics);
+    if (containsNonFiniteValue(lower) || containsNonFiniteValue(upper)
+        || !boundsAreProvablyReal(lower,upper,builtins,mathematics,assumptions)) return std::nullopt;
+    DefiniteReflectionContext proof{variable,lower,upper,builtins,mathematics,angles,assumptions};
+    if (!proof.relation(mathematics::RelationKind::Greater,upper,lower)) {
+        if (proof.relation(mathematics::RelationKind::Greater,lower,upper)) {
+            const auto forward=tryAffineEulerBetaIntegral(source,variable,upper,lower,builtins,mathematics,angles,assumptions);
+            if (forward) return proof.times({integer(-1),*forward});
+        }
+        return std::nullopt;
+    }
+    Expr leftExponent=integer(0),rightExponent=integer(0);bool seenLeft=false,seenRight=false;
+    std::vector<Expr> outside;std::size_t nodes=0;
+    const auto collect=[&](auto&& self,const Expr& value,int sign,std::size_t depth)->bool {
+        if (++nodes>128 || depth>24) return false;
+        if (!containsVariable(value,variable)) {
+            if (!domainConditionsProven(value,builtins,mathematics,assumptions)
+                || (sign<0 && !proof.relation(mathematics::RelationKind::NotEqual,value,integer(0)))) return false;
+            outside.push_back(sign>0 ? value:proof.over(integer(1),value));return true;
+        }
+        if (isHead(value,builtins,BuiltinId::Multiply)) {
+            for (const auto& term:value.asCall().arguments) if (!self(self,term,sign,depth+1)) return false;
+            return true;
+        }
+        if (isHead(value,builtins,BuiltinId::Divide) && value.asCall().arguments.size()==2)
+            return self(self,value.asCall().arguments[0],sign,depth+1)
+                && self(self,value.asCall().arguments[1],-sign,depth+1);
+        Expr base=value,exponent=integer(sign);
+        if (isHead(base,builtins,BuiltinId::Power) && base.asCall().arguments.size()==2) {
+            exponent=proof.times({integer(sign),base.asCall().arguments[1]});base=Expr{base.asCall().arguments[0]};
+        } else if (isHead(base,builtins,BuiltinId::Sqrt) && base.asCall().arguments.size()==1) {
+            exponent=rational(Rational{BigInt{sign},BigInt{2}});base=Expr{base.asCall().arguments[0]};
+        }
+        if (containsVariable(exponent,variable) || !domainConditionsProven(exponent,builtins,mathematics,assumptions)) return false;
+        const auto affine=toExpressionPolynomial(base,variable,builtins,mathematics,angles,{1,32});
+        if (!affine || affine->degree()!=1) return false;
+        const Expr rate=affine->coefficient(1);
+        const bool left=proof.relation(mathematics::RelationKind::Greater,rate,integer(0))
+            && proof.relation(mathematics::RelationKind::Equal,proof.plus({affine->coefficient(0),proof.times({rate,lower})}),integer(0));
+        const bool right=proof.relation(mathematics::RelationKind::Less,rate,integer(0))
+            && proof.relation(mathematics::RelationKind::Equal,proof.plus({affine->coefficient(0),proof.times({rate,upper})}),integer(0));
+        if (!left && !right) return false;
+        const Expr scale=left ? rate:proof.times({integer(-1),rate});
+        if (!domainConditionsProven(scale,builtins,mathematics,assumptions)) return false;
+        if (!isOne(scale)) outside.push_back(power(builtins,mathematics,angles,scale,exponent));
+        if (left) {seenLeft=true;leftExponent=proof.plus({leftExponent,exponent});}
+        else {seenRight=true;rightExponent=proof.plus({rightExponent,exponent});}
+        return true;
+    };
+    if (!collect(collect,source,1,0) || !seenLeft || !seenRight) return std::nullopt;
+    const Expr a=proof.plus({leftExponent,integer(1)}),b=proof.plus({rightExponent,integer(1)});
+    if (!proof.relation(mathematics::RelationKind::Greater,a,integer(0))
+        || !proof.relation(mathematics::RelationKind::Greater,b,integer(0))) return std::nullopt;
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate,nodes);
+    const Expr width=proof.minus(upper,lower),widthExponent=proof.plus({leftExponent,rightExponent,integer(1)});
+    if (!isZero(widthExponent) && !isOne(width)) outside.push_back(power(builtins,mathematics,angles,width,widthExponent));
+    outside.push_back(finiteBetaValue(a,b,builtins,mathematics,angles,assumptions));
+    return proof.times(std::move(outside));
+}
+
 [[nodiscard]] std::optional<Expr> tryAssumptionAwareDefiniteIntegral(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -8457,6 +12288,11 @@ struct MellinBinomialKernel final {
         }
     }
 
+    if (auto quadratic=tryConditionalQuadraticDefiniteIntegral(expression,variable,lower,upper,
+            builtins,mathematics,angles,assumptions)) return *quadratic;
+    if (auto affineBeta=tryAffineEulerBetaIntegral(expression,variable,lower,upper,
+            builtins,mathematics,angles,assumptions)) return *affineBeta;
+
     // 実軸全体でのCauchy核。
     if (wholeReal) {
         if (auto scale = cauchyScaleParameter(expression, variable, builtins)) {
@@ -8504,6 +12340,7 @@ struct MellinBinomialKernel final {
                 expression, variable, builtins, mathematics, angles)) {
             if (proveGreaterThan(gammaKernel->nu, integer(0), builtins, mathematics, assumptions)
                 && proveGreaterThan(gammaKernel->scale, integer(0), builtins, mathematics, assumptions)) {
+                evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::IntegrationCandidate);
                 Expr ratio = simplification::Simplifier{}.simplify(
                     divide(builtins, mathematics, angles,
                         gammaKernel->nu, rational(gammaKernel->mu)), context);
@@ -8628,6 +12465,10 @@ std::optional<Expr> normalizeRationalExpression(
     return normalizeRationalFunction(expression, variable, builtins, mathematics, angles);
 }
 
+bool exactArithmeticIdentity(const Expr& lhs,const Expr& rhs,const evaluation::BuiltinRegistry& builtins) {
+    return PrimitiveIdentityProof{builtins}.zero(call(builtins,BuiltinId::Subtract,{lhs,rhs}));
+}
+
 IntegrationResult integrateExpressionDetailed(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -8645,7 +12486,10 @@ IntegrationResult integrateExpressionDetailed(
                 *series, variable, builtins, mathematics, angles))
             return IntegrationResult{std::move(*primitive), IntegrationDisposition::Solved};
     }
-    Expr primitive = integrateCore(prepared, variable, builtins, mathematics, angles, 0);
+    Expr primitive=integer(0);
+    if (auto affine=tryAffineReciprocalPower(prepared,variable,builtins,mathematics,angles,assumptions)) primitive=*affine;
+    else if (auto quadratic=tryConditionalQuadraticPrimitive(prepared,variable,builtins,mathematics,angles,assumptions)) primitive=quadratic->primitive;
+    else primitive=integrateCore(prepared,variable,builtins,mathematics,angles,0);
 
     // rule採用後のprimitiveだけをcanonical化する。derivative-backをruntime gateへ
     // 昇格させず、積分能力を維持したままformat/reparse時のAST順序を安定させる。
@@ -8705,20 +12549,90 @@ Expr integrateExpression(
     const mathematics::AngleSemantics& angles,
     const expression::Symbol& infinitySymbol,
     const mathematics::AssumptionSet& assumptions) {
+    const auto pathAssumptions=realPathAssumptions(assumptions,variable);
     const simplification::SimplificationContext context{
-        builtins, mathematics, angles, assumptions};
+        builtins, mathematics, angles, pathAssumptions};
     const Expr prepared = simplification::Simplifier{}.simplify(expression, context);
+    const bool boundsDefined=domainConditionsProven(lower,builtins,mathematics,pathAssumptions)
+        && domainConditionsProven(upper,builtins,mathematics,pathAssumptions);
+    const auto lowerRational = expression::exact::realRational(lower), upperRational = expression::exact::realRational(upper);
+    if (lowerRational && upperRational && *upperRational < *lowerRational)
+        return negate(builtins,mathematics,angles,integrateExpression(expression,variable,upper,lower,
+            builtins,mathematics,angles,infinitySymbol,assumptions));
+    if (boundsDefined && !containsNonFiniteValue(lower) && !containsNonFiniteValue(upper)
+        && boundsAreProvablyReal(lower,upper,builtins,mathematics,pathAssumptions)) {
+        DefiniteReflectionContext order{variable,lower,upper,builtins,mathematics,angles,pathAssumptions};
+        if (order.relation(mathematics::RelationKind::Greater,lower,upper))
+            return negate(builtins,mathematics,angles,integrateExpression(expression,variable,upper,lower,
+                builtins,mathematics,angles,infinitySymbol,pathAssumptions));
+    }
+    if (boundsDefined) {
+        if (isHead(prepared,builtins,BuiltinId::Abs) && prepared.asCall().arguments.size()==1 && isHead(prepared.asCall().arguments[0],builtins,BuiltinId::Cases)) {
+            std::vector<Expr> branches;
+            for (const auto& branch:prepared.asCall().arguments[0].asCall().arguments) {
+                const auto view=detail::caseBranchView(branch,builtins);if (!view) {branches.clear();break;}
+                branches.push_back(detail::makeCaseBranch(builtins,call(builtins,BuiltinId::Abs,{*view->value}),view->condition ? std::optional{*view->condition}:std::nullopt));
+            }
+            if (!branches.empty()) return integrateExpression(detail::makeCases(builtins,std::move(branches)),variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions);
+        }
+        if (auto logarithmic=tryLogTrigDefiniteIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,pathAssumptions))
+        {
+            auto resultContext=context;resultContext.assumeExpressionsDefined=true;
+            return simplification::fullSimplify(*logarithmic,resultContext,{48});
+        }
+        if (auto linear=tryFiniteIntegralLinearity(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*linear,context);
+        if (auto periodic=tryPeriodicIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*periodic,context);
+        if (auto cosineRoot=tryRealCosineRootIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*cosineRoot,context);
+        if (auto radial=tryRadialBetaIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*radial,context);
+        if (auto wallis=tryWallisIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*wallis,context);
+        if (auto reciprocal=tryReciprocalIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return *reciprocal;
+        if (auto parameter=tryFiniteExponentialParameterIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*parameter,context);
+        if (auto pieces=tryBoundedPiecewiseIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*pieces,context);
+    }
+    if (auto pieces = tryFinitePiecewiseIntegral(prepared,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,
+            realPathAssumptions(assumptions,variable)))
+        return simplification::Simplifier{}.simplify(*pieces,context);
+    if (auto symmetry=tryDefiniteReflection(prepared,variable,lower,upper,builtins,mathematics,angles,
+            infinitySymbol,pathAssumptions)) return simplification::Simplifier{}.simplify(*symmetry,context);
     if (auto known = tryAssumptionAwareDefiniteIntegral(
             prepared, variable, lower, upper, builtins, mathematics, angles,
-            infinitySymbol, assumptions))
+            infinitySymbol, pathAssumptions))
         return *known;
 
     Expr primitive = integrateCore(prepared, variable, builtins, mathematics, angles, 0);
     primitive = simplification::Simplifier{}.simplify(primitive, context);
-    if (isHead(primitive, builtins, BuiltinId::SymbolicIntegral)) {
+    if (containsHead(primitive, builtins, BuiltinId::SymbolicIntegral)) {
         return call(builtins, BuiltinId::SymbolicIntegral, {
             expression,
             Expr::array({3}, {Expr{variable}, lower, upper})});
+    }
+
+    if (!primitiveBranchChartsSafe(primitive,variable,lower,upper,builtins,mathematics,angles,pathAssumptions))
+        return call(builtins,BuiltinId::SymbolicIntegral,{expression,Expr::array({3},{Expr{variable},lower,upper})});
+
+    if (boundsDefined) {
+        if (auto punctured=tryPuncturedFiniteIntegral(prepared,primitive,variable,lower,upper,builtins,mathematics,angles,infinitySymbol,pathAssumptions))
+            return simplification::Simplifier{}.simplify(*punctured,context);
+    }
+
+    if (requiresEulerConstantField(prepared,variable,builtins)
+        && (containsHead(primitive,builtins,BuiltinId::Log) || containsHead(primitive,builtins,BuiltinId::Atanh)
+            || containsHead(primitive,builtins,BuiltinId::Atan)))
+        return call(builtins,BuiltinId::SymbolicIntegral,{expression,Expr::array({3},{Expr{variable},lower,upper})});
+
+    if ((containsHead(primitive, builtins, BuiltinId::Tan) || containsHead(primitive, builtins, BuiltinId::Cot))
+        && !certifyOnNumericRealInterval(primitive, variable, lower, upper, builtins, mathematics, angles)) {
+        if (auto connected = tryConnectedWeierstrassDefinite(
+                prepared, variable, lower, upper, builtins, mathematics, angles, assumptions))
+            return simplification::Simplifier{}.simplify(*connected, context);
     }
 
     const bool improper = isInfinityExpr(upper, infinitySymbol)
@@ -8731,6 +12645,12 @@ Expr integrateExpression(
         if (!safeForImproperIntegral(
                 prepared, variable, lower, upper,
                 builtins, mathematics, infinitySymbol)) {
+            if (detail::realContinuityOnOpenInterval(prepared,variable,lower,upper,builtins,mathematics,angles,assumptions)
+                    == mathematics::TruthValue::True) {
+                if (auto connected = tryCertifiedFinitePrimitive(primitive,variable,lower,upper,builtins,mathematics,angles,
+                        infinitySymbol,realPathAssumptions(assumptions,variable)))
+                    return simplification::Simplifier{}.simplify(*connected,context);
+            }
             return call(builtins, BuiltinId::SymbolicIntegral, {
                 expression,
                 Expr::array({3}, {Expr{variable}, lower, upper})});
@@ -8752,15 +12672,41 @@ Expr integrateExpression(
             infinitySymbol, assumptions, expression, variable, lower, upper);
     }
 
-    Expr high = simplification::Simplifier{}.simplify(
-        substituteSymbol(primitive, variable, upper),
-        simplification::SimplificationContext{builtins, mathematics, angles, assumptions});
-    Expr low = simplification::Simplifier{}.simplify(
-        substituteSymbol(primitive, variable, lower),
-        simplification::SimplificationContext{builtins, mathematics, angles, assumptions});
-    return subtractEndpointValues(
-        std::move(high), std::move(low), builtins, mathematics, angles,
-        infinitySymbol, assumptions, expression, variable, lower, upper);
+    // tan/cot置換の原始函数は局所表示である。置換のpoleを跨いだ端点差を
+    // 大域的な定積分とみなさない。証明できない場合は元の束縛変数を保って保持する。
+    if ((containsHead(primitive, builtins, BuiltinId::Tan) || containsHead(primitive, builtins, BuiltinId::Cot))
+        && !certifyOnNumericRealInterval(
+            primitive, variable, lower, upper, builtins, mathematics, angles)) {
+        return call(builtins, BuiltinId::SymbolicIntegral, {
+            expression, Expr::array({3}, {Expr{variable}, lower, upper})});
+    }
+    // 根号を含む有理式のEuler/代数primitiveでは，共役ノルムやLog/Atanhの局所表示を接続確認する。
+    if (containsDependentRadical(prepared,variable,builtins)
+        && (containsHead(primitive,builtins,BuiltinId::Log) || containsHead(primitive,builtins,BuiltinId::Atanh))) {
+        if (auto connected = tryCertifiedFinitePrimitive(primitive,variable,lower,upper,builtins,mathematics,angles,
+                infinitySymbol,realPathAssumptions(assumptions,variable)))
+            return simplification::Simplifier{}.simplify(*connected,context);
+        return call(builtins,BuiltinId::SymbolicIntegral,{expression,Expr::array({3},{Expr{variable},lower,upper})});
+    }
+    try {
+        Expr high = endpointPrimitiveValue(primitive,variable,upper,LimitDirection::Left,
+            builtins,mathematics,angles,infinitySymbol,realPathAssumptions(assumptions,variable));
+        Expr low = endpointPrimitiveValue(primitive,variable,lower,LimitDirection::Right,
+            builtins,mathematics,angles,infinitySymbol,realPathAssumptions(assumptions,variable));
+        if (containsHead(high,builtins,BuiltinId::Limit) || containsHead(low,builtins,BuiltinId::Limit))
+            return call(builtins,BuiltinId::SymbolicIntegral,{expression,Expr::array({3},{Expr{variable},lower,upper})});
+        return subtractEndpointValues(
+            std::move(high), std::move(low), builtins, mathematics, angles,
+            infinitySymbol, assumptions, expression, variable, lower, upper);
+    }
+    catch (const error::CalcError& failure) {
+        // 被積分函数の安全性は既に確認済みである。候補原始函数の端点の穴を
+        // 入力のDomainErrorへ読み替えず，資源制限等だけ通常どおり伝播させる。
+        if (failure.type() != error::CalcErrorType::Domain)
+            throw;
+        return call(builtins, BuiltinId::SymbolicIntegral, {
+            expression, Expr::array({3}, {Expr{variable}, lower, upper})});
+    }
 }
 
 } // namespace mmcal::symbolic

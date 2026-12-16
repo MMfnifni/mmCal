@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "language_runtime",
+      "group": "language",
+      "file": "cases/language_runtime.txt",
+      "description": "構文，単位，角度設定，定義と履歴"
+    },
+    {
+      "name": "arithmetic_algebra",
+      "group": "algebra",
+      "file": "cases/arithmetic_algebra.txt",
+      "description": "厳密算術，初等函数，数論と代数的数"
+    },
+    {
+      "name": "arrays_linear_algebra",
+      "group": "algebra",
+      "file": "cases/arrays_linear_algebra.txt",
+      "description": "配列，線形代数とFFT"
+    },
+    {
+      "name": "statistics",
+      "group": "functions",
+      "file": "cases/statistics.txt",
+      "description": "統計量，分位点と標本の扱い"
+    },
+    {
+      "name": "approximation_certification",
+      "group": "certification",
+      "file": "cases/approximation_certification.txt",
+      "description": "保証付き近似，精度と分枝境界"
+    },
+    {
+      "name": "differentiation",
+      "group": "calculus",
+      "file": "cases/differentiation.txt",
+      "description": "微分，実数仮定，局所束縛と高階微分"
+    },
+    {
+      "name": "integration_primitives",
+      "group": "calculus",
+      "file": "cases/integration_primitives.txt",
+      "description": "不定積分，置換と原始函数の接続"
+    },
+    {
+      "name": "integration_definite",
+      "group": "calculus",
+      "file": "cases/integration_definite.txt",
+      "description": "定積分，対称性，周期と広義積分"
+    },
+    {
+      "name": "numerical_calculus",
+      "group": "calculus",
+      "file": "cases/numerical_calculus.txt",
+      "description": "保証付き数値微分と数値積分"
+    },
+    {
+      "name": "limits_series",
+      "group": "calculus",
+      "file": "cases/limits_series.txt",
+      "description": "片側極限，成長比較と級数"
+    },
+    {
+      "name": "solver",
+      "group": "algebra",
+      "file": "cases/solver.txt",
+      "description": "求解，解の定義域と解の抽出"
+    },
+    {
+      "name": "special_functions",
+      "group": "functions",
+      "file": "cases/special_functions.txt",
+      "description": "特殊函数の厳密値，近似と主値"
+    },
+    {
+      "name": "plot_geometry",
+      "group": "geometry",
+      "file": "cases/plot_geometry.txt",
+      "description": "Plotと微積分による面積・体積・曲線長"
+    },
+    {
+      "name": "domain_semantics",
+      "group": "semantics",
+      "file": "cases/domain_semantics.txt",
+      "description": "欠損点，分枝と定義域を保つ変形"
+    },
+    {
+      "name": "errors",
+      "group": "language",
+      "file": "cases/errors.txt",
+      "description": "エラー分類，境界条件とメッセージ"
+    },
+    {
+      "name": "composition",
+      "group": "session",
+      "file": "cases/composition.txt",
+      "description": "保存した結果，状態復元と複数機能の合成"
+    }
+  ]
+}

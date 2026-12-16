@@ -162,9 +162,10 @@ struct Bounds final {
             std::move(numerator), unsignedInteger(j + 1), builtins, mathematics, angles);
     }
 
-    return expressionPolynomialToCollectedExpr(
-        ExpressionPolynomial{std::move(q)}, variable,
-        builtins, mathematics, angles);
+    // 集約による人工的なk/kを作らず，Q(0)も安全に代入できるHorner形を使う。
+    Expr result=q.back();
+    for (std::size_t j=q.size()-1;j>0;--j) result=builtins::exact::add({q[j-1],builtins::exact::multiply({Expr{variable},std::move(result)},builtins,mathematics,angles)},builtins,mathematics,angles);
+    return result;
 }
 
 [[nodiscard]] std::optional<Expr> polynomialSum(

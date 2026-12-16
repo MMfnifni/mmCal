@@ -11,14 +11,19 @@
 #include "expression/exact_value.hpp"
 #include "evaluation/iterator_spec.hpp"
 #include "evaluation/evaluation_budget.hpp"
+#include "mathematics/definedness.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/complex_decimal_approximation.hpp"
 #include "numeric/decimal_approximation.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
+#include "numeric/rational_rounding.hpp"
 #include "symbolic/differentiation.hpp"
 #include "symbolic/algebra_transforms.hpp"
+#include "symbolic/risch_core.hpp"
+#include "symbolic/regularity.hpp"
+#include "symbolic/limit.hpp"
 #include "symbolic/substitution.hpp"
 #include "simplification/simplification_context.hpp"
 #include "simplification/simplifier.hpp"
@@ -410,6 +415,72 @@ struct PendingPanel final {
     std::size_t depth = 0;
 };
 
+// Dependency between interval operands can create a spurious zero. Prove
+// definedness on a covering partition before differentiating the source.
+void certifyIntegrandDomain(const CertifiedEvaluator& evaluator, const Expr& integrand,
+    const expression::Symbol& variable, std::size_t bits) {
+    std::vector<PendingPanel> pending{{rational(-1), rational(1), 0}};
+    while (!pending.empty()) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
+        const auto panel = std::move(pending.back());
+        pending.pop_back();
+        try {
+            if (!encloseOn(evaluator, integrand, variable, panel.lower, panel.upper, bits,
+                    CertifiedEvaluator::EnclosureKind::Information))
+                throw approximation::CertifiedBackendUnsupported{"unsupported integrand"};
+            continue;
+        }
+        catch (const std::domain_error&) {
+            if (panel.depth >= maximumAdaptiveDepth) throw;
+        }
+        catch (const approximation::PrecisionInsufficient&) {
+            if (panel.depth >= maximumAdaptiveDepth)
+                error::throwCalcError(error::CalcErrorType::Domain,
+                    "nintegrate could not certify that the integrand is defined throughout the interval");
+        }
+        const auto midpoint = (panel.lower + panel.upper) / rational(2);
+        static_cast<void>(encloseAt(evaluator, integrand, variable, midpoint, bits,
+            CertifiedEvaluator::EnclosureKind::Information));
+        pending.push_back({midpoint, panel.upper, panel.depth + 1});
+        pending.push_back({panel.lower, midpoint, panel.depth + 1});
+    }
+}
+
+// (P/Q)^(k) = P_k/Q^(k+1). Keep Q factored to avoid exponential growth
+// of the general quotient rule when bounding the quadrature remainder.
+[[nodiscard]] std::optional<Expr> rationalErrorDerivative(const Expr& source,
+    const expression::Symbol& variable, const Expr& mappedPoint, const Expr& scale,
+    const expression::Symbol& parameter, const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics, const mathematics::AngleSemantics& angles) {
+    if (!registry.isCallTo(source, BuiltinId::Divide) || source.asCall().arguments.size() != 2)
+        return std::nullopt;
+    const auto& args = source.asCall().arguments;
+    const auto numerator = symbolic::substituteSymbol(args[0], variable, mappedPoint);
+    const auto denominator = symbolic::substituteSymbol(args[1], variable, mappedPoint);
+    auto p = symbolic::toRationalPolynomial(Expr::call(registry.symbol(BuiltinId::Multiply),
+        {scale, numerator}), parameter, registry, {8, 64});
+    const auto q = symbolic::toRationalPolynomial(denominator, parameter, registry, {8, 64});
+    if (!p || !q || q->degree() == 0) return std::nullopt;
+    const Expr reciprocal = Expr::call(registry.symbol(BuiltinId::Divide),
+        {expression::exact::integer(1), denominator});
+    if (symbolic::realRegularityOnInterval(reciprocal, parameter, expression::exact::integer(-1),
+            expression::exact::integer(1), registry, mathematics, angles).orders[0] == mathematics::TruthValue::False)
+        error::throwCalcError(error::CalcErrorType::Domain,
+            "nintegrate denominator vanishes in the requested interval");
+    using namespace symbolic::risch;
+    const auto dq = differentiateRationalPolynomialExact(*q);
+    for (std::size_t order = 1; order <= newtonCotesDegree + 1; ++order) {
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        *p = subtractRationalPolynomialsExact(
+            multiplyRationalPolynomialsExact(differentiateRationalPolynomialExact(*p), *q),
+            scaleRationalPolynomialExact(multiplyRationalPolynomialsExact(*p, dq), rationalFromSize(order)));
+    }
+    return Expr::call(registry.symbol(BuiltinId::Divide), {
+        symbolic::polynomialToExpandedExpr(*p, parameter, registry),
+        Expr::call(registry.symbol(BuiltinId::Power), {denominator,
+            expression::exact::integer(newtonCotesDegree + 2)})});
+}
+
 [[nodiscard]] bool errorWithin(
     const ErrorBound& error,
     const Rational& tolerance) {
@@ -464,6 +535,15 @@ struct PendingPanel final {
                 error::throwCalcError(
                     error::CalcErrorType::Domain,
                     "nintegrate could not certify the integrand on a persistently singular subinterval");
+            split(std::move(panel));
+            continue;
+        }
+        catch (const approximation::PrecisionInsufficient& e) {
+            if (!e.refinable() || panel.depth >= maximumAdaptiveDepth) throw;
+            // A wide denominator enclosure can straddle zero even when its
+            // midpoint is regular. Refine spatially before increasing bits.
+            static_cast<void>(encloseAt(evaluator, errorDerivative, variable,
+                (panel.lower + panel.upper) / rational(2), bits, CertifiedEvaluator::EnclosureKind::Certified));
             split(std::move(panel));
             continue;
         }
@@ -571,6 +651,31 @@ struct PendingPanel final {
         && guardDigits - extraGuardDigits > requestedDigits;
 }
 
+// Retain the source domain even when differentiation cancels a factor.
+void checkDerivativePointDomain(
+    const Expr& source, const expression::Symbol& variable, const Expr& point,
+    const evaluation::BuiltinRegistry& registry, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles) {
+    auto domain = mathematics::expressionDomainConditions(source, registry, mathematics);
+    if (!domain)
+        domain = mathematics::denominatorDomainConditions(source, registry, mathematics);
+    for (const auto& guard : domain->predicates()) {
+        const auto* relation = std::get_if<mathematics::RelationPredicate>(&guard);
+        if (!relation || relation->relation != mathematics::RelationKind::NotEqual)
+            continue;
+        Expr lhs = symbolic::substituteSymbol(relation->lhs, variable, point);
+        Expr rhs = symbolic::substituteSymbol(relation->rhs, variable, point);
+        if (approximation::containsApproximateProvenance(lhs, registry)
+            || approximation::containsApproximateProvenance(rhs, registry))
+            continue;
+        lhs = simplifyExpression(lhs, registry, mathematics, angles);
+        rhs = simplifyExpression(rhs, registry, mathematics, angles);
+        if (lhs.isNumber() && rhs.isNumber() && lhs.asNumber() == rhs.asNumber())
+            error::throwCalcError(error::CalcErrorType::Domain,
+                "diff expression is undefined at the requested point");
+    }
+}
+
 } // namespace
 
 [[nodiscard]] std::size_t requestedSignificantDigits(const Expr& value) {
@@ -620,25 +725,29 @@ Expr evaluateNumericDerivative(
     evaluation::checkEvaluationRequestedPrecisionDigits(digits);
 
     const expression::Symbol variable = arguments[1].asSymbol();
-    const Expr derivative = symbolic::differentiateExpression(
-        arguments[0], variable, registry, mathematics, angles);
-    if (containsDerivativeCall(derivative, registry))
-        error::throwCalcError(
-            error::CalcErrorType::Evaluation,
-            "diff cannot numerically evaluate an unresolved symbolic derivative");
-
     const Expr pointExpression = arguments[2];
-    const Expr atPoint = symbolic::substituteSymbol(derivative, variable, pointExpression);
+    checkDerivativePointDomain(arguments[0], variable, pointExpression, registry, mathematics, angles);
+    auto atPoint = symbolic::derivativeAtElementaryBoundary(arguments[0], variable, pointExpression,
+        registry, mathematics, angles);
+    if (!atPoint) {
+        const Expr derivative = symbolic::differentiateExpression(
+            arguments[0], variable, registry, mathematics, angles);
+        if (containsDerivativeCall(derivative, registry))
+            error::throwCalcError(error::CalcErrorType::Evaluation,
+                "diff cannot numerically evaluate an unresolved symbolic derivative");
+        atPoint = symbolic::substituteSymbol(derivative, variable, pointExpression);
+    }
     CertifiedEvaluator evaluator{registry, mathematics, angles};
     approximation::ApproximationContext context{digits};
+    std::size_t integerDigits = 0;
     for (;;) {
         evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::CertifiedRefinement);
         try {
             const std::size_t bits = context.workingBinaryBits();
             const auto information = evaluator.enclose(
-                atPoint, bits, CertifiedEvaluator::EnclosureKind::Information);
+                *atPoint, bits, CertifiedEvaluator::EnclosureKind::Information);
             const auto enclosed = evaluator.enclose(
-                atPoint, bits, CertifiedEvaluator::EnclosureKind::Certified);
+                *atPoint, bits, CertifiedEvaluator::EnclosureKind::Certified);
             if (!information || !enclosed)
                 error::throwCalcError(
                     error::CalcErrorType::Evaluation,
@@ -646,6 +755,11 @@ Expr evaluateNumericDerivative(
             if (const auto decimal = finalizeNumericalCalculusApproximation(
                     *enclosed, *information, digits))
                 return *decimal;
+            if (integerDigits == 0) {
+                const auto box = enclosed->toComplex();
+                const Rational magnitude = std::max(maxAbs(box.real()), maxAbs(box.imaginary()));
+                integerDigits = numeric::floorToInteger(magnitude).toString().size();
+            }
         }
         catch (const approximation::PrecisionInsufficient& exception) {
             if (!exception.refinable())
@@ -658,7 +772,22 @@ Expr evaluateNumericDerivative(
                 error::CalcErrorType::Evaluation,
                 "diff encountered an expression unsupported by certified evaluation");
         }
-        context.setGuardDigits(nextGuardDigits(context.guardDigits()));
+        // Exact simplification after substitution can remove severe interval cancellation,
+        // e.g. in a polynomial denominator very close to an excluded point.
+        if (context.guardDigits() == approximation::ApproximationContext::defaultGuardDigits
+            && !approximation::containsApproximateProvenance(*atPoint, registry)) {
+            *atPoint = simplifyExpression(*atPoint, registry, mathematics, angles);
+            if (const auto exact = expression::exact::realRational(*atPoint)) {
+                if (const auto decimal = numeric::DecimalApproximation::fromCertifiedInterval(
+                        *exact, *exact, digits))
+                    return Expr{*decimal};
+            }
+        }
+        const std::size_t guard = context.guardDigits();
+        if (exceedsLocalGuardBudget(guard - std::min(guard, integerDigits), digits))
+            error::throwCalcError(error::CalcErrorType::Evaluation,
+                "diff could not certify a finite derivative at the requested point");
+        context.setGuardDigits(nextGuardDigits(guard));
     }
 }
 
@@ -758,11 +887,7 @@ Expr evaluateNumericIntegral(
     // 1/xのように区間内に明白な特異点がある場合，導函数ASTを巨大化させる前に
     // DomainErrorへ落とす。精度不足は後段の局所上界評価へ委ねる。
     try {
-        static_cast<void>(encloseOn(
-            evaluator, transformedIntegrand, parameter,
-            Rational{BigInt{-1}}, Rational{BigInt{1}},
-            context.workingBinaryBits(),
-            CertifiedEvaluator::EnclosureKind::Information));
+        certifyIntegrandDomain(evaluator, transformedIntegrand, parameter, context.workingBinaryBits());
     }
     catch (const approximation::PrecisionInsufficient&) {
     }
@@ -784,7 +909,9 @@ Expr evaluateNumericIntegral(
     taylorDerivatives.reserve(adaptiveTaylorDerivativeOrder + 1);
     taylorDerivatives.push_back(transformedIntegrand);
     bool usedKnownRepeatedTaylor = false;
-    bool useTaylorRule = true;
+    const auto rationalDerivative = rationalErrorDerivative(
+        arguments[0], variable, mappedPoint, halfDelta, parameter, registry, mathematics, angles);
+    bool useTaylorRule = !rationalDerivative;
     if (useTaylorRule) {
         usedKnownRepeatedTaylor = true;
         for (std::size_t order = 1; order <= adaptiveTaylorDerivativeOrder; ++order) {
@@ -830,6 +957,9 @@ Expr evaluateNumericIntegral(
             errorDerivative = taylorDerivatives.back();
         }
         taylorDerivatives.back() = errorDerivative;
+    }
+    else if (rationalDerivative) {
+        errorDerivative = *rationalDerivative;
     }
     else {
         // 高階Taylor towerを構築できない函数では従来の9点則を局所適応化した経路へ戻す。

@@ -2,6 +2,7 @@
 
 #include "expression/expr.hpp"
 #include "expression/symbol.hpp"
+#include "mathematics/angle.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -25,6 +26,11 @@ struct PlotRequestOptions final {
     std::optional<bool> ticks;
     // 100を現行既定密度とする相対sampling倍率。公開範囲は50..1024。
     std::optional<std::size_t> plotPoints;
+    std::optional<mathematics::AngleUnit> capturedAngleUnit{};
+
+    [[nodiscard]] mathematics::AngleSemantics anglesOr(mathematics::AngleSemantics fallback) const {
+        return mathematics::AngleSemantics{capturedAngleUnit.value_or(fallback.defaultUnit())};
+    }
 
     [[nodiscard]] bool operator==(const PlotRequestOptions&) const = default;
 };

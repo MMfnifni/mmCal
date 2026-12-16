@@ -1,4 +1,4 @@
-// 任意精度二進浮動小数の回帰テスト
+// Regression tests for big float.
 #include "big_float_tests.hpp"
 
 #include "numeric/big_float.hpp"
@@ -55,7 +55,7 @@ void testConstructionAndNormalization(TestRunner& tests) {
 
 void testRoundingModes(TestRunner& tests) {
     // 1/3 = 1.010101... * 2^-2。
-    // 4bitでは下側が 5/16、上側が 11/32 になる。
+    // At precision 4 bits, the lower bound is 5/16 and the upper bound is 11/32.
     expectRational(tests,
         BigFloat::fromRational(rational(1, 3), 4, RoundingMode::TowardNegative),
         rational(5, 16),
@@ -78,14 +78,14 @@ void testRoundingModes(TestRunner& tests) {
         rational(-11, 32),
         "BigFloat: negative downward rounding moves toward negative infinity");
 
-    // 9/8 は precision=3 で 1 と 5/4 のちょうど中点。
-    // 1 の保持仮数100bは偶数なので ties-to-even では1を選ぶ。
+    // At precision 3, 9/8 lies exactly halfway between 1 and 5/4.
+    // The retained significand 100b of 1 is even, so ties-to-even selects 1.
     expectRational(tests,
         BigFloat::fromRational(rational(9, 8), 3, RoundingMode::NearestEven),
         rational(1),
         "BigFloat: nearest-even chooses even lower midpoint");
 
-    // 11/8 は 5/4(101b) と 3/2(110b) の中点なので、偶数側3/2を選ぶ。
+    // 11/8 lies halfway between 5/4 (101b) and 3/2 (110b), so select the even value 3/2.
     expectRational(tests,
         BigFloat::fromRational(rational(11, 8), 3, RoundingMode::NearestEven),
         rational(3, 2),
@@ -129,7 +129,7 @@ void testArithmetic(TestRunner& tests) {
 
 void testComparison(TestRunner& tests) {
     const auto a = BigFloat::fromDyadic(BigInt{3}, -1, 16);   // 1.5
-    const auto b = BigFloat::fromDyadic(BigInt{6}, -2, 16);   // 入力時の正規化が異なる同じ値。
+    const auto b = BigFloat::fromDyadic(BigInt{6}, -2, 16);   // The same value with a different normalization at input.
     const auto c = BigFloat::fromDyadic(BigInt{7}, -2, 16);   // 1.75
     const auto negative = -a;
 
@@ -264,7 +264,7 @@ void testExtremeExponentGapAddition(TestRunner& tests) {
 }
 
 void testIntegerRounding(TestRunner& tests) {
-    // 13 = 1101b。3bitへ丸めると12と14の中点で、110bが偶数なので12。
+    // 13 = 1101b. At three bits it is halfway between 12 and 14; the even significand 110b selects 12.
     expectRational(tests,
         BigFloat::fromBigInt(BigInt{13}, 3, RoundingMode::NearestEven),
         rational(12),

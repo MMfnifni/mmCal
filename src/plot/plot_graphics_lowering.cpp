@@ -639,14 +639,10 @@ struct DecimalValue final {
     return mantissa + "e" + (exponent >= 0 ? "+" : "") + std::to_string(exponent);
 }
 
-[[nodiscard]] std::string formatTickValue(
-    const PlotTickLayout& tick,
-    std::size_t maxCharacters) {
-    if (!tick.exactValue)
-        return tick.value.toRational().toString();
-    const auto decimal = finiteDecimal(*tick.exactValue);
+[[nodiscard]] std::string formatTickValue(const Rational& value, std::size_t maxCharacters) {
+    const auto decimal = finiteDecimal(value);
     if (!decimal)
-        return tick.exactValue->toString();
+        return value.toString();
 
     const std::string fixed = fixedDecimal(*decimal);
     if (fixed.size() <= maxCharacters)
@@ -654,14 +650,51 @@ struct DecimalValue final {
     return scientificDecimal(*decimal, std::max<std::size_t>(1, maxCharacters / 2));
 }
 
-[[nodiscard]] std::optional<TickLabel> makeTickLabel(
-    const PlotTickLayout& tick,
-    const PlotGraphicsLoweringOptions& options) {
-    std::string text = formatTickValue(tick, options.maxTickLabelCharacters);
-    const auto metrics = graphics::measureTextApproximate(text, options.tickLabelFontSizeMm);
-    if (!metrics)
-        return std::nullopt;
-    return TickLabel{std::move(text), *metrics};
+[[nodiscard]] bool makeAxisTickLabels(
+    const PlotAxisLayout& axis, const PlotGraphicsLoweringOptions& options,
+    std::vector<TickLabel>& labels, std::string& offsetText) {
+    labels.reserve(axis.majorTicks.size());
+    const auto addLabels = [&](const Rational& offset) {
+        labels.clear();
+        for (const auto& tick : axis.majorTicks) {
+            std::string text = tick.exactValue
+                ? formatTickValue(*tick.exactValue - offset, options.maxTickLabelCharacters)
+                : tick.value.toRational().toString();
+            const auto metrics = graphics::measureTextApproximate(text, options.tickLabelFontSizeMm);
+            if (!metrics)
+                return false;
+            labels.push_back(TickLabel{std::move(text), *metrics});
+        }
+        return true;
+    };
+    if (!addLabels(Rational{}))
+        return false;
+    const auto duplicate = std::adjacent_find(labels.begin(), labels.end(),
+        [](const TickLabel& lhs, const TickLabel& rhs) { return lhs.text == rhs.text; });
+    if (duplicate == labels.end())
+        return true;
+
+    // A large common origin can exhaust the label width before any changing digit appears.
+    // Pick the tick with the shortest exact spelling as the shared additive offset.
+    Rational offset;
+    for (const auto& tick : axis.majorTicks) {
+        if (!tick.exactValue)
+            return true;
+        const auto decimal = finiteDecimal(*tick.exactValue);
+        if (!decimal)
+            return true;
+        auto text = fixedDecimal(*decimal);
+        auto scientific = scientificDecimal(*decimal, decimal->digits.size());
+        if (scientific.size() < text.size())
+            text = std::move(scientific);
+        if (offsetText.empty() || text.size() < offsetText.size()) {
+            offsetText = std::move(text);
+            offset = *tick.exactValue;
+        }
+    }
+    if (offset > Rational{})
+        offsetText.insert(offsetText.begin(), '+');
+    return addLabels(offset);
 }
 
 [[nodiscard]] PlotMarginsMm computeMargins(
@@ -806,24 +839,18 @@ PlotGraphicsLoweringResult lowerPlotToGraphics(
 
     std::vector<TickLabel> xLabels;
     std::vector<TickLabel> yLabels;
-    if (options.showMajorTickLabels) {
-        xLabels.reserve(axes.xAxis.majorTicks.size());
-        yLabels.reserve(axes.yAxis.majorTicks.size());
-        for (const auto& tick : axes.xAxis.majorTicks) {
-            const auto label = makeTickLabel(tick, options);
-            if (!label)
-                return result;
-            xLabels.push_back(*label);
-        }
-        for (const auto& tick : axes.yAxis.majorTicks) {
-            const auto label = makeTickLabel(tick, options);
-            if (!label)
-                return result;
-            yLabels.push_back(*label);
-        }
-    }
+    std::string xOffset;
+    std::string yOffset;
+    if (options.showMajorTickLabels
+        && (!makeAxisTickLabels(axes.xAxis, options, xLabels, xOffset)
+            || !makeAxisTickLabels(axes.yAxis, options, yLabels, yOffset)))
+        return result;
 
-    const PlotMarginsMm margins = computeMargins(axes, xLabels, yLabels, options);
+    auto margins = computeMargins(axes, xLabels, yLabels, options);
+    if (!xOffset.empty())
+        margins.bottom += options.tickLabelFontSizeMm + options.tickLabelGapMm;
+    if (!yOffset.empty())
+        margins.top += options.tickLabelFontSizeMm + options.tickLabelGapMm;
     const auto area = plotArea(transform.viewport(), margins);
     if (!area)
         return result;
@@ -853,6 +880,27 @@ PlotGraphicsLoweringResult lowerPlotToGraphics(
                 }
                 mappedVertices.push_back(fitToPlotArea(
                     {point->xMm, point->yMm}, transform.viewport(), *area));
+            }
+
+            if (segment.geometryKind == PlotSegmentGeometryKind::StraightLine
+                && mappedVertices.size() > 2) {
+                // 軸や共有交点の近似頂点で，厳密な直線を折れ線へ変えない。
+                // 分割点は残し，両端を結ぶ直線上へ描画座標だけを戻す。
+                const auto first = mappedVertices.front();
+                const auto last = mappedVertices.back();
+                const double dx = last.xMm - first.xMm;
+                const double dy = last.yMm - first.yMm;
+                for (std::size_t i = 1; i + 1 < mappedVertices.size(); ++i) {
+                    auto& point = mappedVertices[i];
+                    if (std::abs(dx) >= std::abs(dy) && dx != 0.0) {
+                        const double t = (point.xMm - first.xMm) / dx;
+                        point.yMm = std::lerp(first.yMm, last.yMm, t);
+                    }
+                    else if (dy != 0.0) {
+                        const double t = (point.yMm - first.yMm) / dy;
+                        point.xMm = std::lerp(first.xMm, last.xMm, t);
+                    }
+                }
             }
 
             if (segment.geometryKind == PlotSegmentGeometryKind::Ellipse
@@ -1096,6 +1144,27 @@ PlotGraphicsLoweringResult lowerPlotToGraphics(
             scene.nodes.push_back(std::move(text));
         }
     }
+
+    const auto addOffset = [&](const std::string& offset, bool horizontal) {
+        if (offset.empty())
+            return;
+        GraphicsTextNode text;
+        text.text = offset;
+        text.fontSizeMm = options.tickLabelFontSizeMm;
+        if (const auto metrics = graphics::measureTextApproximate(offset, text.fontSizeMm)) {
+            const auto available = scene.extent.widthMm - 2.0 * options.minimumOuterMarginMm;
+            if (available > 0 && metrics->advanceWidthMm > available)
+                text.fontSizeMm *= available / metrics->advanceWidthMm;
+        }
+        text.origin.xMm = horizontal
+            ? scene.extent.widthMm - options.minimumOuterMarginMm : options.minimumOuterMarginMm;
+        text.origin.yMm = horizontal ? options.minimumOuterMarginMm
+            : scene.extent.heightMm - options.minimumOuterMarginMm - text.fontSizeMm;
+        text.anchor = horizontal ? GraphicsTextAnchor::End : GraphicsTextAnchor::Start;
+        scene.nodes.push_back(std::move(text));
+    };
+    addOffset(xOffset, true);
+    addOffset(yOffset, false);
 
     const graphics::GraphicsRectMm curveClip{
         area->left, area->bottom, area->width, area->height};

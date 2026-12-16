@@ -11,6 +11,8 @@
 #include "simplification/simplification_context.hpp"
 #include "symbolic/limit.hpp"
 #include "symbolic/polynomial.hpp"
+#include "symbolic/differentiation.hpp"
+#include "solver/polynomial_solver.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/rounding_mode.hpp"
 
@@ -24,7 +26,72 @@
 #include <utility>
 
 namespace mmcal::plot {
+
+void PlotCoordinatePrecision::include(
+    const expression::Expr& coordinate, const evaluation::BuiltinRegistry& builtins) {
+    const auto includeRational = [&](const numeric::Rational& value) {
+        numeratorBits_ = std::max(numeratorBits_, value.numerator().bitLength());
+        denominatorBits_ = std::max(denominatorBits_, value.denominator().bitLength());
+    };
+    if (coordinate.isNumber() && coordinate.asNumber().isReal()) {
+        const auto& value = coordinate.asNumber().asReal();
+        if (value.isInteger())
+            numeratorBits_ = std::max(numeratorBits_, value.asInteger().bitLength());
+        else
+            includeRational(value.asRational());
+    }
+    else if (coordinate.isDecimalApproximation())
+        includeRational(coordinate.asDecimalApproximation().displayedValue());
+    else if (coordinate.isCall()) {
+        const auto& args = coordinate.asCall().arguments;
+        if (builtins.isCallTo(coordinate, evaluation::BuiltinId::Divide) && args.size() == 2) {
+            // A symbolic quotient such as t/10^20 retains its integer divisor.
+            include(args.front(), builtins);
+            PlotCoordinatePrecision divisor;
+            divisor.include(args.back(), builtins);
+            denominatorBits_ = std::max(denominatorBits_, divisor.numeratorBits_);
+            numeratorBits_ = std::max(numeratorBits_, divisor.denominatorBits_);
+            return;
+        }
+        for (const auto& arg : args)
+            include(arg, builtins);
+    }
+}
+
+std::size_t PlotCoordinatePrecision::bits(std::size_t requested, std::size_t power) const {
+    // A small rational step can enter a quadratic or cubic before it is
+    // added to a large origin. Preserve powers through the native Bezier
+    // degree plus 32 bits for interpolation, viewport padding and ticks.
+    if (requested < 8)
+        return requested;
+    // Bound automatic work per sample, including when the input exponent is huge.
+    const auto limit = std::max(requested, PlotAxisLayoutOptions{}.maxTickIndexBits);
+    if (denominatorBits_ == 1)
+        power = 1;
+    if (numeratorBits_ + 32 > limit || power > (limit - numeratorBits_ - 32) / denominatorBits_)
+        error::throwCalcError(error::CalcErrorType::ResourceLimit,
+            "Plot coordinate precision exceeds the sampling budget");
+    const auto bits = std::max(requested, numeratorBits_ + power * denominatorBits_ + 32);
+    if (bits > requested)
+        evaluation::checkEvaluationRequestedPrecisionDigits(
+            static_cast<std::size_t>(std::ceil(static_cast<double>(bits) * std::log10(2.0))));
+    return bits;
+}
+
 namespace {
+
+// A very high power alone is cheap to plot. Increase precision only when
+// adding its small variation to a nonzero baseline may have erased it.
+[[nodiscard]] std::size_t flatRangePower(
+    const PlotProgram& program, const CurveRangeEstimate1D& range) {
+    std::size_t power = 3;
+    if (range.observedMinimum != range.observedMaximum || range.observedMinimum.isZero())
+        return power;
+    for (const auto& op : program.instructions)
+        if (op.opcode == PlotOpcode::IntegerPower && op.integer > 3)
+            power = std::max(power, static_cast<std::size_t>(op.integer));
+    return power;
+}
 
 [[nodiscard]] bool plotProfileEnabled() {
 #ifdef _MSC_VER
@@ -283,7 +350,8 @@ void collectTrigPhaseExpressions(
     return *compiled.program;
 }
 
-[[nodiscard]] double bigFloatToDouble(const numeric::BigFloat& value) {
+[[nodiscard]] double bigFloatToDouble(const numeric::BigFloat& input) {
+    const auto value = input.rounded(std::numeric_limits<double>::digits);
     if (value.isZero())
         return 0.0;
     long double significand = 0.0L;
@@ -328,6 +396,147 @@ void collectTrigPhaseExpressions(
     }
     catch (...) {
         return std::nullopt;
+    }
+}
+
+void insertStationarySeeds(
+    const PlotRequest& request,
+    const PlotProgram& program,
+    SampledCurve& curve,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const mathematics::AssumptionSet& assumptions,
+    const evaluation::EvaluationCancellationToken* cancellation) {
+    if (program.geometryKind != PlotCurveGeometryKind::Generic)
+        return;
+    // 粗い標本で全て零に丸められる山にも，導函数と多項式solverから入口を作る。
+    // 解の完全列挙ではなく形状の補助標本なので，一般の超越方程式探索へは入らない。
+    std::size_t nodes = 0;
+    const auto bounded = [&](auto&& self, const expression::Expr& node) -> bool {
+        if (++nodes > 128 || node.isArray() || node.isList())
+            return false;
+        if (node.isCall())
+            for (const auto& argument : node.asCall().arguments)
+                if (!self(self, argument))
+                    return false;
+        return true;
+    };
+    if (!bounded(bounded, request.expression))
+        return;
+
+    evaluation::EvaluationLimits limits;
+    limits.maxEvaluationSteps = 8192;
+    limits.maxGeneratedNodes = 8192;
+    limits.maxSolverBranches = 128;
+    limits.maxCertifiedRefinements = 4096;
+    limits.maxAlgebraicDegree = 8;
+    evaluation::EvaluationBudget budget{limits, cancellation};
+    evaluation::EvaluationBudgetScope scope{&budget};
+    try {
+        std::vector<expression::Expr> factors;
+        std::size_t inspected = 0;
+        const auto collect = [&](auto&& self, const expression::Expr& factor) -> void {
+            evaluation::checkEvaluationCancellation();
+            if (++inspected > 64 || factors.size() >= 16)
+                return;
+            const auto polynomial = symbolic::toRationalPolynomial(
+                factor, request.variable, builtins, {.maximumDegree = 8, .maximumTerms = 32});
+            if (polynomial && !polynomial->isZero() && polynomial->degree() > 0) {
+                if (std::find(factors.begin(), factors.end(), factor) == factors.end())
+                    factors.push_back(factor);
+                return;
+            }
+            if (!factor.isCall())
+                return;
+            const auto* definition = builtins.find(factor.asCall().head);
+            const auto& arguments = factor.asCall().arguments;
+            if (!definition || arguments.empty())
+                return;
+            if (definition->id == evaluation::BuiltinId::Multiply) {
+                for (const auto& argument : arguments)
+                    self(self, argument);
+            }
+            else if (definition->id == evaluation::BuiltinId::Divide
+                || definition->id == evaluation::BuiltinId::Negate) {
+                self(self, arguments.front());
+            }
+            else if (definition->id == evaluation::BuiltinId::Power && arguments.size() == 2
+                && arguments[1].isNumber() && arguments[1].asNumber().isReal()
+                && !arguments[1].asNumber().asReal().isZero()
+                && !arguments[1].asNumber().asReal().isNegative()) {
+                self(self, arguments.front());
+            }
+        };
+        collect(collect, symbolic::differentiateExpression(
+            request.expression, request.variable, builtins, mathematics, angles, assumptions));
+        // 和や積の中にある指数の山，細い有理函数の山も補助位置を持てるようにする。
+        const auto carriers = [&](auto&& self, const expression::Expr& node) -> void {
+            if (!node.isCall())
+                return;
+            const auto* definition = builtins.find(node.asCall().head);
+            const auto& arguments = node.asCall().arguments;
+            if (definition && definition->id == evaluation::BuiltinId::Exp && arguments.size() == 1)
+                collect(collect, symbolic::differentiateExpression(
+                    arguments.front(), request.variable, builtins, mathematics, angles, assumptions));
+            if (definition && definition->id == evaluation::BuiltinId::Divide && arguments.size() == 2)
+                collect(collect, symbolic::differentiateExpression(
+                    arguments[1], request.variable, builtins, mathematics, angles, assumptions));
+            for (const auto& argument : arguments)
+                self(self, argument);
+        };
+        carriers(carriers, request.expression);
+        BigFloatPlotExecutor executor{program, curve.precisionBits, angles};
+        std::size_t inserted = 0;
+        for (const auto& factor : factors) {
+            evaluation::checkEvaluationCancellation();
+            const auto relation = expression::Expr::call(builtins.symbol(evaluation::BuiltinId::Equal),
+                {factor, expression::Expr{numeric::Number{numeric::BigInt{0}}}});
+            auto solved = solver::solveRealAlgebraicPolynomialEquation(
+                relation, request.variable, builtins, mathematics, angles);
+            if (!solved)
+                solved = solver::solveUnivariatePolynomialRelation(
+                    relation, request.variable, builtins, mathematics, angles);
+            if (!solved || solved->kind() != solver::SolutionSetKind::Finite || !solved->conditions().empty())
+                continue;
+            for (const auto& branch : solved->branches()) {
+                if (!branch.unconditional() || !branch.freeVariables.empty())
+                    continue;
+                for (const auto& binding : branch.bindings) {
+                    if (!binding.variable.sameIdentity(request.variable))
+                        continue;
+                    const auto x = finiteConstantValue(binding.value, request, builtins, mathematics,
+                        angles, curve.precisionBits);
+                    if (!x)
+                        continue;
+                    for (auto& segment : curve.segments) {
+                        if (segment.geometryKind != PlotSegmentGeometryKind::Polyline || segment.samples.empty())
+                            continue;
+                        if (*x < segment.samples.front().parameter || segment.samples.back().parameter < *x)
+                            continue;
+                        const auto position = std::lower_bound(segment.samples.begin(), segment.samples.end(), *x,
+                            [](const PlotSample& sample, const numeric::BigFloat& value) {
+                                return sample.parameter < value;
+                            });
+                        if (position != segment.samples.end() && position->parameter == *x)
+                            continue;
+                        const auto y = executor.evaluate(*x);
+                        if (!y.finite())
+                            continue;
+                        // 停留変曲点や部分式の停留点を，極値と誤って分類してはならない。
+                        segment.samples.insert(position, PlotSample{*x, y.value,
+                            PlotNumericStatus::Finite, PlotPointTag::Adaptive});
+                        if (++inserted >= 64)
+                            return;
+                    }
+                }
+            }
+        }
+    }
+    catch (const error::CalcError&) {
+        if (cancellation && cancellation->cancellationRequested())
+            throw;
+        // 補助探索の予算が尽きても，元の区間と通常の適応標本化は保持する。
     }
 }
 
@@ -433,6 +642,18 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
     if (!requestOptions)
         return geometryFailure(PlotPipelineStatus::InvalidOptions);
 
+    PlotCoordinatePrecision precision;
+    for (const auto& request : requests) {
+        precision.include(request.lower, builtins);
+        precision.include(request.upper, builtins);
+        precision.include(request.expression, builtins);
+    }
+    if (requestOptions->plotRange) {
+        precision.include(requestOptions->plotRange->minimum, builtins);
+        precision.include(requestOptions->plotRange->maximum, builtins);
+    }
+    const auto precisionBits = precision.bits(options.coarseSampling.precisionBits);
+
     std::vector<PlotAnalysis> analyses;
     std::vector<PlotProgram> programs;
     std::vector<std::vector<PlotProgram>> phasePrograms;
@@ -452,15 +673,16 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
         if (cancelled(options))
             return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         const auto& curveRequest = requests[curveIndex];
+        const auto curveAngles = curveRequest.options.anglesOr(angles);
         analyses.push_back(analyzePlotRequest(
-            curveRequest, builtins, mathematics, angles, infinitySymbol, assumptions));
+            curveRequest, builtins, mathematics, curveAngles, infinitySymbol, assumptions));
         if (analyses.back().samplingSafety != PlotSamplingSafety::Safe)
             return geometryFailure(PlotPipelineStatus::UnsafeDiscontinuity, curveIndex);
 
         expression::Expr evaluationExpression = curveRequest.expression;
         if (analyses.back().domain.coverage == PlotDomainCoverage::Complete) {
             simplification::SimplificationContext simplificationContext{
-                builtins, mathematics, angles, assumptions};
+                builtins, mathematics, curveAngles, assumptions};
             // PlotAnalysisが元式の実定義域を完全に証明した後だけ，
             // その各component上で成立する恒等式を数値評価用式へ適用する。
             // 元式のdomain interval自体は保持するため，sin[1/x]^2+cos[1/x]^2 -> 1
@@ -485,7 +707,7 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             evaluationExpression, curveRequest.variable, builtins, mathematics);
         bool usesHarmonicCarrier = false;
         if (const auto spectrum = analyzeHarmonicSpectrum(
-                evaluationExpression, curveRequest.variable, builtins, mathematics, angles)) {
+                evaluationExpression, curveRequest.variable, builtins, mathematics, curveAngles)) {
             if (const auto carrier = compileHarmonicCarrierProgram(
                     *spectrum, curveRequest.variable, builtins, mathematics)) {
                 phases.clear();
@@ -500,17 +722,21 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
             || programs.back().geometryKind == PlotCurveGeometryKind::Generic;
         auto coarseOptions = samplingDensityOptions(
             options.coarseSampling, curveRequest.options, densityApplies);
+        coarseOptions.precisionBits = precisionBits;
         coarseOptions.forcePolylineGeometry = options.forceSampledGeometry;
         const auto sampled = coarseSamplePlot(
             curveRequest, analyses.back(), programs.back(), builtins, mathematics,
-            angles, coarseOptions);
+            curveAngles, coarseOptions);
         if (cancelled(options))
             return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         if (!sampled)
             return geometryFailure(PlotPipelineStatus::SamplingFailed, curveIndex);
         coarseCurves.push_back(*sampled.curve);
+        if (phasePrograms.back().empty())
+            insertStationarySeeds(curveRequest, programs.back(), coarseCurves.back(), builtins,
+                mathematics, curveAngles, assumptions, options.cancellation);
         annotateFiniteOpenEndpointLimits(
-            curveRequest, analyses.back(), coarseCurves.back(), builtins, mathematics, angles,
+            curveRequest, analyses.back(), coarseCurves.back(), builtins, mathematics, curveAngles,
             infinitySymbol, assumptions);
 
         const auto inspection = inspectCoarseSamples(analyses.back(), coarseCurves.back());
@@ -522,7 +748,14 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
         ranges.push_back(*range);
     }
 
-    const std::size_t precisionBits = options.coarseSampling.precisionBits;
+    std::size_t largestPower = 3;
+    for (std::size_t i = 0; i < ranges.size(); ++i)
+        largestPower = std::max(largestPower, flatRangePower(programs[i], ranges[i]));
+    if (const auto needed = precision.bits(precisionBits, largestPower); needed > precisionBits) {
+        auto retry = options;
+        retry.coarseSampling.precisionBits = needed;
+        return buildPlotGeometryPipeline(requests, builtins, mathematics, angles, infinitySymbol, assumptions, retry);
+    }
     const auto combinedRange = combinePlotRangeEstimates(
         ranges, precisionBits, options.rangeEstimator);
     if (!combinedRange)
@@ -530,11 +763,14 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
 
     PlotRangeEstimate effectiveRange = *combinedRange;
     if (requestOptions->plotRange) {
+        const auto owner = std::find_if(requests.begin(), requests.end(),
+            [](const PlotRequest& request) { return request.options.plotRange.has_value(); });
+        const auto rangeAngles = owner->options.anglesOr(angles);
         const auto minimum = finiteConstantValue(
-            requestOptions->plotRange->minimum, requests.front(), builtins, mathematics, angles,
+            requestOptions->plotRange->minimum, *owner, builtins, mathematics, rangeAngles,
             precisionBits);
         const auto maximum = finiteConstantValue(
-            requestOptions->plotRange->maximum, requests.front(), builtins, mathematics, angles,
+            requestOptions->plotRange->maximum, *owner, builtins, mathematics, rangeAngles,
             precisionBits);
         if (!minimum || !maximum || !(*minimum < *maximum))
             return geometryFailure(PlotPipelineStatus::InvalidOptions);
@@ -546,8 +782,10 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
 
     PlotViewportMm viewport = options.viewport;
     if (requestOptions->aspectRatio) {
+        const auto owner = std::find_if(requests.begin(), requests.end(),
+            [](const PlotRequest& request) { return request.options.aspectRatio.has_value(); });
         const auto ratioValue = finiteConstantValue(
-            *requestOptions->aspectRatio, requests.front(), builtins, mathematics, angles,
+            *requestOptions->aspectRatio, *owner, builtins, mathematics, owner->options.anglesOr(angles),
             precisionBits);
         if (!ratioValue)
             return geometryFailure(PlotPipelineStatus::InvalidOptions);
@@ -609,7 +847,7 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
         }
         const auto refined = refinePlotSamples(
             programs[curveIndex], coarseCurves[curveIndex], *transform,
-            angles, adaptiveOptions, phasePrograms[curveIndex]);
+            requests[curveIndex].options.anglesOr(angles), adaptiveOptions, phasePrograms[curveIndex]);
         if (cancelled(options))
             return geometryFailure(PlotPipelineStatus::Cancelled, curveIndex);
         if (refined.status == AdaptiveSamplingStatus::ResourceLimit)
@@ -634,7 +872,7 @@ PlotGeometryPipelineResult buildPlotGeometryPipeline(
 
     if (options.preserveCurveIntersections && refinedCurves.size() > 1) {
         const auto intersections = refineCurveIntersections(
-            programs, refinedCurves, angles, options.intersections, &*transform);
+            programs, refinedCurves, angles, options.intersections, &*transform, requests);
         if (!intersections)
             return geometryFailure(PlotPipelineStatus::IntersectionFailed);
         refinedCurves = *intersections.curves;
@@ -933,9 +1171,16 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
     periodReductions.reserve(effectiveRequests.size());
     for (auto& request : effectiveRequests)
         periodReductions.push_back(reduceParametricCurvePeriod(
-            request, builtins, mathematics, angles, assumptions));
+            request, builtins, mathematics, request.options.anglesOr(angles), assumptions));
 
-    const std::size_t precisionBits = options.coarseSampling.precisionBits;
+    PlotCoordinatePrecision precision;
+    for (const auto& request : effectiveRequests) {
+        precision.include(request.lower, builtins);
+        precision.include(request.upper, builtins);
+        precision.include(request.xExpression, builtins);
+        precision.include(request.yExpression, builtins);
+    }
+    const auto precisionBits = precision.bits(options.coarseSampling.precisionBits);
     std::vector<PlotAnalysis> xAnalyses;
     std::vector<PlotAnalysis> yAnalyses;
     std::vector<std::pair<PlotProgram, PlotProgram>> programs;
@@ -957,17 +1202,18 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
         if (cancelled(options))
             return parametricFailure(PlotPipelineStatus::Cancelled, i);
         const auto& request = effectiveRequests[i];
+        const auto curveAngles = request.options.anglesOr(angles);
         PlotRequest xr{request.xExpression, request.parameter, request.lower, request.upper, request.options};
         PlotRequest yr{request.yExpression, request.parameter, request.lower, request.upper, request.options};
-        xAnalyses.push_back(analyzePlotRequest(xr, builtins, mathematics, angles, infinitySymbol, assumptions));
-        yAnalyses.push_back(analyzePlotRequest(yr, builtins, mathematics, angles, infinitySymbol, assumptions));
+        xAnalyses.push_back(analyzePlotRequest(xr, builtins, mathematics, curveAngles, infinitySymbol, assumptions));
+        yAnalyses.push_back(analyzePlotRequest(yr, builtins, mathematics, curveAngles, infinitySymbol, assumptions));
         if (xAnalyses.back().samplingSafety != PlotSamplingSafety::Safe
             || yAnalyses.back().samplingSafety != PlotSamplingSafety::Safe)
             return parametricFailure(PlotPipelineStatus::UnsafeDiscontinuity, i);
 
         auto evaluationExpression = [&](expression::Expr expression, const PlotAnalysis& analysis) {
             if (analysis.domain.coverage == PlotDomainCoverage::Complete) {
-                simplification::SimplificationContext context{builtins, mathematics, angles, assumptions};
+                simplification::SimplificationContext context{builtins, mathematics, curveAngles, assumptions};
                 context.assumeExpressionsDefined = true;
                 expression = simplification::Simplifier{}.simplify(expression, context);
             }
@@ -987,11 +1233,11 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
 
         const auto domain = intersectParametricDomains(
             xAnalyses.back().domain, yAnalyses.back().domain, xr,
-            builtins, mathematics, angles, precisionBits);
+            builtins, mathematics, curveAngles, precisionBits);
         if (!domain)
             return parametricFailure(PlotPipelineStatus::DomainIntersectionFailed, i);
         auto exactGeometry = recognizeExactParametricGeometry(
-            request, builtins, mathematics, angles, assumptions);
+            request, builtins, mathematics, curveAngles, assumptions);
         const bool exactGeometryApplicable = exactGeometry
             && domain->intervals.size() == 1
             && domain->intervals.front().lowerInclusion == PlotEndpointInclusion::Closed
@@ -1002,17 +1248,18 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
         auto coarseOptions = samplingDensityOptions(
             options.coarseSampling, request.options,
             options.forceSampledGeometry || !exactGeometryApplicable);
+        coarseOptions.precisionBits = precisionBits;
         coarseOptions.forcePolylineGeometry = options.forceSampledGeometry;
         const auto sampled = coarseSampleParametricPlot(
             request, *domain, programs.back().first, programs.back().second,
-            builtins, mathematics, angles, coarseOptions, exactGeometryForSampling,
+            builtins, mathematics, curveAngles, coarseOptions, exactGeometryForSampling,
             sharedPrograms.back() ? &*sharedPrograms.back() : nullptr);
         if (cancelled(options))
             return parametricFailure(PlotPipelineStatus::Cancelled, i);
         std::optional<ExactCurveRange2D> exactRange;
         if (exactGeometryApplicable) {
             exactRange = estimateExactCurveRange(
-                *exactGeometry, request, builtins, mathematics, angles, assumptions,
+                *exactGeometry, request, builtins, mathematics, curveAngles, assumptions,
                 precisionBits, options.rangeEstimator);
         }
         exactGeometries.push_back(std::move(exactGeometry));
@@ -1038,6 +1285,16 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
         }
     }
 
+    std::size_t largestPower = 3;
+    for (std::size_t i = 0; i < programs.size(); ++i) {
+        largestPower = std::max(largestPower, flatRangePower(programs[i].first, xRanges[i]));
+        largestPower = std::max(largestPower, flatRangePower(programs[i].second, yRanges[i]));
+    }
+    if (const auto needed = precision.bits(precisionBits, largestPower); needed > precisionBits) {
+        auto retry = options;
+        retry.coarseSampling.precisionBits = needed;
+        return buildParametricPlotPipeline(requests, builtins, mathematics, angles, infinitySymbol, assumptions, retry);
+    }
     const auto xRange = combineCurveRangeEstimates(xRanges, precisionBits, options.rangeEstimator);
     const auto yRange = combineCurveRangeEstimates(yRanges, precisionBits, options.rangeEstimator);
     if (!xRange || !yRange)
@@ -1050,8 +1307,10 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
 
     PlotViewportMm viewport = options.viewport;
     if (requestOptions->aspectRatio) {
+        const auto owner = std::find_if(optionRequests.begin(), optionRequests.end(),
+            [](const PlotRequest& request) { return request.options.aspectRatio.has_value(); });
         const auto ratioValue = finiteConstantValue(
-            *requestOptions->aspectRatio, optionRequests.front(), builtins, mathematics, angles,
+            *requestOptions->aspectRatio, *owner, builtins, mathematics, owner->options.anglesOr(angles),
             precisionBits);
         if (!ratioValue)
             return parametricFailure(PlotPipelineStatus::InvalidOptions);
@@ -1079,7 +1338,7 @@ ParametricPlotPipelineResult buildParametricPlotPipeline(
             options.adaptiveSampling, effectiveRequests[i].options, densityApplies);
         const auto refined = refineParametricPlotSamples(
             programs[i].first, programs[i].second, coarseCurves[i], *transform,
-            angles, adaptiveOptions,
+            effectiveRequests[i].options.anglesOr(angles), adaptiveOptions,
             sharedPrograms[i] ? &*sharedPrograms[i] : nullptr,
             options.cancellation);
         if (cancelled(options) || refined.status == AdaptiveSamplingStatus::Cancelled)

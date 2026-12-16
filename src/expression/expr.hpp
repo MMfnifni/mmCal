@@ -7,11 +7,13 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
+namespace mmcal::mathematics { enum class AngleUnit; }
 namespace mmcal::solver { class SolutionSet; }
 namespace mmcal::symbolic { class AlgebraicNumber; }
 
@@ -80,7 +82,8 @@ public:
     [[nodiscard]] static Expr call(
         Symbol head,
         std::vector<Expr> arguments,
-        std::shared_ptr<const symbolic::AlgebraicNumber> algebraicValue = {});
+        std::shared_ptr<const symbolic::AlgebraicNumber> algebraicValue = {},
+        std::optional<mathematics::AngleUnit> plotAngleUnit = std::nullopt);
     // 同じCallを子だけ再構築する。引数が構造的に不変ならRootの内部算術cacheも保持する。
     [[nodiscard]] static Expr rebuildCall(
         const CallExpr& source,
@@ -250,9 +253,11 @@ struct CallExpr final {
     std::vector<Expr> arguments;
     // Rootのcanonical構造には含めない内部算術cache。
     std::shared_ptr<const symbolic::AlgebraicNumber> algebraicValue;
+    // Held graphics requests evaluate their coordinates in the unit used at creation.
+    std::optional<mathematics::AngleUnit> plotAngleUnit{};
 
     [[nodiscard]] bool operator==(const CallExpr& rhs) const {
-        return head == rhs.head && arguments == rhs.arguments;
+        return head == rhs.head && arguments == rhs.arguments && plotAngleUnit == rhs.plotAngleUnit;
     }
 };
 

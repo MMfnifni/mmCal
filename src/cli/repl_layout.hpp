@@ -142,7 +142,7 @@ inline void appendSeriesData(
     }
 
     const std::string variable = arguments[0].asSymbol().name();
-    const std::string center = canonical(arguments[1]);
+    const std::string center = formatting::formatFactor(arguments[1]);
     const bool atInfinity = center == "Infinity";
     std::string base;
     if (atInfinity)
@@ -155,22 +155,23 @@ inline void appendSeriesData(
         base = "(" + variable + "-" + center + ")";
 
     const auto exponentText = [&](std::int64_t numerator) {
-        if (*denominator == 1)
-            return std::to_string(numerator);
-        const std::int64_t divisor = std::gcd(
-            numerator < 0 ? -numerator : numerator, *denominator);
-        const std::int64_t reducedNumerator = numerator / divisor;
-        const std::int64_t reducedDenominator = *denominator / divisor;
-        if (reducedDenominator == 1)
-            return std::to_string(reducedNumerator);
-        return std::to_string(reducedNumerator) + "/" + std::to_string(reducedDenominator);
+        // 無限遠の展開では指数の符号を反転する。INT64_MIN の絶対値も保持する。
+        const auto magnitude = numerator < 0
+            ? std::uint64_t{0} - static_cast<std::uint64_t>(numerator)
+            : static_cast<std::uint64_t>(numerator);
+        const auto divisor = std::gcd(magnitude, static_cast<std::uint64_t>(*denominator));
+        const auto reducedDenominator = static_cast<std::uint64_t>(*denominator) / divisor;
+        std::string text = std::to_string(magnitude / divisor);
+        if (numerator != 0 && (numerator < 0) != atInfinity)
+            text.insert(text.begin(), '-');
+        if (reducedDenominator != 1)
+            text += "/" + std::to_string(reducedDenominator);
+        return text;
     };
     const auto powerFactor = [&](std::int64_t exponentNumerator) {
         if (exponentNumerator == 0) return std::string{};
-        const std::int64_t displayNumerator =
-            atInfinity ? -exponentNumerator : exponentNumerator;
-        if (displayNumerator == *denominator) return base;
-        const std::string exponent = exponentText(displayNumerator);
+        const std::string exponent = exponentText(exponentNumerator);
+        if (exponent == "1") return base;
         if (*denominator == 1)
             return base + "^" + exponent;
         return base + "^(" + exponent + ")";
@@ -189,7 +190,9 @@ inline void appendSeriesData(
     const auto appendTerm = [&](const expression::Expr& coefficientExpression,
                                 std::int64_t exponentNumerator,
                                 std::size_t logDegree) {
-        const std::string coefficient = canonical(coefficientExpression);
+        const std::string coefficient = exponentNumerator != 0 || logDegree != 0
+            ? formatting::formatFactor(coefficientExpression)
+            : canonical(coefficientExpression);
         if (coefficient == "0") return;
 
         const std::string power = powerFactor(exponentNumerator);
@@ -238,14 +241,13 @@ inline void appendSeriesData(
 
     output += " + O[";
     output += base;
-    const std::int64_t displayOrder = atInfinity ? -*order : *order;
-    if (displayOrder != *denominator) {
+    const std::string displayOrder = exponentText(*order);
+    if (displayOrder != "1") {
         output.push_back('^');
-        const std::string exponent = exponentText(displayOrder);
         if (*denominator == 1)
-            output += exponent;
+            output += displayOrder;
         else
-            output += "(" + exponent + ")";
+            output += "(" + displayOrder + ")";
     }
     output.push_back(']');
 }

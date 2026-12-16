@@ -2,9 +2,11 @@
 #include "solve_constraints.hpp"
 
 #include "error/error_message.hpp"
+#include "mathematics/definedness.hpp"
 #include "mathematics/knowledge_context.hpp"
 #include "mathematics/predicate.hpp"
 #include "solver_support.hpp"
+#include "symbolic/polynomial.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -89,6 +91,10 @@ void parseSpec(
     if (spec.isCall()) {
         if (const auto relation = relationKindOf(spec, builtins)) {
             const auto& arguments = spec.asCall().arguments;
+            // Test definedness before substituting into a comparison containing a pole.
+            const auto domain = mathematics::denominatorDomainConditions(spec, builtins, mathematics);
+            for (const auto& guard : domain.predicates())
+                result.assumptions.add(guard);
             if (*relation == RelationKind::Less
                 || *relation == RelationKind::LessEqual
                 || *relation == RelationKind::Greater
@@ -193,6 +199,7 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
     SolutionBranch branch,
     std::span<const SolverVariable> variables,
     const SolveConstraints& constraints,
+    const mathematics::AssumptionSet& outerConditions,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
@@ -202,6 +209,23 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
         });
         if (it != variables.end())
             freeVariable.domain = it->domain;
+    }
+
+    // For k in Integer and an irrational real slope, slope*k is rational
+    // exactly when k is zero. Resolve that member before filtering the family.
+    if (variables.size() == 1 && isSubdomainOf(variables.front().domain, NumericDomain::Rational)
+        && branch.bindings.size() == 1 && branch.conditions.empty()
+        && branch.freeVariables.size() == 1 && branch.freeVariables.front().domain == NumericDomain::Integer
+        && branch.freeVariables.front().symbol != variables.front().symbol) {
+        const auto affine = symbolic::toExpressionPolynomial(
+            branch.bindings.front().value, branch.freeVariables.front().symbol, builtins, mathematics, angles);
+        if (affine && affine->degree() == 1 && affine->coefficient(0) == zeroExpr()) {
+            const auto slope = mathematics::inferValueFacts(affine->coefficient(1), builtins, mathematics);
+            if (slope.isProvablyReal() && slope.provablyNonRational && slope.exact) {
+                branch.bindings.front().value = zeroExpr();
+                branch.freeVariables.clear();
+            }
+        }
     }
 
     // まずambient domainだけを前提に、solver自身が付けたbranch conditionを再検証する。
@@ -214,6 +238,21 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
     // これにより2 Pi k等がRealであることを既知事実だけで証明できる。
     for (const SolverVariable& parameter : branch.freeVariables)
         processedAssumptions.add(mathematics::elementOf(Expr{parameter.symbol}, parameter.domain));
+
+    // Outer guards on parameters already apply to every branch. A guard
+    // involving the solved variable still needs to be checked at its binding.
+    for (const Predicate& condition : outerConditions.predicates()) {
+        const auto dependsOnBinding = [&](const Expr& value) {
+            return std::any_of(branch.bindings.begin(), branch.bindings.end(),
+                [&](const SolutionBinding& binding) { return symbolic::containsSymbol(value, binding.variable); });
+        };
+        const auto* comparison = std::get_if<mathematics::RelationPredicate>(&condition);
+        const bool depends = comparison
+            ? dependsOnBinding(comparison->lhs) || dependsOnBinding(comparison->rhs)
+            : dependsOnBinding(std::get<mathematics::DomainPredicate>(condition).expression);
+        if (!depends)
+            processedAssumptions.add(condition);
+    }
 
     mathematics::AssumptionSet pending;
     for (const Predicate& condition : branch.conditions.predicates()) {
@@ -251,6 +290,23 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
             if (domainTruth == TruthValue::False)
                 return std::nullopt;
             if (domainTruth == TruthValue::Unknown) {
+                // Separate offset and period before testing reality, e.g.
+                // -I*(I*Pi+2*I*Pi*k) has two real coefficients.
+                if (variable.domain == NumericDomain::Real && branch.freeVariables.size() == 1
+                    && branch.freeVariables.front().domain == NumericDomain::Integer) {
+                    const auto& parameter = branch.freeVariables.front().symbol;
+                    const auto affine = symbolic::toExpressionPolynomialWithConditions(
+                        binding->value, parameter, builtins, mathematics, angles);
+                    if (affine && affine->domainConditions.empty() && affine->polynomial.degree() == 1
+                        && domainKnowledge.facts(affine->polynomial.coefficient(0)).isProvablyReal()
+                        && domainKnowledge.facts(affine->polynomial.coefficient(1)).isProvablyReal()) {
+                        binding->value = simplifyForSolve(
+                            symbolic::expressionPolynomialToCollectedExpr(
+                                affine->polynomial, parameter, builtins, mathematics, angles),
+                            builtins, mathematics, angles, domainKnowledgeAssumptions);
+                        continue;
+                    }
+                }
                 pending.add(domainPredicate);
                 processedAssumptions.add(domainPredicate);
             }
@@ -280,13 +336,14 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
     std::span<const SolutionBranch> branches,
     std::span<const SolverVariable> variables,
     const SolveConstraints& constraints,
+    const mathematics::AssumptionSet& outerConditions,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
     std::vector<SolutionBranch> result;
     result.reserve(branches.size());
     for (const SolutionBranch& branch : branches)
-        if (auto refined = refineBranch(branch, variables, constraints, builtins, mathematics, angles))
+        if (auto refined = refineBranch(branch, variables, constraints, outerConditions, builtins, mathematics, angles))
             result.push_back(std::move(*refined));
     return result;
 }
@@ -333,6 +390,7 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
     std::vector<SolverVariable> variables,
     const SolutionCase& item,
     const SolveConstraints& constraints,
+    const mathematics::AssumptionSet& outerConditions,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
@@ -346,7 +404,7 @@ void appendUnique(mathematics::AssumptionSet& target, const mathematics::Assumpt
     }
     case SolutionSetKind::Finite: {
         auto branches = refineBranches(
-            item.branches, variables, constraints, builtins, mathematics, angles);
+            item.branches, variables, constraints, outerConditions, builtins, mathematics, angles);
         return branches.empty()
             ? SolutionSet::empty(std::move(variables))
             : SolutionSet::finite(std::move(variables), std::move(branches));
@@ -396,7 +454,7 @@ SolutionSet applySolveConstraints(
         return preserveGlobal(SolutionSet::empty(std::move(variables)));
     case SolutionSetKind::Finite: {
         auto branches = refineBranches(
-            solutions.branches(), variables, constraints, builtins, mathematics, angles);
+            solutions.branches(), variables, constraints, originalGlobal, builtins, mathematics, angles);
         if (branches.empty())
             return preserveGlobal(SolutionSet::empty(variables));
         if (branches.size() == 1 && isUniversalFreeBranch(branches.front(), variables))
@@ -404,8 +462,36 @@ SolutionSet applySolveConstraints(
         return preserveGlobal(SolutionSet::finite(variables, std::move(branches)));
     }
     case SolutionSetKind::Universal: {
-        mathematics::AssumptionSet conditions = originalGlobal;
-        appendUnique(conditions, constraints.assumptions);
+        if (constraints.assumptions.empty())
+            return SolutionSet::universal(std::move(variables), originalGlobal);
+        const auto normalizeExclusion = [&](const Predicate& predicate) {
+            const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate);
+            if (!relation || relation->relation != RelationKind::NotEqual)
+                return predicate;
+            auto difference = simplifyForSolve(
+                builtinCall(builtins, BuiltinId::Subtract, {relation->lhs, relation->rhs}),
+                builtins, mathematics, angles);
+            if (variables.size() == 1) {
+                const auto& variable = variables.front().symbol;
+                const auto polynomial = symbolic::toRationalPolynomial(difference, variable, builtins);
+                if (polynomial && polynomial->degree() == 1)
+                    return mathematics::relation(RelationKind::NotEqual, Expr{variable},
+                        Expr{numeric::Number{-polynomial->coefficient(0) / polynomial->coefficient(1)}});
+            }
+            return mathematics::relation(RelationKind::NotEqual, std::move(difference), zeroExpr());
+        };
+        mathematics::AssumptionSet conditions;
+        for (const auto& original : originalGlobal.predicates())
+            conditions.add(normalizeExclusion(original));
+        for (const Predicate& condition : constraints.assumptions.predicates()) {
+            const auto normalized = normalizeExclusion(condition);
+            const mathematics::KnowledgeContext knowledge{builtins, mathematics, conditions};
+            const auto truth = knowledge.prove(normalized);
+            if (truth == TruthValue::False)
+                return SolutionSet::empty(std::move(variables));
+            if (truth == TruthValue::Unknown)
+                conditions.add(normalized);
+        }
         return SolutionSet::universal(std::move(variables), std::move(conditions));
     }
     case SolutionSetKind::Unresolved: {
@@ -426,14 +512,14 @@ SolutionSet applySolveConstraints(
             continue;
         if (truth == TruthValue::True) {
             SolutionSet selected = outcomeFromCase(
-                variables, item, constraints, builtins, mathematics, angles);
+                variables, item, constraints, originalGlobal, builtins, mathematics, angles);
             return preserveGlobal(std::move(selected));
         }
 
         SolutionCase refined = item;
         if (refined.outcome == SolutionSetKind::Finite) {
             refined.branches = refineBranches(
-                item.branches, variables, constraints, builtins, mathematics, angles);
+                item.branches, variables, constraints, originalGlobal, builtins, mathematics, angles);
             if (refined.branches.empty())
                 refined.outcome = SolutionSetKind::Empty;
         }

@@ -1,0 +1,189 @@
+# mmCal public CLI回帰検査：微分，実数仮定，局所束縛と高階微分。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[1/6(-m^3+9m^2-3m+1),m] ==> -1/2+3m-m^2/2
+D[m-1/4m^2+2(1-m)^(3/2)-2/3,m] ==> 1-m/2-3sqrt[1-m]
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[integrate[3/log[x]^4,x],x] ==> 3/log[x]^4
+D[integrate[1/log[2x+3]^3,x],x] ==> 1/log[2x+3]^3
+D[integrate[1/(x^3+x+1),x],x] ==> 1/(x^3+x+1)
+D[integrate[(x^4-3x^2+6)/(x^6-5x^4+5x^2+4),x],x] ==> (x^4-3x^2+6)/(x^6-5x^4+5x^2+4)
+D[-polylog[2,x],x] ==> cases[log[1-x]/x if x != 0; -1 if x == 0]
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+# 厳密な記号微積分と求解器の回帰検査。
+# 導函数は厳密値のまま保つ。
+D[x^5,x] ==> 5x^4
+D[x^5,{x,0}] ==> x^5
+D[x^5,{x,1}] ==> 5x^4
+D[x^5,{x,5}] ==> 120
+D[x^5,{x,6}] ==> 0
+D[sin[x],{x,4}] ==> sin[x]
+D[x^2 y^3,x,y] ==> 6x y^2
+D[exp[x^2],x] ==> 2x exp[x^2]
+fullSimplify[D[integrate[sin[2x]^6,x],x]-sin[2x]^6] ==> 0
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[lambertw[x],x] ==> exp[-lambertw[x]]/(1+lambertw[x])
+D[exp[x]*cos[x],{x,12}] ==> -64cos[x]exp[x]
+D[series[exp[x],{x,0,5}],x] ==> seriesData[x, 0, {1, 1, 1/2, 1/6, 1/24}, 0, 5, 1]
+D[series[x^(1/3),{x,0,4}],x] ==> seriesData[x, 0, {1/3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, -2, 10, 3]
+D[series[log[x],{x,0,4}],x] ==> seriesData[x, 0, {1, 0, 0, 0, 0}, -1, 4, 1]
+D[seriesData[x,0,{0},0,1,1,{{0},{1}}],x] ==> seriesData[x, 0, {0}, -1, 0, 1, {{2}}]
+D[series[polylog[3,1/2+x],{x,0,3}],x] ==> seriesData[x, 0, {2polylog[2, 1/2], 4(-log[1/2]-polylog[2, 1/2]), 4(1+3log[1/2]+2polylog[2, 1/2])}, 0, 3, 1]
+D[series[1/(x+1),{x,Infinity,4}],x] ==> seriesData[x, Infinity, {-1, 2, -3, 4}, 2, 6, 1]
+# の積分漸化式。以前の多項式次数128の高速経路の上限を取り除く。
+fullSimplify[D[integrate[x^129*exp[x],x],x]-x^129*exp[x]] ==> 0
+fullSimplify[D[integrate[x^129*sin[x],x],x]-x^129*sin[x]] ==> 0
+D[integrate[(4+3log[x])/(x*(2+3log[x]+log[x]^2)),x],x] ==> (4+3log[x])/(x*(2+log[x]^2+3log[x]))
+fullSimplify[D[integrate[sin[x]^(9/5),x],x]-sin[x]^(9/5)] ==> 0
+D[integrate[sqrt[sin[2*x+3]],x],x] ==> sqrt[sin[2x+3]]
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[integrate[{x,x^2},x],x] ==> {x, x^2}
+D[table[x,{x,{x,2x}}],x] ==> {1, 2}
+D[integrate[{x,gamma[x]},x],x] ==> {x, gamma[x]}
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+# の有限和と行列演算からDへの接続。
+D[sum[x^k,{k,0,5}],x] ==> 5x^4+4x^3+3x^2+2x+1
+D[sum[x^k,{k,0,5}],{x,2}] ==> 20x^3+12x^2+6x+2
+D[sum[x^k,{k,{0,2,4}}],x] ==> 4x^3+2x
+D[sum[x^k,{k,4,0,-2}],x] ==> 4x^3+2x
+D[sum[x^k,{{k,0,2},{j,1,2}}],x] ==> 4x+2
+D[sum[x^2,{x,1,3}],x] ==> 0
+D[sum[log[0],{k,3,1}],x] ==> 0
+D[sum[k*x,{k,1,1000000}],x] ==> 500000500000
+D[sum[{{x^k,0},{0,x}},{k,0,2}],x] ==> {{2x+1, 0}, {0, 3}}
+D[sum[{{x^k,0},{0,x}},{k,{0,1,2}}],x] ==> {{2x+1, 0}, {0, 3}}
+dimensions[D[sum[reshape[{}, {0,2}],{k,{1,2}}],x]] ==> {0, 2}
+D[sum[if[k==1,{x},{x,x^2}],{k,1,2}],x] ==> TypeError
+D[det[{{x,1},{2,x^2}}],x] ==> 3x^2
+D[det[{{x,1},{2,x^2}}],{x,2}] ==> 6x
+D[det[{{x,1,0},{0,x^2,1},{1,0,x^3}}],x] ==> 6x^5
+D[trace[{{x,0},{0,x^2}}],x] ==> 2x+1
+D[dot[{{x,1},{0,1}},{{x,0},{0,x}}],x] ==> {{2x, 1}, {0, 1}}
+D[madd[{{x,0},{0,x}},{{x^2,1},{0,x^2}}],x] ==> {{2x+1, 0}, {0, 2x+1}}
+D[outer[{x,x^2},{x,1}],x] ==> {{2x, 1}, {3x^2, 2x}}
+D[diag[{{x,1},{0,x^2}}],x] ==> {1, 2x}
+D[trace[dot[table[x^(i+j),{{i,1,2},{j,1,2}}],identity[2]]],x] ==> 4x^3+2x
+D[inverse[{{1,x},{0,1}}],x] ==> {{0, -1}, {0, 0}}
+D[trace[inverse[{{x,1},{0,1}}]],x] ==> cases[-1/x^2 if x != 0]
+D[inverse[{{x,1},{0,1}}],{x,2}] ==> cases[{{2/x^3, -2/x^3}, {0/x^4, 0/x^4}} if x != 0]
+dimensions[D[inverse[identity[0]],x]] ==> {0, 0}
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[integrate[cases[a if t<a;0],{t,0,1}],a,{a>0,a<1}] ==> 2a
+D[integrate[cases[1 if t<a;0],{t,0,1}],a,{a>0,a<1}] ==> 1
+D[integrate[abs[t-a],{t,0,1}],a,{a>0,a<1}] ==> 2a-1
+D[integrate[f[t,a],{t,a,a^2}],a] ==> 2a f[a^2, a]-f[a, a]+integrate[D[f[t, a], a], {t, a, a^2}]
+D[integrate[f[t],{t,sin[a],a^2}],a] ==> 2a f[a^2]-cos[a]f[sin[a]]
+smoothQ[x/x,{x,-1,1},0] ==> False
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[integrate[exp[a*t],{t,0,1}],a] ==> cases[1/2 if a == 0; 1/a^2+(a exp[a]-exp[a])/a^2 if a != 0]
+D[integrate[exp[a*t],{t,0,1}],a,element[a,Complex]] ==> cases[1/2 if a == 0; 1/a^2+(a exp[a]-exp[a])/a^2 if a != 0]
+D[limit[f[t,a],{t,Infinity,1}],a] ==> D[limit[f[t, a], t, Infinity, 1], a]
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[areaBetween[x,x^2,{x,0,1}],x] ==> 0
+D[revolutionVolume[a*x,{x,0,1},a>0],a] ==> 2Pi a/3
+
+# @session
+# 微分，実数仮定，局所束縛と高階微分。
+D[fresnelc[x],x] ==> cos[Pi x^2/2 Rad]
+D[fresnels[x],x] ==> sin[Pi x^2/2 Rad]
+D[hypergeometric1F1[1/6,7/6,x],x] ==> hypergeometric1F1[7/6, 13/6, x]/7
+D[hypergeometric2F1[1/2,1/3,5/4,x],x] ==> 2hypergeometric2F1[3/2, 4/3, 9/4, x]/15
+D[ellipticF[x,1/3],x] ==> 1/sqrt[1-sin[x Rad]^2/3]
+D[ellipticE[x,1/3],x] ==> sqrt[1-sin[x Rad]^2/3]
+D[ellipticPi[1/5,x,1/3],x] ==> 1/((1-sin[x Rad]^2/5)sqrt[1-sin[x Rad]^2/3])
+D[Ei[x],x] ==> exp[x]/x
+D[Si[x],x] ==> sinc[x Rad]
+D[Ci[x],x] ==> cos[x]/x
+D[li[x],x] ==> 1/log[x]
+D[polylog[2,x],x] ==> cases[-log[1-x]/x if x != 0; 1 if x == 0]
+D[polylog[3,x],x] ==> cases[polylog[2, x]/x if x != 0; 1 if x == 0]
+D[gamma[x],x] ==> digamma[x]gamma[x]
+D[lgamma[x],x] ==> digamma[x]
+D[digamma[x],x] ==> trigamma[x]
+
+# @session --angle Rad
+# 曲線の局所微分は正則性条件を保持し，高階の値と空shapeを公開入口で返す。
+implicitD[y==x^2,y,x] ==> cases[2x if y == x^2]
+implicitD[y==x^2,y,{x,2}] ==> cases[2 if y == x^2]
+inverseD[x^3,x] ==> cases[1/(3x^2) if x != 0]
+inverseD[x^3,{x,2}] ==> cases[-2/(9x^5) if x != 0]
+parametricD[{t^2,t^3},t] ==> cases[3t/2 if t != 0]
+parametricD[{t^2,t^3},{t,2}] ==> cases[3/(4t) if t != 0]
+inverseD[zeros[0,3],x] ==> reshape[{}, {0, 3}]
+inverseD[3*x+1,{x,1000000}] ==> 0
+parametricD[{1,t},t] ==> parametricD[{1, t}, {t, 1}]
+
+# @session
+# 連続性・C^1・C^2，片側端点，元の欠損点と判定不能を区別する。
+smoothQ[abs[x],{x,0},0] ==> True
+smoothQ[abs[x],{x,0},1] ==> False
+smoothQ[abs[x]^3,{x,-1,1},2] ==> True
+smoothQ[abs[x],{x,0,1},2] ==> True
+smoothQ[sqrt[x],{x,0,1},1] ==> False
+smoothQ[x/x,{x,0},0] ==> False
+smoothQ[cases[sin[x]/x if x!=0;1 if x==0],{x,-1,1},2] ==> True
+smoothQ[cases[sin[x]/x if x!=0;2 if x==0],{x,0},0] ==> False
+smoothQ[{x^2,abs[x]},{x,0},1] ==> False
+smoothQ[log[a]+x,{x,0},2,a>0] ==> True
+smoothQ[log[a]+x,{x,0},1] ==> smoothQ[x+log[a], {x, 0}, 1]
+smoothQ[f[x],{x,0},1] ==> smoothQ[f[x], {x, 0}, 1]
+
+# @session
+# 円の傾きは保存後に正則点で評価し，垂直接線には有限値を与えない。
+p:=implicitD[x^2+y^2==1,y,x] ==> cases[-x/y if And[x^2+y^2 == 1, y != 0]]
+x:=3/5 ==> 3/5
+y:=4/5 ==> 4/5
+p ==> -3/4
+x:=1 ==> 1
+y:=0 ==> 0
+p ==> Indeterminate
+
+# @session
+# 逆函数の二階微分は約分後も元の1/xの欠損点を除外する。
+q:=inverseD[1/x,{x,2}] ==> cases[2x^3 if x != 0]
+x:=2 ==> 2
+q ==> 16
+x:=0 ==> 0
+q ==> Indeterminate
+
+# @session
+# 媒介曲線の二階微分は保存・代入後も変換率が零の点を除外する。
+r:=parametricD[{t^2,t^3},{t,2}] ==> cases[3/(4t) if t != 0]
+t:=2 ==> 2
+r ==> 3/8
+t:=0 ==> 0
+r ==> Indeterminate
+
+# @session --angle Deg
+# 逆函数微分は既定の角度尺度と明示Radを区別する。
+inverseD[sin[x],x] ==> cases[1/(Pi cos[x]/180) if cos[x] != 0]
+inverseD[sin[x Rad],x] ==> cases[1/cos[x Rad] if cos[x Rad] != 0]
+
+# @session --angle Grad
+# 逆函数微分は既定の角度尺度と明示Radを区別する。
+inverseD[sin[x],x] ==> cases[1/(Pi cos[x]/200) if cos[x] != 0]
+inverseD[sin[x Rad],x] ==> cases[1/cos[x Rad] if cos[x Rad] != 0]
+
+# @session
+# 制御変数，次数と座標対の不正な指定を分類する。
+implicitD[x+y,x,x] ==> DomainError
+inverseD[x,{x,-1}] ==> DomainError
+parametricD[{t},t] ==> TypeError

@@ -535,10 +535,11 @@ Frame PlotService::buildPlot(
         session_.resetForIndependentEvaluation();
         session_.setDefaultAngleUnit(wireRequest.angleUnit);
 
-        const expression::Expr expression = session_.parseExpression(wireRequest.expression);
         const expression::Expr variableExpression = session_.parseExpression(wireRequest.variable);
         if (!variableExpression.isSymbol())
             throw ProtocolError{"BuildPlot variable must be a symbol"};
+        const expression::Expr expression = session_.preparePlotExpression(
+            wireRequest.expression, variableExpression.asSymbol(), &cancellation);
 
         std::vector<expression::Expr> expressions;
         if (expression.isArray()) {
@@ -576,7 +577,7 @@ Frame PlotService::buildPlot(
             wireRequest.viewportWidthMm,
             wireRequest.viewportHeightMm};
         pipelineOptions.cancellation = &cancellation;
-        // 画面表示では形状の細分化を維持し，semantic anchorの探索はExportに任せる。
+        // 画面表示では追加の数値的な意味点探索を省き，形状の標本化を維持する。
         pipelineOptions.adaptiveSampling.preserveAxisIntersections = false;
         pipelineOptions.adaptiveSampling.preserveLocalExtrema = false;
         pipelineOptions.preserveCurveIntersections = false;
@@ -651,11 +652,13 @@ Frame PlotService::buildParametricPlot(
         session_.resetForIndependentEvaluation();
         session_.setDefaultAngleUnit(wireRequest.angleUnit);
 
-        const expression::Expr xExpression = session_.parseExpression(wireRequest.xExpression);
-        const expression::Expr yExpression = session_.parseExpression(wireRequest.yExpression);
         const expression::Expr parameterExpression = session_.parseExpression(wireRequest.parameter);
         if (!parameterExpression.isSymbol())
             throw ProtocolError{"BuildParametricPlot parameter must be a symbol"};
+        const expression::Expr xExpression = session_.preparePlotExpression(
+            wireRequest.xExpression, parameterExpression.asSymbol(), &cancellation);
+        const expression::Expr yExpression = session_.preparePlotExpression(
+            wireRequest.yExpression, parameterExpression.asSymbol(), &cancellation);
         const expression::Expr lower = session_.parseExpression(wireRequest.lower);
         const expression::Expr upper = session_.parseExpression(wireRequest.upper);
 

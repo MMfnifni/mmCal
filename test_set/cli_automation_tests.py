@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import signal
+import tempfile
 import time
 
 
@@ -18,6 +19,7 @@ def run(executable, arguments, input_text="", timeout=20):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
+        encoding="utf-8",
         timeout=timeout,
     )
     return (
@@ -28,29 +30,33 @@ def run(executable, arguments, input_text="", timeout=20):
 
 
 
-def run_interrupted(executable, expression, delay=0.05, timeout=10):
-    creationflags = 0
-    if sys.platform == "win32":
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
-    process = subprocess.Popen(
-        [executable, "--eval", expression],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        universal_newlines=True,
-        creationflags=creationflags,
-    )
-    time.sleep(delay)
-    require(process.poll() is None, "interrupt probe finished before Ctrl-C could be sent")
-    if sys.platform == "win32":
-        process.send_signal(signal.CTRL_BREAK_EVENT)
-    else:
-        process.send_signal(signal.SIGINT)
-    stdout, stderr = process.communicate(timeout=timeout)
-    return (
-        process.returncode,
-        stdout.replace("\r\n", "\n").replace("\r", "\n"),
-        stderr.replace("\r\n", "\n").replace("\r", "\n"),
-    )
+def run_interrupted(executable, expression, timeout=20):
+    with tempfile.TemporaryDirectory() as directory:
+        ready = Path(directory) / "ready.svg"
+        path = ready.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        # The first array element runs inside the same cancellation scope as the second.
+        marker = 'Export[ListPlot[{1}], "' + path + '"]'
+        expression = "{" + marker + ", " + expression + "}"
+        process = subprocess.Popen(
+            [executable, "--eval", expression],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+        )
+        try:
+            deadline = time.monotonic() + timeout
+            while not ready.exists():
+                require(process.poll() is None, "interrupt probe exited before evaluating its first element")
+                require(time.monotonic() < deadline, "interrupt probe did not start evaluation in time")
+                time.sleep(0.01)
+            process.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGINT)
+            stdout, stderr = process.communicate(timeout=timeout)
+            return process.returncode, stdout, stderr
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
 
 def require(condition, message):
     if not condition:
@@ -73,12 +79,131 @@ def main():
 
     checked = 0
 
+    code, stdout, stderr = run(executable, [], "a:=43\nif[False,\na:=9\n,0]\na\n:quit\n")
+    require(code == 0 and not stderr and ":help" in stdout and ":quit" in stdout,
+            "the startup screen must explain help and exit")
+    require(stdout.count("...> ") == 2 and "Out[2]> 0" in stdout
+            and "Out[3]> 43" in stdout and "Error:" not in stdout,
+            "a pasted multiline conditional executed one of its lines separately")
+    checked += 1
+
+    for malformed in ("(1}", "1)"):
+        payload = "a:=43\nif[False,\n" + malformed + ",\na:=9\n,0]\na\n:quit\n"
+        code, stdout, stderr = run(executable, [], payload)
+        require(code == 0 and not stderr and stdout.count("SyntaxError:") == 1
+                and "Out[2]> 43" in stdout and "redefined" not in stdout,
+                "a mismatched inner delimiter released an assignment from a pasted expression")
+        checked += 1
+
+    code, stdout, stderr = run(executable, [], 'if[True,\n"[\\\"}]",\n0]\n:quit\n')
+    require(code == 0 and not stderr and stdout.count("...> ") == 2
+            and "Out[1]>" in stdout and "Error:" not in stdout,
+            "escaped quotes and delimiters in strings confused the continuation prompt")
+    checked += 1
+
+    code, stdout, stderr = run(executable, [], "(1+\n:cancel\n7\n[}\n8\n:quit\n")
+    require(code == 0 and not stderr and stdout.count("...> ") == 1
+            and "Input cancelled." in stdout and "Out[1]> 7" in stdout
+            and "SyntaxError:" in stdout and "Out[2]> 8" in stdout,
+            "cancelling or entering a mismatched delimiter must allow recovery")
+    checked += 1
+
+    code, stdout, stderr = run(executable, [], "1+(\n")
+    require(code == 0 and not stderr and "...> " in stdout and "expected )" in stdout
+            and "Out[" not in stdout, "EOF must discard and explain an unfinished expression")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--batch"], "\n1+\nClear[]\n\n(\n6\n")
+    require(code == 3 and stdout == "Cleared\n6\n"
+            and "At stdin line 2\n" in stderr and "At stdin line 5\n" in stderr,
+            "batch lines must run independently and diagnostics must report physical input lines")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--batch"], ":help sni\nsni[0]\nf[0]\n")
+    require(code == 4 and "Did you mean 'sin'?" in stdout and "Did you mean 'sin'?" in stderr
+            and stderr.count("Did you mean") == 1,
+            "runtime spelling suggestions must agree with help and avoid arbitrary one-letter suggestions")
+    checked += 1
+
+    for expression, char, hint, column in [
+        ("sin[30\u00b0]", "\u00b0", "30 Deg", 7), ('"\u00e9"+\u03c0', "\u03c0", "Pi", 5),
+        ("\U0001f4d0", "\U0001f4d0", "Unexpected character", 1),
+    ]:
+        code, stdout, stderr = run(executable, ["--eval", expression])
+        require(code == 3 and not stdout and "Unexpected character: " + char in stderr
+                and hint in stderr and "1:{}:".format(column) in stderr
+                and stderr.rstrip().splitlines()[-1] == " " * (column - 1) + "^",
+                "Unicode diagnostics must identify a complete character and align the caret")
+        checked += 1
+
+    malformed = subprocess.run([executable, "--batch"], input=b'\x80\n"\xff"\n7\n',
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    require(malformed.returncode == 3 and malformed.stdout.strip() == b"7"
+            and malformed.stderr.decode("utf-8").count("Invalid UTF-8 byte") == 2,
+            "malformed input must produce a decodable diagnostic and allow the next line")
+    checked += 1
+
+    malformed = subprocess.run([executable, "--batch"], input=b':help \xff\n7\n',
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    require(malformed.returncode == 3 and malformed.stdout.strip() == b"7"
+            and "Invalid UTF-8 byte" in malformed.stderr.decode("utf-8")
+            and b"At stdin line 1" in malformed.stderr,
+            "a malformed help topic must not send invalid UTF-8 to standard output")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--batch"], "a:=1\na:=2\x1a3\na\n")
+    require(code == 3 and stdout == "1\n1\n" and "At stdin line 2" in stderr,
+            "an embedded SUB byte truncated the input stream or executed a partial assignment")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--layout", "multi"],
+                               "s:=series[(a+b)*x,{x,0,3}]\ninputForm[s]\n"
+                               "series[x^2,{x,a+b,2}]\nseries[(1+I)*x,{x,0,1}]\n")
+    require(code == 0 and not stderr
+            and "Out[1]> (a+b)*x + O[x^4]" in stdout
+            and "Out[2]> seriesData[x, 0, {a+b, 0, 0}, 1, 4, 1]" in stdout
+            and "Out[3]> (a+b)^2 + (2a+2b)*(x-(a+b)) + (x-(a+b))^2 + O[(x-(a+b))^3]" in stdout
+            and "Out[4]> (1+I)*x + O[x^2]" in stdout,
+            "series display lost grouping or inputForm failed to preserve the constructor")
+    checked += 1
+
+    code, stdout, stderr = run(executable, ["--layout", "multi"],
+                               "seriesData[x,Infinity,{1},-9223372036854775808,-9223372036854775807,1]\n")
+    require(code == 0 and not stderr and "x^9223372036854775808 + O[x^9223372036854775807]" in stdout,
+            "the exponent sign at infinity overflowed for the smallest signed series index")
+    checked += 1
+
+    payload = '2\n50%\n1 000\n5*%\n2(3+1)\n"1 000 and 50%"\n2 3\n'
+    code, stdout, stderr = run(executable, [], payload)
+    require(code == 0 and not stderr and stdout.count("Hint:") == 2
+            and "Use /100" in stdout and "Out[2]> 100" in stdout
+            and "Join the digits" in stdout and "Out[3]> 0" in stdout,
+            "interactive input hints must preserve ordinary products, strings and history")
+    checked += 1
+    require(run(executable, ["--batch"], payload)
+            == (0, '2\n100\n0\n0\n8\n"1 000 and 50%"\n6\n', ""),
+            "interactive ambiguity hints changed batch behavior")
+    checked += 1
+
+    for arguments, text, expected in [
+        (["--batch"], "\ufeff2+2\n6+1\n", "4\n7\n"),
+        (["--eval", '"\u8a08\u7b97"'], "", '"\u8a08\u7b97"\n'),
+        (["--batch"], '"\u8a08\u7b97"\n', '"\u8a08\u7b97"\n'),
+    ]:
+        require(run(executable, arguments, text) == (0, expected, ""),
+                "UTF-8 argument or stream was changed")
+        checked += 1
+    code, stdout, stderr = run(executable, ["--batch"], ":fix typo\n1/3\n")
+    require(code == 2 and stdout == "1/3\n" and "Usage: :fix" in stderr,
+            "invalid batch :fix must report an argument error and continue")
+    checked += 1
+
     code, stdout, stderr = run(executable, ["--help"])
     clean_stdout(stdout)
     require(code == 0 and stderr == "", "--help must succeed without diagnostics")
     require(
         stdout
-        == "Usage: mmCal [--fix <0..1000>] [--angle <deg|rad|grad>] [--layout <auto|single|multi>]\n"
+        == "Usage: mmCal [--fix <0..1000>] [--angle <Deg|Rad|Grad>] [--layout <auto|single|multi>]\n"
         "       mmCal [options] --eval <expression>\n"
         "       mmCal [options] --batch\n"
         "       mmCal -v | --version\n"
@@ -100,10 +225,23 @@ def main():
     require((code, stdout, stderr) == (0, "7\n", ""), "--eval success contract changed")
     checked += 1
 
-    code, stdout, stderr = run(executable, ["--angle", "deg", "--eval", "sin[30]"])
+    code, stdout, stderr = run(executable, ["--angle", "Deg", "--eval", "sin[30]"])
     clean_stdout(stdout)
     require(code == 0 and stdout == "1/2\n" and stderr == "", "--eval lost startup options")
     checked += 1
+
+    for unit, expression, expected in [("Rad", "sin[Pi/2]", "1\n"), ("Grad", "sin[100]", "1\n")]:
+        code, stdout, stderr = run(executable, ["--angle", unit, "--eval", expression])
+        clean_stdout(stdout)
+        require((code, stdout, stderr) == (0, expected, ""), "canonical angle option failed: " + unit)
+        checked += 1
+
+    for unit in ("deg", "rad", "grad"):
+        code, stdout, stderr = run(executable, ["--angle", unit, "--eval", "1"])
+        clean_stdout(stdout)
+        require(code != 0 and stdout == "", "retired lowercase angle option was accepted: " + unit)
+        require("--angle expects Deg, Rad, or Grad" in stderr, "angle option lacks canonical spelling guidance")
+        checked += 1
 
     code, stdout, stderr = run(executable, ["--eval", "1+"])
     clean_stdout(stdout)
@@ -264,6 +402,42 @@ def main():
         "Ctrl-C was not routed through EvaluationCancellationToken",
     )
     checked += 1
+
+    with tempfile.TemporaryDirectory() as output_dir:
+        for mode in ("--eval", "--batch"):
+            target = Path(output_dir) / ("\u56f3\u9762\U0001f4d0" + mode + ".svg")
+            name = target.as_posix()
+            expression = 'Export[Plot[x,{x,0,1}],"' + name + '"]'
+            args = [mode, expression] if mode == "--eval" else [mode]
+            code, stdout, stderr = run(executable, args, expression + "\n" if mode == "--batch" else "")
+            require((code, stdout.strip(), stderr) == (0, '"' + name + '"', ""),
+                    "Export did not report its UTF-8 destination")
+            require(target.is_file() and b"<svg" in target.read_bytes(),
+                    "the SVG was not written under its exact Unicode name")
+            checked += 1
+
+        if sys.platform == "win32":
+            target = Path(output_dir) / "busy.svg"
+            target.write_bytes(b"previous export")
+            expression = 'Export[ListPlot[{1,2}],"' + target.as_posix() + '"]'
+            before = set(Path(output_dir).iterdir())
+            with target.open("rb") as original:
+                code, stdout, stderr = run(executable, ["--eval", expression])
+                require(code == 4 and not stdout and "EvaluationError" in stderr
+                        and original.read() == b"previous export",
+                        "Export must preserve a locked destination on replacement failure")
+            require(set(Path(output_dir).iterdir()) == before, "Export left a temporary file behind")
+            code, stdout, stderr = run(executable, ["--eval", expression])
+            require(code == 0 and not stderr and b"<svg" in target.read_bytes(),
+                    "Export should succeed after the destination is closed")
+            checked += 1
+
+        target = Path(output_dir) / "missing-point.svg"
+        expression = 'Export[ListPlot[{{0,1},{3,a}}],"' + target.as_posix() + '"]'
+        code, stdout, stderr = run(executable, ["--eval", expression])
+        require(code != 0 and not stdout and "point 2, y coordinate a" in stderr
+                and not target.exists(), "ListPlot did not identify the failing coordinate")
+        checked += 1
 
     print("CLI automation: PASS ({} contracts)".format(checked))
     return 0

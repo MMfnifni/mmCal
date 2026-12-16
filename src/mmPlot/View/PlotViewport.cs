@@ -1158,13 +1158,32 @@ public sealed class PlotViewport : FrameworkElement
         }
     }
 
+    private static IEnumerable<double> GridCoordinates(double minimum, double maximum, double step)
+    {
+        if (!(step > 0.0) || !double.IsFinite(step))
+            yield break;
+
+        // 大きな座標では value + step == value になり得る。格子番号から毎回求め，
+        // 同じ double に丸められる線は一度だけ描く。
+        var first = Math.Ceiling(minimum / step) * step;
+        var count = Math.Min(4096.0, Math.Ceiling((maximum - minimum) / step) + 1);
+        var previous = double.NegativeInfinity;
+        for (var index = 0; index < count; ++index)
+        {
+            var value = first + index * step;
+            if (!double.IsFinite(value) || value > maximum + step * 1e-9)
+                yield break;
+            if (value <= previous || Math.Abs(value) <= step * 1e-12)
+                continue;
+            previous = value;
+            yield return value;
+        }
+    }
+
     private void DrawVerticalGrid(DrawingContext dc, ViewTransform transform, double step)
     {
-        var first = Math.Ceiling(transform.Range.XMinimum / step) * step;
-        for (var x = first; x <= transform.Range.XMaximum + step * 1e-9; x += step)
+        foreach (var x in GridCoordinates(transform.Range.XMinimum, transform.Range.XMaximum, step))
         {
-            if (Math.Abs(x) <= step * 1e-12)
-                continue;
             var screenX = WorldToScreen(transform, new PlotPoint(x, 0.0)).X;
             dc.DrawLine(GridPen,
                 new Point(screenX, transform.PlotRect.Top),
@@ -1174,11 +1193,8 @@ public sealed class PlotViewport : FrameworkElement
 
     private void DrawHorizontalGrid(DrawingContext dc, ViewTransform transform, double step)
     {
-        var first = Math.Ceiling(transform.Range.YMinimum / step) * step;
-        for (var y = first; y <= transform.Range.YMaximum + step * 1e-9; y += step)
+        foreach (var y in GridCoordinates(transform.Range.YMinimum, transform.Range.YMaximum, step))
         {
-            if (Math.Abs(y) <= step * 1e-12)
-                continue;
             var screenY = WorldToScreen(transform, new PlotPoint(0.0, y)).Y;
             dc.DrawLine(GridPen,
                 new Point(transform.PlotRect.Left, screenY),

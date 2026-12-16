@@ -269,6 +269,8 @@ Out[-1]
 `In [n]` retrieves the lowered Expr for the target input and then **evaluates it normally in the current session environment**. Positive `In [n]` uses an absolute input number. Negative `In [-n]` counts previous input slots while excluding the input currently being evaluated. Therefore `@` / `@@` / `@@@` / ... mean `In [-1]` / `In [-2]` / `In [-3]` / ... respectively, with no fixed shorthand depth limit. An input that reached parse/lower but failed during evaluation can therefore be retried through `In [-1]`. By contrast, an input rejected by the Lexer, Parser, or Lowerer is never committed to history and does not consume an `In[n]` number. The error still refers to the pending input number, and the corrected next input reuses that same prompt number.
 
 `Out[n]` returns a stored result snapshot without reevaluation. Positive `Out[n]` is indexed by the absolute input number, while negative `Out[-n]` counts **successful outputs only** from the most recent one. Therefore `% == Out[-1]`, `%% == Out[-2]`, `%%% == Out[-3]`, ... remain true even when failed evaluations occur between successful outputs. Repeated `%` also has no fixed shorthand depth limit.
+When a saved input itself contains `@` or another relative `In` reference, it counts back from that saved input slot. For example, after `2`, then `@+1`, entering `@` again gives 3. Cyclic input references report an evaluation error.
+
 Explicit history references are also resolved inside held symbolic operators such as `D`, `integrate`, and `limit`. `Out[n]` / `%` splice the stored result snapshot into the held expression, while `In[n]` / `@` re-evaluate the stored input in the current session environment. Thus `integrate[Out[1],x]` and nested forms such as `integrate[2*In[1],x]` are not treated as unknown functions named `Out` or `In`.
 
 ```text
@@ -351,8 +353,8 @@ The current Lowerer supports:
 16#FF
 ```
 
-For `base#digits`, Rational literals are also parsed where supported.
-Lexer-level infix bitwise operators such as `&`, `|`, `<<`, and `>>` are not implemented. Use the function APIs described later, including `bitAnd`, `bitOr`, `bitXor`, `bitNot`, `bitShiftLeft`, and `bitShiftRight`.
+For nondecimal fractions, write the base explicitly, for example `2#11.01` (13/4) or `16#3.5` (53/16). The `0b`, `0o`, and `0x` prefixes accept integers.
+Lexer-level infix bitwise operators such as `&`, `|`, `<<`, and `>>` are not implemented. Use the function APIs described later, including `bitand`, `bitor`, `bitxor`, `bitnot`, `bitshiftl`, and `bitshiftr`.
 
 ---
 
@@ -761,7 +763,7 @@ simplify[sqrt[x^2], x >= 0]
 | `re[z]`       | Real part                          | `re[3+4I] -> 3`                  |
 | `im[z]`       | Imaginary part                     | `im[3+4I] -> 4`                  |
 | `conj[z]`     | Complex conjugate                  | `conj[3+4I] -> 3-4I`             |
-| `arg[z]`      | Principal argument                 | `arg[-1] -> Pi Rad`              |
+| `arg[z]`      | Principal argument in `Rad`, including after numerical evaluation | `arg[-1] -> Pi Rad`              |
 | `hypot[x,y]`  | Exact `sqrt[x^2+y^2]`              | `hypot[3,4] -> 5`                |
 | `cis[x]`      | `cos[x]+I sin[x]`                  | `cis[Pi/3] -> 1/2 + I sqrt[3]/2` |
 | `polar[r,t]`  | `r cis[t]`                         | `polar[2,Pi/3]`                  |
@@ -1424,6 +1426,7 @@ dimensions[A]
 arrayRank[A]
 length[A]
 at[A,i,...]
+at[solutions,x]
 reshape[A,{d1,d2,...}]
 identity[n]
 zeros[rows,cols]
@@ -1441,6 +1444,7 @@ dimensions[{{1,2,3},{4,5,6}}] -> {2, 3}
 arrayRank[{{1,2},{3,4}}] -> 2
 at[{{1,2},{3,4}},1] -> {3, 4}
 at[{{1,2},{3,4}},1,0] -> 3
+at[solve[x==3,x],x] -> {3}
 at[solve[x^2==1,x],0] -> {x == 1}
 at[solve[x^2==1,x],1,x] -> -1
 at[solve[{x+y==3,x*y==2},{x,y}],1,y] -> 1
@@ -1450,6 +1454,8 @@ at[cases[x^2 if a>0;0],0] -> cases[x^2 if a > 0]
 at[cases[x^2 if a>0;0],1] -> 0
 reshape[{1,2,3,4},{2,2}] -> {{1, 2}, {3, 4}}
 ```
+
+For a solution set `s`, `at[s,x]` returns the same vector as `solutionValues[s,x]`, including a one-element vector for a single root and `{}` for an empty result. Both `at[s,x]` and `at[s,i,x]` use the solver variable even when `x` has a session value. For a conditional or parameterized result, inspect the first available case or branch with `at[s,0]` to retain its conditions. For an array `A`, an assigned symbol in `at[A,i]` supplies its ordinary index.
 
 For a non-rectangular brace, `dimensions` / `arrayRank` report only the rectangular prefix common to every child, while `length` always reports the outer element count. A general brace is valid by itself; a Matrix function given such a non-rectangular value emits a Warning and remains unevaluated.
 
@@ -1657,6 +1663,8 @@ mean[{{1,2},{3,4}}] -> TypeError
 sum[{{1,2},{3,4}}] -> 10
 ```
 
+An explicitly non-arithmetic cell such as a string or Boolean produces a type error in `mean`, `sum`, `prod`, `dot`, and `det`. Algebraic symbols remain valid inputs. Array cell positions in these diagnostics use zero-based indices.
+
 ### 20.1 Order statistics
 
 ```text
@@ -1733,7 +1741,7 @@ simplify[abs[x], x >= 0]
 -> x
 ```
 
-Contradictory assumptions produce DomainError.
+If mmCal proves the assumptions inconsistent, it raises `DomainError` before simplifying. For affine constraints on a single variable with rational coefficients, it checks upper and lower bounds, endpoint inclusion, and excluded values. For example, `{element[x,Integer],x>0,x<1}` is inconsistent in any order.
 
 `element` can prove negative membership as well as positive membership. A non-integral exact Rational is known not to be an Integer; known irrational/transcendental constants are known not to be Rational/Integer; and an algebraic Root whose minimal degree is proven greater than one is likewise non-Rational/non-Integer.
 
@@ -2134,6 +2142,15 @@ D[sin[x],x]
 
 Functions such as `abs/sign/re/im/conj/arg`, which do not in general have an ordinary holomorphic derivative with respect to a complex variable, are not given fabricated derivatives; unevaluated `D[...]` is retained instead.
 
+For real-valued `u`, even integer powers of `abs[u]` reduce to the corresponding powers of `u`. For a known smooth composition, odd powers `n>=3` have first derivative zero at `u==0`. For example, `D[abs[x]^3,x,element[x,Real]]` includes zero; its second derivative is also zero there, while its third derivative remains unevaluated at that point.
+
+When `cases` predicates are exact Rational-coefficient polynomial comparisons and all boundaries can be enumerated as rational numbers, open intervals and boundary values are handled separately. Local series compare rational branches and compositions of `sin/cos/exp/sinh/cosh/expm1`, safe logarithms, and `atan/asinh` at real centers. A boundary derivative is certified only when both constant terms match the source value and both linear coefficients agree. Missing source points are not filled. Unproved branches, inner poles, insufficient order, unknown functions, and mismatched joins retain boundary `D[...]`. This does not classify the smoothness of arbitrary functions.
+
+```text
+D[cases[(exp[x]-1)/x if x!=0;1 if x==0],x]
+-> cases[1/2 if x == 0; (x exp[x]-exp[x]+1)/x^2 if x != 0]
+```
+
 Stable functions whose removable singularity is filled at zero retain that point after differentiation. For example:
 
 ```text
@@ -2158,7 +2175,93 @@ D[integrate[t^2,{t,0,x}],x]
 
 For general forms with variable endpoints or where the differentiation variable occurs inside the integral, the Leibniz rule is constructed formally. A quotient whose denominator is independent of the differentiation variable uses `f'/c` directly rather than expanding into the general quotient rule.
 
+A stationary endpoint contributes zero without constructing an integrand value there. Thus `D[integrate[f[t],{t,0,x}],x]` returns `f[x]` without an unnecessary `0*f[0]`. In `D[integrate[f[x],{x,0,x}],x]`, the integrand's `x` is locally bound and does not generate an extra parameter derivative. The Leibniz rule remains formal; continuity and interchange of differentiation and integration are not automatically proved for arbitrary integrands.
+
+#### 23.1.1 Implicit, inverse, and parametric derivatives
+
+```text
+implicitD[F,y,x]
+implicitD[lhs==rhs,y,{x,n},assumptions]
+inverseD[f,x]
+inverseD[f,{x,n},assumptions]
+parametricD[{X,Y},t]
+parametricD[{X,Y},{t,n},assumptions]
+```
+
+The final assumptions argument is optional. A bare symbol requests the first derivative; `{symbol,n}` requests an exact nonnegative integer order. The control symbols are held locally even when the session has assigned them values. Supported expressions use the same derivative knowledge and angle semantics as `D`, including explicit `Rad` / `Deg` / `Grad`. Actual recurrence work uses the shared evaluation budget, and an exact-zero derivative ends the remaining iterations.
+
+`implicitD` treats a scalar expression `F` as `F==0`, or accepts a two-sided equality directly. It returns `y'=-F_x/F_y`. Higher derivatives repeatedly apply the total derivative `partial_x+y' partial_y`. The relation itself is retained in `cases`, together with `F_y!=0` and source/derivative domain conditions. Partial derivatives are computed before using the curve equality; the equality is not assumed to be an identity in a neighborhood. The two symbols must be distinct. This operation does not solve for or select a branch of `y`.
+
+`inverseD` returns the derivative of a regular local inverse **at the image `f(x)`**, expressed in the **preimage `x`**. If `g` is the local inverse, its order-`n` result is `g^(n)(f(x))`, obtained by repeatedly applying `(1/f') d/dx` to `x`. For example, `inverseD[x^3,x]` gives `1/(3x^2)` subject to `x!=0`; it does not give an inverse expression in the image variable. Global inverse selection is outside this operation.
+
+`parametricD` accepts exactly two scalar coordinates `{X(t),Y(t)}` and returns `dy/dx=Y'/X'`. Higher derivatives repeatedly apply `(1/X') d/dt` to `Y`. For `{t^2,t^3}`, the first two results are `3t/2` and `3/(4t)`, both subject to `t!=0`. Vertical or stationary parameters excluded by `X'==0` are not assigned a finite graph derivative, even when the quotient simplifies to a constant.
+
+Order zero returns `y`, `x`, or `Y` respectively on the same regular local graph/inverse domain. Source holes and nonzero-rate conditions survive cancellation: `inverseD[1/x,{x,2}]` still excludes `x==0`. Results can be saved, reparsed, substituted, and passed to `N`; a point outside the retained conditions gives `Indeterminate`. Use the order argument for total higher implicit/parametric derivatives; an ordinary outer `D` uses its ordinary independent-variable semantics.
+
+`implicitD` and `inverseD` map over scalar leaves of arrays and ragged braces, preserving empty shapes and successful leaves. An implicit array denotes separate scalar relations, not a coupled system. `parametricD` handles one coordinate pair; `table` and user functions may construct it. Unsupported derivatives, domains that cannot be represented, or an identically zero required rate retain the call with a warning.
+
+#### 23.1.2 Finite-order smoothness `smoothQ`
+
+```text
+smoothQ[expression,{x,point},k]
+smoothQ[expression,{x,lower,upper},k,assumptions]
+```
+
+Checks continuity (`k=0`), `C^1` (`k=1`), or `C^2` (`k=2`) along a real variable. `C^k` means that derivatives through order k exist and are continuous. A proved result is `True`; a disproved condition or an original domain hole is `False`. Unknown retains `smoothQ[...]` without a warning. Arrays and ragged braces are checked as one function with all their components.
+
+A point query uses both sides. A closed-interval query checks the interior and the inward one-sided values and finite derivatives at its endpoints. Bounds must be finite and real, with provable `lower<upper`. The control symbol is protected from session assignments. Variable-dependent point, discrete-set, or region assumptions do not replace the requested neighborhood or interval; assumptions on independent coefficients are used.
+
+```text
+smoothQ[abs[x],{x,0},0] -> True
+smoothQ[abs[x],{x,0},1] -> False
+smoothQ[abs[x]^3,{x,-1,1},2] -> True
+smoothQ[abs[x],{x,0,1},2] -> True
+smoothQ[sqrt[x],{x,0,1},1] -> False
+smoothQ[x/x,{x,0},0] -> False
+smoothQ[cases[sin[x]/x if x!=0;1 if x==0],{x,-1,1},2] -> True
+smoothQ[f[x],{x,0},1] -> smoothQ[f[x], {x, 0}, 1]
+```
+
+Supported sufficient proofs cover polynomial/rational expressions, safe known elementary compositions, real absolute values, and selected rational powers and real cube roots of polynomials. Rational polynomial denominators use existing real-root isolation through degree 16. `cases` requires complete enumeration of rational predicate boundaries, respects first-match priority, checks the source value separately, and compares finite Taylor coefficients of the adjacent branches. Points and interval endpoints in this partition path must be rational. General complex cuts, unknown functions, and infinitely many boundaries remain outside this complete path. This is regularity along a real variable, not complex holomorphicity. Principal powers retain their distinction from the real root `cbrt`.
+
+`D` uses the same boundary proof. Definite integration accepts a proved continuous interval as a sufficient safety check and still tries the existing domain/improper-integral paths when the query is Unknown. `series` consumes matching order-0 to order-2 finite jets of supported piecewise functions. The absolute-value path requires an explicit real assumption.
+
+```text
+seriesCoefficients[series[cases[sin[x]/x if x!=0;1 if x==0],{x,0,2}]]
+-> {1, 0, -1/6}
+seriesCoefficients[series[abs[x]^3,{x,0,2},element[x,Real]]]
+-> {0, 0, 0}
+```
+
+A finite-order proof does not certify `C^infinity` or analyticity. An order-3 Series of `abs[x]^3`, and a smoothness query for `exp[-1/x^2]` filled with zero at the origin, stay held in this finite analytic-germ path.
+
+#### 23.1.3 Interval proofs and integral bounds
+
+```text
+prove[condition,{x,lower,upper},parameterAssumptions]
+integralBounds[expression,{x,lower,upper},parameterAssumptions]
+```
+
+The final assumptions are optional. The held symbol x ranges over a finite closed real interval. `prove` checks a relation or conjunction throughout that interval. True requires original definedness and an identity, range, derivative or convexity certificate; False requires a defined counterexample. Unknown retains the call; prove itself emits no warning, while nested calculus diagnostics retain their normal contract. Formal FTC/Leibniz expressions are used only after proving the original function finite and continuous. Additional assumptions concern parameters. Redundant Real/Complex membership for x is accepted, while assumptions restricting x to a subset or point retain the query.
+
+`integralBounds` returns `{lowerBound,upperBound}` containing the ordinary integral. Bounds need not be optimal. It uses supported exact Bernstein polynomial coefficients, elementary real ranges, and finite integral functions with proved continuous integrands. Reversed integration bounds reverse the signs and order of the enclosure. Arbitrary improper integrals and general discovery of integral inequalities are outside this bounded prover.
+
+```text
+prove[x-sin[x]>=0,{x,0,Pi}] -> True
+prove[exp[x]>=1+x,{x,-2,2}] -> True
+prove[log[1+x]<=x,{x,-1/2,2}] -> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,1,2}] -> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,-2,-1}] -> False
+prove[x/x==1,{x,-1,1}] -> prove[x/x == 1, {x,-1,1}]
+integralBounds[exp[-x^2],{x,0,1}] -> {exp[-1],1}
+integralBounds[1/(1+x^2),{x,0,1}] -> {1/2,1}
+```
+
+See [Calculus extensions: 29–35](integration-29-35.md) for supported families, integral-function examples and verification.
+
 ### 23.2 `diff`
+
+`diff` and `nintegrate` accept stored expressions and history references such as `%` and `Out[n]`. After `p:=x^2+2*x`, `diff[p,x,1]` returns `4.0`. The free `x` in the stored expression is the calculus variable even if it later receives a session value.
 
 ```text
 diff[expr,x,at]
@@ -2230,14 +2333,32 @@ Major exact rules currently implemented:
 - `fresnelc/fresnels`; exact Rational-coefficient `sin/cos[a x^2+b x+c]` phases are completed to a square and reduced to standard Fresnel integrals; the defining `Pi*x^2/2` kernels are recognized directly
 - Gaussian family: for exact positive Rational `a`, `exp[-a x^2]` prefers the canonical `erf` primitive over generic 1F1, and improper endpoints close through the the exact `erf` endpoint limits at ±Infinity
 - `hypergeometric1F1`; outside the preferred Gaussian family, `exp[c x^n]` with any exact positive integer `n>=2` reduces to an entire 1F1 primitive at the origin. There is no fixed exponent-4096 cutoff because the closed-form expression size does not grow linearly with the exponent value
-- Exact inverse chain rule; `f'(x) f(x)^p` is also recognized structurally instead of depending on the accidental post-`D` expression shape
+- Exact inverse chain rule; `f'(x) f(x)^p` is also recognized structurally instead of depending on the accidental post-`D` expression shape. Generic square candidates cover `f(x) f'(x)` regardless of the known function family; for example, `integrate[atan[x]/(1+x^2),x] -> atan[x]^2/2` in radians. The candidate is differentiated and its constant scale verified, including other angle modes
 - Finite integration by parts for polynomial × `exp/sin/cos/sinh/cosh`
 - Exact integration of `exp[a x+b] sin/cos[c x+d]` forms by solving a linear system
 - Local principal-branch `t=sqrt[x]` substitution for rational forms involving `sqrt[x]`, including the quadratic nested-radical class
-- Bounded Weierstrass substitution `t=tan(theta/2)` for rational expressions in a common `sin(theta),cos(theta)` argument; the transformed expression is handed to the exact rational integrator
+- Mixed principal rational powers of the same affine expression `u=a*x+b` are rationalized using the common denominator `L` and `t=u^(1/L)`. Examples include `1/(sqrt[x]+x^(1/3))` and `sqrt[x]/(1+x^(1/3))`. Coefficients are exact Rational; the current conversion range is `L<=32`, also subject to transformed integer-power and polynomial-degree bounds and the shared integration budget. Real `cbrt`, principal one-third powers, and nested `(x^m)^q` branches are kept distinct
+- Rational `tan/cot` expressions and even powers of `sin/cos/sec/csc` with the same affine phase first try `t=tan(theta)`. Cotangent-only sources use `t=cot(theta)` to avoid introducing tangent poles. Default and explicit angle units are preserved, and terms corresponding to `atan[tan(theta)]` use a phase with the same local derivative. Definite intervals crossing substitution poles are evaluated only when safety is proved
+- Bounded Weierstrass substitution `t=tan(theta/2)` for rational `sin/cos/tan/cot/sec/csc` expressions with compatible phases. Equal effective scales share explicit and default units; Rational affine integer harmonics can construct a common phase. This remains a fallback behind shorter substitutions and uses the exact rational integrator. Finite definite intervals join at most 128 chart centers only when the source and each chart primitive are proved continuous. True source poles, holes, and unproved branches remain held
 - Dilogarithm knowledge reducing `log[1+beta*x^n]/x` to `polylog[2,-beta*x^n]`
 - Bounded distribution of products over short sums, while exact whole-expression chain rules are tried first to avoid capability regressions
 - `x^n log[x]` for non-negative integer `n`
+- Finite coefficient recurrences for Rational polynomial-exp-affine-log products (degree at most 64), completed-square Gaussian moments (degree at most 256), and constant-rate polynomial-exp-sin/cos products (degree at most 64). Mixed affine sine/cosine integer powers connect through finite product identities, bounded by 8 factors, total degree 64, and 256 generated terms. Angle units and local branches are preserved; all paths use the shared evaluation budget
+
+- Euler substitution tries leading-coefficient, constant-term and root coordinates for rational expressions in one principal quadratic radical `y=sqrt[a*x^2+b*x+c]` with Rational coefficients and nonzero discriminant. Bounded exact quadratic-constant-field arithmetic is also supported before restoring the original principal radical. These are local primitives under degree, coefficient and shared evaluation budgets, without complete coverage of symbolic coefficients or multiple independent radicals
+- Polynomial factors through degree 32 connect mixed exponential, affine-log and affine-phase sine/cosine products, quadratic-exponential Gaussian-trig products and complex constant-rate resonances to finite coefficient calculations and `Ei`/`erf`. Angle units and the original logarithm branch are preserved
+- Finite definite integrals with Rational endpoints partition supported Rational-boundary `cases` and polynomial `abs` by first-match selection, checking that selected isolated points are defined and finite. Finite jumps are allowed. Supported improper radical endpoints use finite inward limits after proving open-interval continuity. Point assumptions on the bound variable do not prove the whole interval. True poles, unproved holes/endpoints and unimplemented Euler quadratic-constant-field chart connections remain held. A separate improper path can handle proved removable points without filling the original function
+- Finite ordered real intervals also try odd/even symmetry and the reflection sum `f(x)+f(a+b-x)` before constructing a primitive. A constant sum `C` gives `C*(b-a)/2`; even sources may use a solved half-interval integral, and simpler variable-dependent sums return to the existing integrator. Each adoption requires continuity of the original source on the entire closed interval. King ratios such as `sin[x]^n/(sin[x]^n+cos[x]^n)` on `[0,Pi/2]` close to `Pi/4` for proved real `n>0`, including large or symbolic powers without expansion. Compatible shifted affine phases, default/explicit angle scales, symbolic endpoints and reversed bounds are supported. This bounded proof path does not certify arbitrary functions or improper principal values
+
+
+- Commensurate real affine trig periods reduce long intervals to a finite solved ordinary period integral and a remainder. Proved positive integer symbolic counts are also supported without enumerating every cycle. An unproved or unsolved period remains held
+- Piecewise integration extends to supported real affine symbolic cuts, Rational-quadratic radical cuts, completely enumerated Rational roots through degree 16, and affine sine/cosine zeros. First-match selection and defined finite isolated values are preserved, with at most 32 interior cuts
+- Reciprocal symmetry proves `f(x)+f(1/x)/x^2=0`. Positive half-line Rational-coefficient log polynomials require sufficient absolute-convergence checks first. Finite reciprocal intervals require positive endpoints with product 1 and original-source continuity. Poles and divergent principal values are not cancelled
+- Compatible affine Wallis families connect to Beta after proving real exponents greater than -1 and the required endpoints. Positive half-integer Beta values use exact finite products; symbolic exponents stay compact. Angle scales and reversed bounds are preserved
+- Supported finite polynomial-exponential moments return Cases including the zero-rate value, for formal parameters and proved complex coefficients. D propagates open parameter assumptions into nested integration. Moving piecewise boundaries are integrated first or retain the outer D. Arbitrary unknown-function and improper-integral exchange conditions are not automatically certified
+- Improper integration partitions enumerated interior exclusions, proves source continuity on each open cell, and separately checks finite inward primitive endpoint limits. Internal logarithmic source limits may diverge. Polynomial-semicircle radical moments connect supported pairs of singular endpoints to convergent Beta values. Source holes and unproved endpoints, branches or convergence remain held
+
+See [integration-11-13.md](integration-11-13.md), [integration-15-17.md](integration-15-17.md), [integration-18-20.md](integration-18-20.md), and [integration-21-27.md](integration-21-27.md) for scope and verification examples.
 
 Examples:
 
@@ -2618,6 +2739,10 @@ limit[1/x,x,0]
 -> WARN + limit[1 / x, x, 0]
 ```
 
+Uniform Riemann sums along positive integers connect to finite real integrals before ordinary Sum materialization, after proving continuous or supported bounded piecewise densities. Infinity cases select only the active tail. Polynomial exponential growth, real rational/log powers, balanced same-scale positive affine Gamma ratios and positive-Beta Wallis sequences are supported. Uncomputed terms after leading cancellation, general Gamma scales and unbounded Riemann densities are not guessed. limit[2^x/x^20,x,Infinity] returns Infinity without using an unsupported infinity Series as a false zero series. See [integration-36-43.md](integration-36-43.md).
+
+For real one-sided approaches, logarithms of polynomials through degree 16 with a proved positive leading coefficient use a local `x=a±t`, t>0 representation. `limit[x*log[x^2],x,0]` returns 0, and `limit[log[x^2],x,0]` returns -Infinity. The public general-branch Series rules are retained independently.
+
 ### 24.3 `nintegrate` — certified numerical integration
 
 ```text
@@ -2632,10 +2757,53 @@ nintegrate[x^2,{x,0,1},12]
 
 Internally, the interval is centered with `x=(a+b)/2+((b-a)/2)t`, `t in [-1,1]`. A certified degree-16 centered-Taylor rule canonicalizes every repeated derivative, then subdivides the normalized interval adaptively until each panel's exact Rational remainder fits its width-proportional share of the global tolerance. Expressions whose derivative tower cannot be materialized use a similarly adaptive nine-point Newton–Cotes fallback. Certified and information error bounds are accumulated separately; no single derivative bound is forced over the whole interval. The Gaussian corpus on `[-1,1]`, `[-5,5]`, and `[-10,10]` is certified through this local-error path itself.
 
+Wide real sin/cos intervals use the certified global range [-1,1]; short intervals crossing reduction boundaries use midpoint evaluation with a 1-Lipschitz bound. Argument widths that do not shrink with working precision feed adaptive subdivision through derivative bounds. `nintegrate[sin[10*x],{x,0,1},6]` returns `0.183907`.
+
 This is not a `double`-based Simpson calculation that returns a value because it merely appears close. A result is returned only when the final rounding is uniquely determined. For finite-precision bounds or integrands, `CertifiedEnclosure` and `InformationEnclosure` are integrated in parallel, preventing the result from claiming more information than its inputs. Held `N[...]` subexpressions retain the same information limit.
 The third argument `digits` counts fractional decimal places. Thus, when the input information is sufficient, a large integer part does not reduce the requested number of decimal places. If finite-precision input information is the tighter limit, the output is capped by that information instead.
 
 Before constructing higher derivatives, the original integrand is preflighted over the full interval so obvious singularities can be rejected early. No accidental cancellation across a singularity is accepted.
+
+### 24.4 Area, volumes of revolution and arc length
+
+```text
+areaBetween[f,{x,a,b}]
+areaBetween[f,g,{x,a,b},parameterAssumptions]
+revolutionVolume[radius,{x,a,b}]
+revolutionVolume[outer,inner,{x,a,b},parameterAssumptions]
+arcLength[curve,{t,a,b},parameterAssumptions]
+surfaceOfRevolution[curve,{t,a,b},parameterAssumptions]
+```
+
+Trailing parameter assumptions are optional. Bounds must be finite real values and the variable is locally held. Reversed endpoints preserve unsigned quantities. areaBetween integrates abs[f-g], with g=0 for one graph. revolutionVolume integrates a squared signed radius or a washer difference after proving 0<=inner<=outer throughout. Arbitrary sections and enclosed regions are not inferred.
+
+arcLength accepts a scalar graph or a rank-1 array of 2–16 coordinates. surfaceOfRevolution accepts a scalar graph or {horizontal,signedRadius}, integrating 2Pi*abs[radius]*speed. Both require proved real C1 coordinates on the closed interval. Common-phase speeds connect to supported elliptic E kernels and cycloids. Differentiation preserves angular scales. Repeated traversal counts repeatedly, and swept area excludes caps.
+
+```text
+areaBetween[x,x^2,{x,0,1}] -> 1/6
+revolutionVolume[2,x,{x,0,1}] -> 11Pi/3
+arcLength[{cos[t],sin[t]},{t,0,2Pi}] -> 2Pi
+arcLength[{t-sin[t],1-cos[t]},{t,0,2Pi}] -> 8
+surfaceOfRevolution[x,{x,0,1}] -> Pi sqrt[2]
+```
+
+Unproved domains, real values, C1 regularity or radius ordering retain the call with its ::unevaluated Warning. Proved constructions whose integration does not close return an explicit integral with the same Warning. Corners such as arcLength[abs[x],{x,-1,1}] need explicit splitting. Parameter assumptions cannot narrow the bound variable's interval. See [Calculus extensions: 36–43](integration-36-43.md) for conditions, sum limits, Wallis sequences and verification.
+
+### 24.5 Conditional elementary families, Gamma/Beta and the cross-audit
+
+Positive exact rational inverse powers of a proved nonzero-slope affine base integrate without expansion. Real quadratics use a nonzero sign for a and the positive completed-square offset c-b²/(4a), connecting local atan/asinh/asin primitives. Negative-a finite intervals must lie in the central real region; reciprocal poles stay held.
+
+Positive-half-line Gamma kernels accept sqrt/cbrt, power products/quotients and denominator exp. Finite Euler intervals require positive left/right affine scales and p>0, q>0. Exact proportional premises such as 2p>s are used without turning weak inequalities into strict convergence. Large concrete Wallis cases close in Beta form beyond the small constant-reduction range, with positive-constant argument symmetry.
+
+```text
+integrate[1/(1+x)^64,x] -> -1/(63(x+1)^63)
+integrate[1/sqrt[a*x^2+b],x,{a>0,b>0}]
+integrate[sqrt[x]*exp[-a*x^2],{x,0,Infinity},a>0]
+integrate[(x-a)^(p-1)*(b-x)^(q-1),{x,a,b},{element[a,Real],b>a,p>0,q>0}]
+integrate[cos[x]^400,{x,0,Pi/2}]
+```
+
+Internal logarithms connect through real one-sided local forms and finite primitive limits: `integrate[log[x^2],{x,-1,1}]` returns -4. Source zero values remain undefined and genuine poles retain their divergence. Small exact complex coefficients accelerate construction of polynomial × exp × log × sin/cos primitives. See the [44–51 audit](integration-44-51.md) for families and A–E, and the [oscillatory/logarithmic/mixed update](integration-oscillatory-log.md) for current scope, timings and regressions.
 
 ---
 
@@ -2682,6 +2850,12 @@ When a principal `sqrt` is inverted, mmCal retains not only the squared candidat
 `SolutionSet` distinguishes Empty / Finite / Universal / Conditional / Unresolved.
 Unsupported expressions are not misreported as having no solutions.
 
+#### Copying a solution set
+
+Use `inputForm[%]` to print an exact solver result in a form that can be pasted in another session. The resulting `solutionSet[variables, outcome, conditions]` constructor holds symbols independently of current assignments. It retains the order and domain of solver variables, branch bindings, free parameters, conditions and known multiplicities. For example, `solutionSet[{x in Real}, All]` denotes all real values of `x`. Constructors may occur inside larger expressions. For numerical work, copy the exact solution first and apply `N` after reconstruction. The displayed digits alone cannot restore the precision and enclosure of an approximate value.
+
+The short display uses familiar mathematical notation. A pasted `{x == Pi k where k in Integer}` retains its integer parameter, and `{x in Real if x >= 0 && x < 2}` retains both bounds. Short notation omits some metadata, including the domain of a bound variable and whether a free parameter was originally a solver variable. An ordinary brace list of equalities, `{}` and the name `All` keep their usual expression meanings. Use `%` within the session or `inputForm[%]` for exact reuse with `solutionValues`.
+
 #### Explicit solution value extraction
 
 `solutionValues[solutions]` explicitly converts unconditional finite isolated branches to values. A single variable gives a vector; multiple variables give rows in solver-variable order. `solutionValues[solutions,x]` selects a value vector, while `solutionValues[solutions,{y,x}]` gives a matrix in the requested column order. A brace selector always gives a matrix, even for one variable; empty sets retain their selected column count. Selectors are held, so an assigned session symbol can still select its solver identity. Duplicate selectors and selectors outside the solver variables are errors.
@@ -2689,7 +2863,10 @@ Unsupported expressions are not misreported as having no solutions.
 Branch order is preserved, with one row/value per branch; multiplicities do not repeat observations. Domains and multiplicities remain in the original SolutionSet. Set/branch conditions, free variables and Conditional/Universal/Unresolved results leave the original result inside a held call with a warning. toNormal continues to preserve equations and conditions; extraction is a separate explicit operation. Use map for multiple solution sets.
 
 ```text
+at[solve[x^2==1,x],x] -> {1, -1}
 solutionValues[solve[x^2==1,x],x] -> {1, -1}
+solve[x^6-3x==0,x,Real] -> {x == 0, x == 3^(1/5)}
+solve[(x^2-2)^2==0,x,Real] -> {x == -sqrt[2] (multiplicity 2), x == sqrt[2] (multiplicity 2)}
 solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] -> {{1, 2}}
 median[solutionValues[solve[x^2==2,x]]] -> 0
 dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] -> {2, 2}
@@ -3507,7 +3684,9 @@ Export[Plot[...],"file.png",ImageSize->{1500,1000},Antialiasing->4]
 Export[Plot[...],"file.png",Background->None]
 ```
 
-`Plot` is the canonical held request for a two-dimensional function plot over a finite real interval; the old `plot` spelling is a compatibility alias. The bound variable is protected from session definitions, while parameters, user functions, and interval endpoints are materialized from the session environment when the request is formed. Complex-valued loci are intentionally not mixed into `Plot`; a future `ComplexPlot`-style facility is kept separate.
+`Plot` is the canonical held request for a two-dimensional function plot over a finite real interval; the old `plot` spelling is a compatibility alias. The bound variable is protected from session definitions, while parameters, user functions, and interval endpoints are materialized from the session environment when the request is formed. Plot requests also keep the angle unit active at creation. Changing `angleMode` later leaves the saved curve in its original unit during `toNormal`, `Show`, and `Export`. Complex-valued loci are intentionally not mixed into `Plot`; a future `ComplexPlot`-style facility is kept separate.
+
+`inputForm[p]` writes the captured angle as an explicit option such as `AngleUnit -> Deg` on each `Plot`, `ParametricPlot`, and `ListPlot`. Pasting the output in another session restores the units of each request, including requests inside a `Show` or an array. A literal `AngleUnit -> Rad`, `Deg`, or `Grad` applies to the expressions, bounds, and options of that request.
 
 `ParametricPlot` holds `{x(t),y(t)}` as a two-dimensional curve over a finite real parameter interval. The x and y coordinates are analyzed independently for real domains, and only their common real domain is drawn. `AspectRatio` and `Ticks` have the same meaning as in `Plot`. The one-dimensional `PlotRange->{min,max}` form is intentionally rejected for `ParametricPlot` until an unambiguous two-dimensional range syntax is defined.
 
@@ -3519,7 +3698,7 @@ Coordinate expressions that are polynomials of degree at most three in the param
 
 ### 29.3 Options, viewport, and clipping
 
-The initial options are `PlotRange`, `AspectRatio`, `Ticks`, and `PlotPoints`. Option names are ordinary symbols rather than reserved words or predefined symbols; `Plot` interprets them locally when they occur on the left side of a `Rule`. `PlotRange->{ymin,ymax}` fixes the y viewport to a finite increasing interval with no Automatic padding. `AspectRatio->r` means **height / width** and requires a positive finite constant. The default width remains 150 mm, so `AspectRatio->1` produces 150x150 mm and `AspectRatio->0.5` produces 150x75 mm. With no explicit ratio the established 150x100 mm canvas remains unchanged (height/width = 2/3). `Ticks` defaults to `True`; `Ticks->False` suppresses major ticks and tick labels on both axes while leaving the axis lines visible. `PlotPoints->n` accepts an integer from 50 through 1024 and scales coarse sampling relative to the current default, where 50 halves the initial mesh, 100 is unchanged, 200 doubles it, and 1024 is the maximum. It does not tighten adaptive chord tolerance or recursion depth, and exact Line/Bézier/Circle/Ellipse/EllipticArc geometry is not densified.
+The initial options are `PlotRange`, `AspectRatio`, `Ticks`, and `PlotPoints`. Option names are ordinary symbols rather than reserved words or predefined symbols; `Plot` interprets them locally when they occur on the left side of a `Rule`. `PlotRange->{ymin,ymax}` fixes the y viewport to a finite increasing interval with no Automatic padding. `AspectRatio->r` means **height / width** and requires a positive finite constant. The default width remains 150 mm, so `AspectRatio->1` produces 150x150 mm and `AspectRatio->0.5` produces 150x75 mm. With no explicit ratio the established 150x100 mm canvas remains unchanged (height/width = 2/3). `Ticks` defaults to `True`; `Ticks->False` suppresses major ticks and tick labels on both axes while leaving the axis lines visible. If closely spaced major ticks would have identical labels at a large coordinate origin, their labels show differences from a common offset. The signed offset appears at the lower right for x and upper left for y. `PlotPoints->n` accepts an integer from 50 through 1024 and scales coarse sampling relative to the current default, where 50 halves the initial mesh, 100 is unchanged, 200 doubles it, and 1024 is the maximum. It does not tighten adaptive chord tolerance or recursion depth, and exact Line/Bézier/Circle/Ellipse/EllipticArc geometry is not densified.
 
 Curve geometry outside an explicit `PlotRange` is clipped to the inner plot area so it cannot spill into tick-label margins. Each `Plot` inside `Show` may retain its own `PlotPoints` value, but mutually conflicting explicit `Ticks` settings produce a Domain error from both `Export` and `toNormal`. Duplicate and unknown options are errors.
 
@@ -3537,7 +3716,7 @@ Representative real functions currently connected to PlotProgram include element
 
 ### 29.6 `Show` / `Export` / graphics backends
 
-Show expands evaluated Arrays, ragged Lists and nested Show calls in depth-first caller order; dense graphics matrices use row-major order. Each outer argument is evaluated once, and the internal coordinates/expressions of generated Plot, ParametricPlot and ListPlot requests remain intact. Empty braces are ignored; an entirely empty expansion or any non-graphics leaf produces TypeError. All three graphics families can be combined in one Show. Export and toNormal preserve curve order, including interleaved families and multi-curve requests. Export inherits the first graphics request’s viewport/ticks, unions the ranges, and renumbers curve/anchor references consistently. Conflicting explicit Ticks or AspectRatio values across families produce DomainError in both consumers; PlotPoints remains per curve. ParametricPlot/ListPlot still reject PlotRange.
+Show expands evaluated Arrays, ragged Lists and nested Show calls in depth-first caller order; dense graphics matrices use row-major order. Each outer argument is evaluated once, and the internal coordinates/expressions of generated Plot, ParametricPlot and ListPlot requests remain intact. Empty braces are ignored; an entirely empty expansion or any non-graphics leaf produces TypeError. All three graphics families can be combined in one Show. Export and toNormal preserve curve order, including interleaved families and multi-curve requests. Export uses an explicit `Ticks` or `AspectRatio` setting from any member for the whole canvas, unions the ranges, and renumbers curve/anchor references consistently. The default for each option applies when all members omit it. Conflicting explicit Ticks or AspectRatio values across families produce DomainError in both consumers; PlotPoints remains per curve. ParametricPlot/ListPlot still reject PlotRange.
 
 ```text
 Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
@@ -3548,9 +3727,9 @@ Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
 toNormal[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]]
 ```
 
-Final geometry lowers to the backend-independent `GraphicsScene`, using millimeters and a y-up coordinate system internally. The default canvas is 150x100 mm; label margins shrink the internal plot area rather than expanding the canvas. Vector backends are SVG, EPS, and PDF, while PNG and WebP are native raster backends. Native PDF output initially targets PDF 1.4 with classic xref and readable uncompressed objects/content/XMP. With an explicit format such as `Export[obj,file,"PDF"]`, an incompatible existing suffix is preserved and `.pdf` is appended (for example `file.svg.pdf`).
+Final geometry lowers to the backend-independent `GraphicsScene`, using millimeters and a y-up coordinate system internally. The default canvas is 150x100 mm; label margins shrink the internal plot area rather than expanding the canvas. Vector backends are SVG, EPS, and PDF, while PNG and WebP are native raster backends. Native PDF output initially targets PDF 1.4 with classic xref and readable uncompressed objects/content/XMP. With an explicit format such as `Export[obj,file,"PDF"]`, an incompatible existing suffix is preserved and `.pdf` is appended (for example `file.svg.pdf`). Supply a file name even with an explicit format. An empty name or directory reports a domain error before writing.
 
-PNG is generated as RGBA8 without external libraries. The default 254 dpi maps a 150x100 mm canvas to 1500x1000 pixels. `DPI->d` derives pixel dimensions from the physical canvas, while `ImageSize->{w,h}` specifies them directly; the two options are mutually exclusive. `Antialiasing->1|2|4` selects the supersampling factor and defaults to 2. `Background` accepts only `White` or `None` and defaults to `White`; `Background->None` initializes the canvas as transparent RGBA without white filling. The rasterizer draws into a high-resolution premultiplied-RGBA surface and box-downsamples it, so antialiased edges retain alpha correctly on transparent output. The PNG encoder evaluates None / Sub / Up / Average / Paeth per scanline, then writes IDAT with a bounded 32 KiB LZ77 search (at most 64 hash-chain candidates) and fixed-Huffman DEFLATE. Effective pixels-per-meter are written through `pHYs`. Raster text currently uses a small built-in glyph set sufficient for Plot numeric tick labels; general font rasterization is not yet implemented. WebP Lossless uses a simple RIFF/VP8L container. The current correctness-first encoder combines literals, a 16-entry color cache, bounded pixel-wise hash-chain LZ77 backward references, an adaptive Predictor Transform, and Subtract Green Transform. The five G/length/cache, R, B, A, and distance prefix trees are canonical Huffman codes derived from the emitted-token frequencies with a 15-bit limit; their code-length streams are themselves compressed with VP8L repeat codes 16/17/18 and a 7-bit-limited code-length tree. Predictor blocks are 16x16; all 14 VP8L predictor modes are scored from modulo-256 residuals and the predictor-mode map is encoded as the required transform subimage. Subtract Green has no transform payload of its own and maps each pixel to `R=(R-G) mod 256` and `B=(B-G) mod 256`. The encoder actually writes no-transform, Predictor, Subtract Green, and Subtract Green→Predictor candidates and keeps the smallest VP8L payload. In the combined candidate the bitstream records Subtract Green before Predictor, so decoding reverses Predictor first and then adds G back to R/B. The cache uses the specified ARGB multiplicative hash `(0x1e35a7bd * color) >> (32 - 4)` and inserts every reconstructed pixel in scan-line order regardless of whether it came from a literal, backward reference, or cache code. For short matches (up to 32 pixels), one-pixel lazy matching compares both the delayed path and the greedy path through their next token using reach and actual prefix-bit cost. Distances prefer the VP8L 1..120 two-dimensional neighborhood mapping and fall back to the general scan-line distance + 120 representation only when no neighborhood code applies. If a narrow image makes several 2D codes collapse to the same scan-line distance, the code with the lowest cost under the current distance prefix tree is chosen. RGBA bytes are preserved exactly and the PNG raster options are shared.
+PNG is generated as RGBA8 without external libraries. The default 254 dpi maps a 150x100 mm canvas to 1500x1000 pixels. `DPI->d` derives pixel dimensions from the physical canvas, while `ImageSize->{w,h}` specifies them directly; the two options are mutually exclusive. Explicit dimensions should match the canvas aspect ratio, allowing for rounding each dimension to a whole pixel. For example, `ImageSize->{100,67}` works on the default 150×100 mm canvas. For a square PNG, set `AspectRatio->1` on the plot and use equal pixel dimensions. `Antialiasing->1|2|4` selects the supersampling factor and defaults to 2. `Background` accepts only `White` or `None` and defaults to `White`; `Background->None` initializes the canvas as transparent RGBA without white filling. The rasterizer draws into a high-resolution premultiplied-RGBA surface and box-downsamples it, so antialiased edges retain alpha correctly on transparent output. The PNG encoder evaluates None / Sub / Up / Average / Paeth per scanline, then writes IDAT with a bounded 32 KiB LZ77 search (at most 64 hash-chain candidates) and fixed-Huffman DEFLATE. Effective pixels-per-meter are written through `pHYs`. Raster text currently uses a small built-in glyph set sufficient for Plot numeric tick labels; general font rasterization is not yet implemented. WebP Lossless uses a simple RIFF/VP8L container. The current correctness-first encoder combines literals, a 16-entry color cache, bounded pixel-wise hash-chain LZ77 backward references, an adaptive Predictor Transform, and Subtract Green Transform. The five G/length/cache, R, B, A, and distance prefix trees are canonical Huffman codes derived from the emitted-token frequencies with a 15-bit limit; their code-length streams are themselves compressed with VP8L repeat codes 16/17/18 and a 7-bit-limited code-length tree. Predictor blocks are 16x16; all 14 VP8L predictor modes are scored from modulo-256 residuals and the predictor-mode map is encoded as the required transform subimage. Subtract Green has no transform payload of its own and maps each pixel to `R=(R-G) mod 256` and `B=(B-G) mod 256`. The encoder actually writes no-transform, Predictor, Subtract Green, and Subtract Green→Predictor candidates and keeps the smallest VP8L payload. In the combined candidate the bitstream records Subtract Green before Predictor, so decoding reverses Predictor first and then adds G back to R/B. The cache uses the specified ARGB multiplicative hash `(0x1e35a7bd * color) >> (32 - 4)` and inserts every reconstructed pixel in scan-line order regardless of whether it came from a literal, backward reference, or cache code. For short matches (up to 32 pixels), one-pixel lazy matching compares both the delayed path and the greedy path through their next token using reach and actual prefix-bit cost. Distances prefer the VP8L 1..120 two-dimensional neighborhood mapping and fall back to the general scan-line distance + 120 representation only when no neighborhood code applies. If a narrow image makes several 2D codes collapse to the same scan-line distance, the code with the lowest cost under the current distance prefix tree is chosen. RGBA bytes are preserved exactly and the PNG raster options are shared.
 
 ---
 
@@ -3592,30 +3771,36 @@ In mmCal 1.5.0, capitalized aliases added only for Mathematica compatibility (`S
 
 ## 31. Current source-callable function list
 
-The current tree contains **292 registered builtin/alias names / 272 source-callable names**. Internal heads are excluded from the source-callable count. This list is regression-checked against the registry and kept in ASCII lexical order.
+The current tree contains **304 registered builtin/alias names / 284 source-callable names**. Internal heads are excluded from the source-callable count. This list is regression-checked against the registry and kept in ASCII lexical order.
 
 ```text
-Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out, ParametricPlot, Plot, RtoD, RtoG,
-Rule, Show, Si, UnDef, abs, accuracy, acos, acosh, angleMode, arg, arrayRank, asin, asinh, at, atan, atan2,
-atanh, ave, beta, betaln, binom, bitand, bitcount, bitget, bitlength, bitnot, bitor, bitshiftl, bitshiftr,
-bitxor, cases, cbrt, ceil, characteristicPolynomial, choice, cis, clamp, collect, cols, comb, conditionNumber, conj,
-conjugateTranspose, convolve, corr, corrspearman, cos, cosc, cosh, cot, coth, cov, cross, csc, csch, csgn,
-curl, cv, det, dft, diag, diff, digamma, dimensions, directionalDerivative, distance, divergence, dot,
-eigensystem, eigenvalues, eigenvectors, element, ellipticE, ellipticF, ellipticPi, erf, erfc, exp, expand,
-expc, explain, expm1, fact, factor, factorint, fallingfact, fft, fib, floor, fma, frac, fract, fresnelc,
-fresnels, fullSimplify, gamma, gcd, geomean, grad, gramSchmidt, groebnerBasis, harmmean, hessian,
-hypergeometric1F1, hypergeometric2F1, hypot, ibeta, identity, if, ifft, im, imag, inner, integrate, inverse,
-iqr, isprime, jacobian, kurtp, kurts, lambertw, laplacian, lcm, leastSquares, length, lgamma, li, limit,
-linearIndependentQ, ln, log, log10, log1p, log2, luDecomposition, mad, madR, madd, mag, manhattanDistance,
-map, matmul, matrixRank, max, mcols, mdet, mdiag, mean, median, mget, min, minimalPolynomial, minverse, mmul, mod, mode, mrank,
-mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normalize, nullSpace, orthogonalQ,
-orthonormalQ, outer, percentile, percentrank, perm, plot, polar, polylog, polynomialReduce, pow, precision,
-prevprime, prod, proj, projection, pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed,
-randint, randn, range, rank, rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem,
-reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
-singularValueDecomposition, sinh, sinhc, skew, solutionValues, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
-table, tan, tanc, tanh, tanhc, toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var,
-vars, vectorAngle, winsor, winsorR, zeros, zeta, zscore
+Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out,
+ParametricPlot, Plot, RtoD, RtoG, Rule, Show, Si, UnDef, abs, accuracy, acos, acosh, angleMode,
+arcLength, areaBetween, arg, arrayRank, asin, asinh, at, atan, atan2, atanh, ave, beta, betaln,
+binom, bitand, bitcount, bitget, bitlength, bitnot, bitor, bitshiftl, bitshiftr, bitxor, cases,
+cbrt, ceil, characteristicPolynomial, choice, cis, clamp, collect, cols, comb, conditionNumber,
+conj, conjugateTranspose, convolve, corr, corrspearman, cos, cosc, cosh, cot, coth, cov, cross,
+csc, csch, csgn, curl, cv, det, dft, diag, diff, digamma, dimensions, directionalDerivative,
+distance, divergence, dot, eigensystem, eigenvalues, eigenvectors, element, ellipticE,
+ellipticF, ellipticPi, erf, erfc, exp, expand, expc, explain, expm1, fact, factor, factorint,
+fallingfact, fft, fib, floor, fma, frac, fract, fresnelc, fresnels, fullSimplify, gamma, gcd,
+geomean, grad, gramSchmidt, groebnerBasis, harmmean, hessian, hypergeometric1F1,
+hypergeometric2F1, hypot, ibeta, identity, if, ifft, im, imag, implicitD, inner, inputForm, integralBounds,
+integrate, inverse, inverseD, iqr, isprime, jacobian, kurtp, kurts, lambertw, laplacian, lcm,
+leastSquares, length, lgamma, li, limit, linearIndependentQ, ln, log, log10, log1p, log2,
+luDecomposition, mad, madR, madd, mag, manhattanDistance, map, matmul, matrixRank, max, mcols,
+mdet, mdiag, mean, median, mget, min, minimalPolynomial, minverse, mmul, mod, mode, mrank,
+mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normalize, nullSpace,
+orthogonalQ, orthonormalQ, outer, parametricD, percentile, percentrank, perm, plot, polar,
+polylog, polynomialReduce, pow, precision, prevprime, prod, proj, projection, prove,
+pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed, randint, randn, range, rank,
+rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem, reshape, residue,
+revolutionVolume, risingfact, rms, root, round, rows, rref, sec, sech, series,
+seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
+singularValueDecomposition, sinh, sinhc, skew, smoothQ, solutionSet, solutionValues, solve, solveLinear,
+sqrt, stddev, stddevs, stderr, sum, surfaceOfRevolution, svd, table, tan, tanc, tanh, tanhc,
+toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var, vars, vectorAngle,
+winsor, winsorR, zeros, zeta, zscore
 ```
 
 ---
@@ -3715,9 +3900,9 @@ complete arbitrary-degree Q-factorization, general number-field merging/canonica
 The CLI separates mathematical Kernel state from frontend presentation state. The following startup options are available:
 
 ```text
-mmCal --fix 16 --angle deg
-mmCal --angle rad
-mmCal --angle grad --fix 8
+mmCal --fix 16 --angle Deg
+mmCal --angle Rad
+mmCal --angle Grad --fix 8
 mmCal --layout multi
 mmCal --eval "expand[(x+1)^3]"
 mmCal --batch < expressions.txt
@@ -3725,7 +3910,7 @@ mmCal --version
 ```
 
 - `--fix n`: Set the startup limit on decimal display digits. Internal values are unchanged and unnecessary trailing zeros are omitted
-- `--angle deg|rad|grad`: Set the default angle unit at startup
+- `--angle Deg|Rad|Grad`: Set the default angle unit at startup
 - `--layout auto|single|multi`: Set interactive REPL composition only; it cannot be combined with non-interactive modes
 - `--eval expr`: Evaluate one expression non-interactively
 - `--batch`: Evaluate standard input one expression per line in one session.
@@ -3733,6 +3918,8 @@ mmCal --version
 - `--help`, `-h`: Show usage
 
 `--layout` is presentation-only and cannot be combined with `--eval` or `--batch`. The default `auto` uses terminal width and expression structure on a TTY, but falls back to canonical one-line output through pipes or redirects. `single` always uses one line; `multi` structurally expands supported compound results. Kernel Expr values, history, and canonical `formatExpr()` output are unchanged.
+
+Input from files and pipes uses UTF-8 and accepts an optional leading BOM. Windows supports Unicode in command-line expressions and console input. An invalid `:fix` argument in automation mode writes the usage to stderr and sets exit code 2.
 
 Automation modes emit no banner, prompt, `Out[...]` label, or farewell. Successful values go to stdout and warnings/errors to stderr. Exit codes are `0` for success, `2` for argument errors, `3` for `SyntaxError` / `ResourceLimitError`, `4` for evaluation errors, and `5` for `InternalError`. Batch processing continues after line errors and returns the greatest code observed. `--eval` and `--batch` are mutually exclusive.
 
@@ -3745,8 +3932,9 @@ In [1]> 1/3
 Out[1]> 1/3
 ```
 
-- Parse/evaluate one line at a time
-- Prompts are fixed as `In [n]>` / `Out[n]>` with no extra spaces
+- The interactive prompt switches to `...>` while a delimiter `() [] {}` or a quoted string is open. Closing it submits the whole expression as one history entry. Enter `:cancel` on a continuation line to discard the pending input. Ctrl+C also cancels pending input in the Windows console.
+- The interactive prompt flags spellings such as `1 000` (multiplication) and `50%` (50 times the previous output). Enter `1000` for one thousand and `50/100` for fifty percent.
+- In `--batch`, each physical line is processed separately. Diagnostics identify the standard-input line number, counting blank lines.
 - `Exit[]` is the mathematical function for ending a session. CLI compatibility commands `:quit` / `:exit` are also accepted; bare `exit` / `quit` receive no special treatment
 - `Clear[]`: Remove user definitions and all history, resetting the next input number to 1
 - `Defs[]`, `UnDef[...]`: Inspect and remove user definitions
@@ -3785,6 +3973,8 @@ Out[2]> 1/3
 ```
 
 `:fix n` changes **display only**, rounding to at most `n` digits after the decimal point. Unnecessary trailing zeros are omitted, so for example `31/10` is displayed as `3.1` under `:fix 5`. Stored Expr values, `Out[n]`, and the semantics of `precision/accuracy` are unchanged. This is not a conversion from exact values to Machine/double. The current range for `n` is 0..1000. Entering `:fix` with no argument displays the current mode.
+
+To copy an exact result while fixed display is active, enter `inputForm[q]`. For example, after `q:=1/1000000`, it prints `1/1000000` even under `:fix 2`.
 
 An entire expression that can be certified numerically is approximated only for display. Symbolic expressions containing free variables retain exact notation.
 

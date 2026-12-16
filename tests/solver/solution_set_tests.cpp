@@ -1,4 +1,4 @@
-// 解集合表現の回帰テスト
+// Regression tests for solution set.
 #include "solution_set_tests.hpp"
 
 #include "builtins/array.hpp"
@@ -11,6 +11,7 @@
 #include "solver/solution_set.hpp"
 #include "solver/polynomial_solver.hpp"
 #include "formatting/expr_formatter.hpp"
+#include "kernel/kernel_session.hpp"
 #include "mathematics/angle.hpp"
 #include "mathematics/math_registry.hpp"
 #include "symbols/symbol_table.hpp"
@@ -39,15 +40,65 @@ using solver::SolverVariable;
 } // namespace
 
 void runSolutionSetTests(TestRunner& tests) {
+    kernel::KernelSession session;
+    const auto resultText = [&](std::string_view input) {
+        return formatting::formatExpr(session.evaluate(input));
+    };
+    tests.expectEqual(resultText("solve[sin[x]==0,x,Integer]"), std::string{"{x == 0}"},
+        "A rational multiple of Pi can be integral when the multiplier is zero");
+    tests.expectEqual(resultText("solve[tan[x]==0,x,Rational]"), std::string{"{x == 0}"},
+        "The rational family restriction retains the zero of tangent");
+    tests.expect(session.evaluate("element[1/2+x,Integer]").isCall()
+            && session.evaluate("element[Pi*k,Rational]").isCall(),
+        "An unknown addend or factor can restore integrality or rationality");
+    tests.expectEqual(resultText("solve[x^5==-3,x,Rational]"), std::string{"{}"},
+        "A signed irrational fifth root is excluded from the rational solutions");
+    tests.expectEqual(resultText("element[(32/243)^(2/5),Rational]"), std::string{"True"},
+        "A perfect rational fifth power remains rational after a reduced fractional power");
+    tests.expectEqual(resultText("element[3^(1/257),Rational]"), std::string{"False"},
+        "A high-degree root can be proved irrational from the radicand bit length");
+    tests.expectEqual(resultText("solve[exp[I*x]==1,x,Real]"),
+        std::string{"{x == 2Pi k where k in Integer}"},
+        "A real unknown in a complex exponential retains the complete periodic family");
+    tests.expectEqual(resultText("solve[sin[x]==0,x,{Real,k==2}]"),
+        std::string{"{x == Pi k1 where k1 in Integer if k == 2}"},
+        "Generated parameters cannot capture a symbol from the constraint argument");
+    tests.expectEqual(resultText("solve[{sin[x]==0,k==2},x,Real]"),
+        std::string{"{x == Pi k1 where k1 in Integer if k == 2}"},
+        "Generated parameters cannot capture a symbol from a sibling relation");
+    tests.expect(session.evaluate("eq:=x/(x+2)==1/(x+2)").isCall()
+            && session.evaluate("x/(x+2)!=1/(x+2)").isCall(),
+        "Pointwise rational equality and inequality survive assignment");
+    tests.expectEqual(resultText("solve[eq,x,Real]"), std::string{"{x == 1}"},
+        "A stored equation with a common symbolic denominator solves like the original relation");
+    tests.expectEqual(resultText("solve[(x^2-1)/(x-1)==x+1,x,Real]"),
+        std::string{"All if x != 1"}, "Equivalent linear exclusions are reported once");
+    tests.expect(session.evaluate("x/(x+2)==x/(x+2)").isCall(),
+        "Comparison keeps the pole of a symbolic identity");
+    tests.expect(session.evaluate("nested:=sin[1/(x+2)]==sin[1/(x+2)]").isCall(),
+        "Identical outer functions keep holes in their arguments");
+    tests.expect(session.evaluate("conditional:=cases[1 if x<0;Indeterminate]==1").isCall(),
+        "An unevaluated cases branch cannot make the entire comparison indeterminate");
+    static_cast<void>(session.evaluate("x:=-2"));
+    tests.expectEqual(resultText("conditional"), std::string{"True"},
+        "A saved comparison evaluates normally when it selects a defined case");
+    tests.expectEqual(resultText("savedPole:=eq"), std::string{"Indeterminate"},
+        "Assigning a saved equality at its pole produces the undefined value");
+    for (const auto* input : {"%", "savedPole", "nested", "0/0==0/0", "0/0!=0",
+            "1/0<0", "1/0<=1/0", "1/0>0", "1/0>=0"}) {
+        tests.expectEqual(resultText(input), std::string{"Indeterminate"},
+            std::string{"Undefined comparison remains stable: "} + input);
+    }
+
     symbols::SymbolTable symbols;
     const auto builtins = evaluation::BuiltinRegistry::defaults(symbols);
     const auto x = symbols.intern("x");
     const auto a = symbols.intern("a");
     const auto b = symbols.intern("b");
 
-    // x^3 == -8 のComplex上の全解を、Power[-8,1/3]という「函数値」とは別に
-    // 3本のbranchとして表現できることを確認する。CubeRoot/Solveそのものはまだ
-    // 実装しないが、Solver結果型は最初から多価性を失わない。
+    // Represent all complex solutions of x^3 == -8 as three separate branches,
+    // distinct from the single function value Power[-8,1/3].
+    // The solver result type must preserve multivalued solutions.
     const Expr sqrt3 = Expr::call(
         builtins.symbol(evaluation::BuiltinId::Sqrt),
         {integer(3)});

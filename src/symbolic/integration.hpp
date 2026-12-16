@@ -13,6 +13,12 @@
 
 namespace mmcal::symbolic {
 
+// 呼出側が元の式の定義域を確認した後に使うboundedな算術恒等式証明。
+// 数値標本の一致は証明に用いない。
+[[nodiscard]] bool exactArithmeticIdentity(
+    const expression::Expr& lhs, const expression::Expr& rhs,
+    const evaluation::BuiltinRegistry& builtins);
+
 
 // 未評価積分の理由を、数学的な「閉形式がない」と現在の実装能力不足で混同しないための分類。
 // KnownNoFiniteClosedForm は一般的不可能性の証明ではなく、mmCalが明示的に認識している

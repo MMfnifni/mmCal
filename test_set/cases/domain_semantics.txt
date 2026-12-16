@@ -1,0 +1,324 @@
+# mmCal public CLI回帰検査：欠損点，分枝と定義域を保つ変形。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+simplify[sqrt[x^2],element[x,Real]] ==> abs[x]
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+element[sqrt[2],Rational] ==> False
+element[sqrt[2]+sqrt[3],Rational] ==> False
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+prove[x-sin[x]>=0,{x,0,Pi}] ==> True
+prove[sin[x]<=x,{x,0,2}] ==> True
+prove[exp[x]>=1+x,{x,-2,2}] ==> True
+prove[log[1+x]<=x,{x,-1/2,2}] ==> True
+prove[x^2>=0,{x,-1,1}] ==> True
+prove[x^2>0,{x,-1,1}] ==> False
+prove[x^2>=1,{x,-1,1}] ==> False
+prove[1/(1+x^2)>0,{x,-2,2}] ==> True
+prove[sin[x]^2+cos[x]^2==1,{x,-2,2}] ==> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,1,2}] ==> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,-2,-1}] ==> False
+prove[atan[x]+atan[1/x]==-Pi/2,{x,-2,-1}] ==> True
+prove[log[x^2]==2*log[x],{x,1,2}] ==> True
+prove[sqrt[x^2]==x,{x,0,2}] ==> True
+prove[sqrt[x^2]==x,{x,-2,-1}] ==> False
+prove[x/x==1,{x,1,2}] ==> True
+prove[sin[x Deg]>=0,{x,0,180}] ==> True
+prove[D[integrate[exp[-t^2],{t,0,x}],x]>0,{x,0,2}] ==> True
+prove[integrate[exp[-t^2],{t,0,x}]>=0,{x,0,2}] ==> True
+prove[integrate[1/(2+cos[t^3]),{t,0,x}]>=0,{x,0,2}] ==> True
+prove[integrate[1/(2+cos[t^3]),{t,0,1}]<=1,{x,0,1}] ==> True
+prove[integrate[1/(2+cos[t^3]),{t,0,1}]>=integrate[1/(3+cos[t^3]),{t,0,1}],{x,0,1}] ==> True
+prove[integrate[1/(2+cos[x^3]),{x,0,1}]>=integrate[1/(3+cos[x^3]),{x,0,1}],{x,0,1}] ==> True
+prove[integrate[1/(2+cos[t^3]),{t,1,0}]<=integrate[1/(3+cos[t^3]),{t,1,0}],{x,0,1}] ==> True
+prove[exp[x]>=1+x,{x,-2,2},element[x,Real]] ==> True
+prove[a*x>=0,{x,0,1},a>0] ==> True
+integralBounds[exp[-x^2],{x,0,1}] ==> {exp[-1], 1}
+integralBounds[exp[-x^2],{x,1,0}] ==> {-1, -exp[-1]}
+integralBounds[x^2,{x,-1,1}] ==> {0, 2}
+integralBounds[1/(1+x^2),{x,0,1}] ==> {1/2, 1}
+integralBounds[sin[x],{x,0,Pi/2}] ==> {0, Pi/2}
+integralBounds[sin[x Deg],{x,0,90}] ==> {0, 90}
+integralBounds[abs[x],{x,-1,1}] ==> {0, 2}
+integralBounds[x*(1-x),{x,0,1}] ==> {0, 1/2}
+integralBounds[a*x,{x,0,1},a>0] ==> {0, a}
+integralBounds[integrate[1/(2+cos[t^3]),{t,0,x}],{x,0,1}] ==> {0, 1/(2+cos[1])}
+prove[D[Ei[x^3]/3,x]==exp[x^3]/x,{x,1,2}] ==> True
+prove[integrate[t,{t,-1,1}]>integrate[0,{t,-1,1}],{x,0,1},t>0] ==> False
+prove[x/x==1,{x,-1,1}] ==> prove[x/x == 1, {x, -1, 1}]
+prove[f[x]==f[x],{x,0,1}] ==> prove[f[x] == f[x], {x, 0, 1}]
+prove[log[x^2]==2*log[x],{x,-2,-1}] ==> prove[log[x^2] == 2log[x], {x, -2, -1}]
+prove[1/x>0,{x,-1,1}] ==> prove[1/x > 0, {x, -1, 1}]
+prove[log[1+x]<=x,{x,-1,2}] ==> prove[log[x+1] <= x, {x, -1, 2}]
+prove[exp[x]>=1+x,{x,-2,2},x==0] ==> prove[exp[x] >= x+1, {x, -2, 2}, x == 0]
+prove[D[integrate[1/t,{t,0,x}],x]>0,{x,1,2}] ==> prove[D[integrate[1/t, {t, 0, x}], x] > 0, {x, 1, 2}]
+prove[D[integrate[1/t,{t,-1,x}],x]>0,{x,1,2}] ==> prove[D[integrate[1/t, {t, -1, x}], x] > 0, {x, 1, 2}]
+prove[D[integrate[f[t],{t,0,x}],x]==f[x],{x,0,1}] ==> prove[D[integrate[f[t], {t, 0, x}], x] == f[x], {x, 0, 1}]
+prove[sum[D[integrate[1/t,{t,0,x}],x],{k,1,1}]>0,{x,1,2}] ==> prove[D[integrate[1/t, {t, 0, x}], x] > 0, {x, 1, 2}]
+prove[D[abs[x],x,x>0]==1,{x,-1,1}] ==> prove[D[abs[x], x, x > 0] == 1, {x, -1, 1}]
+integralBounds[x/x,{x,-1,1}] ==> integralBounds[x/x, {x, -1, 1}]
+integralBounds[1/x,{x,0,1}] ==> integralBounds[1/x, {x, 0, 1}]
+integralBounds[f[x],{x,0,1}] ==> integralBounds[f[x], {x, 0, 1}]
+integralBounds[a*x,{x,0,1}] ==> integralBounds[a x, {x, 0, 1}]
+prove[x,{x,0}] ==> TypeError
+integralBounds[x,{1,0,1}] ==> TypeError
+
+# @session --angle Deg
+# 欠損点，分枝と定義域を保つ変形。
+integralBounds[sin[x],{x,0,90}] ==> {0, 90}
+
+# @session --angle Grad
+# 欠損点，分枝と定義域を保つ変形。
+integralBounds[sin[x],{x,0,100}] ==> {0, 100}
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+element[1/2,Integer] ==> False
+element[Pi,Rational] ==> False
+element[Phi,Rational] ==> False
+element[root[{-2,0,1},2],Rational] ==> False
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+# 定義可能性を保つ簡約と，仮定が成立する場合だけの相殺。
+simplify[1/x-1/x] ==> 1/x-1/x
+simplify[1/x-1/x,x!=0] ==> 0
+simplify[0*(1/x)] ==> 0*1/x
+simplify[0*(1/x),x!=0] ==> 0
+simplify[exp[1/x]/exp[1/x]] ==> exp[1/x]/exp[1/x]
+simplify[exp[1/x]/exp[1/x],x!=0] ==> 1
+simplify[exp[1/x]^0] ==> exp[1/x]^0
+simplify[exp[1/x]^0,x!=0] ==> 1
+simplify[sin[1/x]^2+cos[1/x]^2] ==> cos[1/x]^2+sin[1/x]^2
+simplify[sin[1/x]^2+cos[1/x]^2,x!=0] ==> 1
+fullSimplify[1/x-1/x] ==> 1/x-1/x
+fullSimplify[1/x-1/x,x!=0] ==> 0
+# ValueFactsは，式の定義可能性を証明せずに実数性や符号を証明する場合がある。
+simplify[im[1/x],element[x,Real]] ==> im[1/x]
+simplify[im[1/x],{element[x,Real],x!=0}] ==> 0
+simplify[sign[exp[1/x]],element[x,Real]] ==> sign[exp[1/x]]
+simplify[sign[exp[1/x]],{element[x,Real],x!=0}] ==> 1
+# 定義域に穴がなければ，既存の安全な簡約を引き続き有効にする。
+simplify[x-x] ==> 0
+simplify[0*x] ==> 0
+simplify[exp[x]/exp[x]] ==> 1
+simplify[sin[x]^2+cos[x]^2] ==> 1
+simplify[x^0] ==> x^0
+simplify[x^0,x!=0] ==> 1
+
+# @session
+# 欠損点，分枝と定義域を保つ変形。
+# 退化した特殊函数の規則でも定義域を保つ。
+hypergeometric1F1[0,3,1/x] ==> hypergeometric1F1[0, 3, 1/x]
+simplify[hypergeometric1F1[0,3,1/x],x!=0] ==> 1
+hypergeometric2F1[0,2,3,1/x] ==> hypergeometric2F1[0, 2, 3, 1/x]
+simplify[hypergeometric2F1[0,2,3,1/x],x!=0] ==> 1
+ellipticF[0,1/x] ==> ellipticF[0, 1/x]
+simplify[ellipticF[0,1/x],x!=0] ==> 0
+ellipticE[0,1/x] ==> ellipticE[0, 1/x]
+simplify[ellipticE[0,1/x],x!=0] ==> 0
+ellipticPi[1/x,0,1/y] ==> ellipticPi[1/x, 0, 1/y]
+simplify[ellipticPi[1/x,0,1/y],{x!=0,y!=0}] ==> 0
+polylog[1/x,0] ==> polylog[1/x, 0]
+simplify[polylog[1/x,0],x!=0] ==> 0
+binom[1/x,0] ==> binom[1/x, 0]
+simplify[binom[1/x,0],x!=0] ==> 1
+fallingfact[1/x,0] ==> fallingfact[1/x, 0]
+simplify[fallingfact[1/x,0],x!=0] ==> 1
+risingfact[1/x,0] ==> risingfact[1/x, 0]
+simplify[risingfact[1/x,0],x!=0] ==> 1
+# 厳密な主値冪とzetaの定義可能性。
+simplify[0*x^(3/2)] ==> 0
+simplify[0*x^(-3/2)] ==> 0*x^(-3/2)
+simplify[0*x^(-3/2),x!=0] ==> 0
+simplify[zeta[x]-zeta[x]] ==> zeta[x]-zeta[x]
+simplify[zeta[x]-zeta[x],x!=1] ==> 0
+# 同じ穴を保つためだけに，FullSimplifyがより複雑なFourier候補を作ってはならない。
+fullSimplify[sin[1/x]^2+cos[1/x]^2] ==> cos[1/x]^2+sin[1/x]^2
+fullSimplify[sin[1/x]^2+cos[1/x]^2,x!=0] ==> 1
+# 明示的なsimplifyは厳密な有理係数の線形結合を平坦化できるが，定義域の穴を保つ必要がある。
+simplify[2(a+b)-2(a-b)-4b] ==> 0
+simplify[2(log[x]-log[x])] ==> 2(log[x]-log[x])
+simplify[2(log[x]-log[x]),x>0] ==> 0
+# SolutionSetとcasesの枝の取得は零始まりであり，二引数のatでは条件を保つ。
+at[solve[x^2==1,x],0] ==> {x == 1}
+at[solve[x^2==1,x],1,x] ==> -1
+at[solve[{x+y==3,x*y==2},{x,y}],1,x] ==> 2
+at[solve[{x+y==3,x*y==2},{x,y}],1,y] ==> 1
+at[solve[{x*y==1},{x,y},Real],0] ==> {y == 1/x where x in Real if x != 0}
+at[solve[{x*y==1},{x,y},Real],0,y] ==> 1/x
+at[solve[sin[x]==0,x,Real],0] ==> {x == Pi k where k in Integer}
+at[cases[x^2 if a>0;0],0] ==> cases[x^2 if a > 0]
+at[cases[x^2 if a>0;0],1] ==> 0
+simplify[at[cases[x^2 if a>0;0],0],a>0] ==> x^2
+at[sum[k*2^k,{k,0,n}],0] ==> cases[2+(n-1)2^(n+1) if 0 <= n]
+at[solve[a*x==1,x],0] ==> {x == 1/a} if a != 0
+at[solve[a*x==1,x],1] ==> {} if a == 0
+at[at[solve[a*x==1,x],0],0,x] ==> 1/a
+toNormal[at[cases[seriesData[x,0,{1,2,1},0,3,1] if a>0;0],0]] ==> cases[x^2+2x+1 if a > 0]
+at[toNormal[cases[seriesData[x,0,{1,2,1},0,3,1] if a>0;0]],0] ==> cases[x^2+2x+1 if a > 0]
+at[solve[x^2==1,x],2] ==> DomainError: at index is out of range on solution branch (index 2, valid zero-based indices are 0..1)
+at[solve[x==x,x],0] ==> TypeError: at can index only a finite or conditional solution set
+at[solve[x^2==1,x],0,y] ==> DomainError: at binding selector is not a solver variable
+at[solve[x^2==1,x],0,1] ==> TypeError: at solution binding selector must be a symbol
+toNormal[solve[x^2==1,x]] ==> {x == 1, x == -1}
+# の機能をまたぐ不具合探索の回帰検査。
+limit[D[abs[x],x],x,0,1] ==> 1
+limit[D[abs[x],x],x,0,-1] ==> -1
+limit[D[x,{x,4097}],x,0] ==> 0
+limit[D[x,{x,1000000}],x,0] ==> 0
+solve[log[x]==log[x],x] ==> All if x != 0
+solve[zeta[x]==zeta[x],x] ==> All if x != 1
+solve[{sqrt[x]==2,x<10},x,Real] ==> {x == 4}
+solve[{exp[x]==1,x>=0},x,Real] ==> {x == 0}
+simplify[sign[log[x]],x>1] ==> 1
+simplify[sign[log[x]],{x>0,x<1}] ==> -1
+simplify[1/log[x]-1/log[x],x>1] ==> 0
+rejection[{1,2},{0,0}] => DomainError
+reflectNormal[{1,2},{0,0}] => DomainError
+reflectAxis[{1,2},{0,0}] => DomainError
+solve[exp[log[x]]==x,x] ==> All if x != 0
+solve[log[exp[x]]==x,x,Real] ==> All
+solve[sqrt[x^2]==x,x,Real] ==> {x in Real if x >= 0}
+solve[sqrt[x^2]==-x,x,Real] ==> {x in Real if x <= 0}
+solve[abs[x]==x,x,Real] ==> {x in Real if x >= 0}
+solve[abs[x]==-x,x,Real] ==> {x in Real if x <= 0}
+solve[{cosh[x]==2,x>0},x,Real] ==> {x == acosh[2]}
+solve[{cosh[x]==2,x<0},x,Real] ==> {x == -acosh[2]}
+limit[cases[x if x>=0;-x if x<0],x,0] ==> 0
+limit[cases[1 if x>0;2 if x<0],x,0] ==> Indeterminate
+D[normal[series[exp[x],{x,0,5}]],x] ==> 1+x+x^2/2+x^3/6+x^4/24
+# 主値の逆函数の合成では，分岐と定義域の非対称な意味を保つ。
+sin[asin[x]] ==> x
+cos[acos[x]] ==> x
+sinh[asinh[x]] ==> x
+cosh[acosh[x]] ==> x
+simplify[tan[atan[x]],element[x,Real]] ==> x
+solve[tan[atan[x]]==x,x] ==> All if x^2 != -1
+solve[tan[atan[x]]==x,x,Real] ==> All
+solve[tanh[atanh[x]]==x,x] ==> All if 1-x^2 != 0
+asin[sin[x]] ==> asin[sin[x]]
+sin[asin[ComplexInfinity]] ==> sin[asin[ComplexInfinity]]
+# Limitの直接代入はsolveの束縛を尊重する。
+limit[solve[x==1,x],x,0] ==> solve[x == 1, x]
+limit[solve[y==x,y],x,0] ==> solve[y == 0, y]
+limit[solve[{x+y==1,x>0},{x,y}],x,0] ==> solve[{x+y == 1, x > 0}, {x, y}]
+# 保持されたベクトル微積分や数値微分の制御値は，外側のLimitの代入でも維持する。
+limit[grad[x^2,{x}],x,0] ==> {0}
+limit[divergence[{x^2,y},{x,y}],x,0] ==> 1
+limit[curl[{-y,x},{x,y}],x,0] ==> 2
+limit[laplacian[x^2+y^2,{x,y}],x,0] ==> 4
+limit[jacobian[{x^2,x*y},{x,y}],x,0] ==> {{0, 0}, {y, 0}}
+limit[hessian[x^2+x*y+y^2,{x,y}],x,0] ==> {{2, 1}, {1, 2}}
+limit[directionalDerivative[x^2+y^2,{1,0},{x,y}],x,0] ==> 0
+limit[diff[x^2,x,1],x,0] ==> diff[x^2, x, 1]
+limit[diff[x^2,x,x],x,0] ==> diff[x^2, x, 0]
+# 保持された代数変換，Series処理，不揃いな波括弧をLimitへ合成する。
+limit[collect[x^2+x,x],x,0] ==> 0
+limit[groebnerBasis[{x^2+y,x*y-1},{x,y}],x,0] ==> {y, -1, y^2}
+limit[polynomialReduce[x^2+y,{x+y},{x,y}],x,0] ==> {{-y}, y^2+y}
+limit[expand[(x+1)^2],x,0] ==> 1
+limit[factor[x^2-1],x,1] ==> 0
+limit[normal[series[exp[x],{x,0,2}]],x,0] ==> 1
+limit[toNormal[series[exp[x],{x,0,2}]],x,0] ==> 1
+limit[{{x-y},y^2+y},x,0] ==> {{-y}, y^2+y}
+# 保持された記号処理を，積分，Series，Solveにまたがって合成する。
+integrate[D[x^2,x],x] ==> x^2
+integrate[normal[series[exp[x],{x,0,2}]],x] ==> x+x^2/2+x^3/6
+normal[series[D[exp[x],x],{x,0,5}]] ==> 1+x+x^2/2+x^3/6+x^4/24+x^5/120
+normal[series[normal[series[exp[x],{x,0,5}]],{x,0,3}]] ==> 1+x+x^2/2+x^3/6
+solve[D[x^2,x]==2*x,x,Real] ==> All
+solve[normal[series[exp[x],{x,0,2}]]==1+x+x^2/2,x,Real] ==> All
+# 通常評価される式の内部でも，安全な保持処理を実体化する。
+integrate[1+D[x^2,x],x] ==> x^2+x
+integrate[sin[D[x^2,x]],x] ==> -cos[2x]/2
+integrate[1+normal[series[exp[x],{x,0,2}]],x] ==> 2x+x^2/2+x^3/6
+normal[series[1+D[exp[x],x],{x,0,3}]] ==> 2+x+x^2/2+x^3/6
+normal[series[1+normal[series[exp[x],{x,0,2}]],{x,0,2}]] ==> 2+x+x^2/2
+D[1+normal[series[exp[x],{x,0,2}]],x] ==> x+1
+D[sin[normal[series[x,{x,0,2}]]],x] ==> cos[x]
+# 保持する外側の意味を通じて，ベクトル微積分と明示的な代数変換を合成する。
+grad[D[x^2,x],{x}] ==> {2}
+jacobian[{D[x^2,x],normal[series[exp[y],{y,0,2}]]},{x,y}] ==> {{2, 0}, {0, y+1}}
+laplacian[normal[series[exp[x],{x,0,3}]],{x}] ==> x+1
+D[expand[(x+1)^2],x] ==> 2x+2
+integrate[factor[x^2-1],x] ==> -x+x^3/3
+normal[series[expand[(x+1)^3],{x,0,2}]] ==> 3x^2+3x+1
+solve[expand[(x+1)^2]==x^2+2*x+1,x,Real] ==> All
+# 入れ子の束縛処理を合成しても，外側の記号変数をセッションの束縛へ漏らさない。
+D[limit[x*y,x,0],y] ==> 0
+D[integrate[x*y,x],y] ==> x^2/2
+integrate[limit[x*y,x,0],y] ==> 0
+normal[series[limit[exp[x*y],x,0],{y,0,3}]] ==> 1
+solve[limit[x*y,x,0]==0,y,Real] ==> All
+grad[limit[x*y,x,y],{y}] ==> {2y}
+limit[integrate[x*y,x],y,0] ==> 0
+limit[1+integrate[x*y,x],y,0] ==> 1
+limit[limit[x*y,x,y],y,0] ==> 0
+# 代数的合成体は，厳密な埋込みを保ちながら以前の次数16の境界を超える。
+(root[{-2,0,1},2]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1] ==> root[{-2, 0, 1}, 2]
+(root[{1,0,1},2,Complex]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1] ==> I
+root[{-2,0,0,1},1]+root[{-3,0,0,0,0,0,0,0,0,1},1] ==> root[{-1331, 0, 0, -33552, 0, 0, -232920, 0, 0, -220605, 0, 0, -59976, 0, 0, -792, 0, 0, -681, 0, 0, 144, 0, 0, -18, 0, 0, 1}, 1]
+# 可約な次数26の多項式を，選択した実根または複素根で簡約する。
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},1],x] ==> x^13-3
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},2],x] ==> x^13-5
+minimalPolynomial[root[{15,0,0,0,0,0,0,0,0,0,0,0,0,-8,0,0,0,0,0,0,0,0,0,0,0,0,1},1,Complex],x] ==> x^13-5
+# リテラルの実Rootの式木は，最後の結果を保証するまで一つの体内で保つ。
+(root[{-2,0,1},2]+root[{-3,0,0,0,0,0,0,0,0,0,0,1},1])*(root[{-2,0,1},2]-root[{-3,0,0,0,0,0,0,0,0,0,0,1},1]) ==> root[{-2039, 11264, -28160, 42240, -42240, 29568, -14784, 5280, -1320, 220, -22, 1}, 1]
+# 明示的なminimalPolynomialは密な次数19の入力を因数分解し，通常のRoot構成は計算量を制限する。
+minimalPolynomial[root[{5,24,160,835,3196,9248,20944,38012,56134,68068,68068,56134,38012,20944,9248,3196,833,154,18,1},1],x] ==> x^17+17x^16+136x^15+680x^14+2380x^13+6188x^12+12376x^11+19448x^10+24310x^9+24310x^8+19448x^7+12376x^6+6188x^5+2380x^4+680x^3+136x^2+19x+5
+minimalPolynomial[root[{5,24,160,835,3196,9248,20944,38012,56134,68068,68068,56134,38012,20944,9248,3196,833,154,18,1},1,Complex],x] ==> x^17+17x^16+136x^15+680x^14+2380x^13+6188x^12+12376x^11+19448x^10+24310x^9+24310x^8+19448x^7+12376x^6+6188x^5+2380x^4+680x^3+136x^2+19x+5
+# 記号的な三角線形系は，変数4個の制限を持たない。
+solve[{a*x+y==1,x==2,z==3,w==4,v==5},{x,y,z,w,v}] ==> {{x == 2, y == -(2a-1), z == 3, w == 4, v == 5}}
+solve[{a*x+y==1,x+y==2,z==3,w==4,v==5},{x,y,z,w,v}] ==> cases[{{x == -1/(a-1), y == (2a-1)/(a-1), z == 3, w == 4, v == 5}} if a != 1; Unresolved if a == 1]
+solve[{a*x+y+v==2,x+y+z==3,y+z+w==4,z+w+v==5,x+w+v==6},{x,y,z,w,v}] ==> cases[{{x == -7/(a-4), y == -(-4a+2)/(a-4), z == -(a+3)/(a-4), w == -(11-a)/(a-4), v == -(-5a+6)/(a-4)}} if -(a-4) != 0; Unresolved if -(a-4) == 0]
+solve[{a*x==1,b*y==2,c*z==3,d*w==4,e*v==5},{x,y,z,w,v}] ==> cases[{{x == 1/a, y == 2/b, z == 3/c, w == 4/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
+solve[{a*x+y==1,b*y+z==2,c*z+w==3,d*w+v==4,e*v==5},{x,y,z,w,v}] ==> cases[{{x == (1-(2-(3-(4-5/e)/d)/c)/b)/a, y == (2-(3-(4-5/e)/d)/c)/b, z == (3-(4-5/e)/d)/c, w == (4-5/e)/d, v == 5/e}} if a b c d e != 0; Unresolved if a b c d e == 0]
+# 二項式の求解は次数256の固定上限ではなく，要求ごとの解の枝の予算を使う。
+at[solve[x^257-1==0,x],0,x] ==> 1
+# O(1)の単項式と対数の原始函数は，次数256に制限しない。
+integrate[x^1000*log[x],x] ==> x^1001log[x]/1001-x^1001/1002001
+# 三角函数の簡約公式は，256次を超えて要求ごとの積分予算を使う。
+fullSimplify[D[integrate[tan[x]^257,x],x]-tan[x]^257,cos[x]!=0] ==> 0
+fullSimplify[D[integrate[sin[x]^-257,x],x]-sin[x]^-257,sin[x]!=0] ==> 0
+# Dは固定の4096次上限ではなく，要求単位の計算量の予算を使う。
+D[x,{x,1000000}] ==> 0
+# 高い正整数冪のsin/cosは，以前のFourier次数上限を超えて簡約公式を使う。
+fullSimplify[D[integrate[sin[x]^257,x],x]-sin[x]^257] ==> 0
+fullSimplify[D[integrate[cos[x]^258,x],x]-cos[x]^258] ==> 0
+# 予算によって保持した変換でも標準形の値を保ち，CLIの検査で警告経路を確認する。
+expand[(x+1)^4096] ==> (x+1)^4096
+# のsimplify。商のPowerの分配は，指数に対して一定の計算量とする。
+simplify[((x+1)/(x-1))^65] ==> (x+1)^65/(x-1)^65
+# @session
+# Strict endpoints, reversed operands, distinct equalities and a singleton exclusion.
+simplify[x/x,{x>2,x<1}] ==> DomainError: Assumptions are inconsistent
+simplify[x/x,{1>x,2<x}] ==> DomainError: Assumptions are inconsistent
+simplify[x/x,{x==1,x==2}] ==> DomainError: Assumptions are inconsistent
+simplify[x/x,{x!=1,x>=1,x<=1}] ==> DomainError: Assumptions are inconsistent
+simplify[x/x,{1<=x,x<=1}] ==> 1
+# A real radicand may be negative. Only a nonnegative bound proves a real square root.
+simplify[im[sqrt[x]],element[x,Real]] ==> im[sqrt[x]]
+simplify[im[x^(1/2)],element[x,Real]] ==> im[sqrt[x]]
+simplify[re[sqrt[x]],element[x,Real]] ==> re[sqrt[x]]
+simplify[conj[sqrt[x]],element[x,Real]] ==> conj[sqrt[x]]
+simplify[im[sqrt[x]],x<=0] ==> im[sqrt[x]]
+simplify[im[sqrt[x]],x>=0] ==> 0
+simplify[1,{element[x,Real],sqrt[x]==I}] ==> 1
+simplify[1,{sqrt[x]==I,element[x,Real]}] ==> 1
+# Premises supplied later can disprove an earlier comparison or its domain.
+simplify[1,{x>2,x==sqrt[2]}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{x==sqrt[2],x>2}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{x^2<0,element[x,Real]}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{sqrt[x]==I,x>=0}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{1/x<0,x>0}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{1/(x-1)==1,x==1}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{x==1,1/(x-1)==1}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{1/x==1/x,x==0}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{log[x]==1,x==0}] ==> DomainError: Assumptions are inconsistent
+simplify[1,{1/(x-1)==1,x==2}] ==> 1

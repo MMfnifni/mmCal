@@ -31,6 +31,11 @@ namespace mmcal::approximation {
 // CertifiedEnclosure / InformationEnclosureをNと同じ有効桁規則で近似値へ落とす。
 // held構文内の明示Nなど，通常Evaluatorを通らないcertified consumerからも同じ
 // precision provenance / whole-complex gateを再利用する。
+// Exact inputs can be refined until the requested digits agree.
+[[nodiscard]] std::optional<expression::Expr> finalizeExactInputApproximation(
+    const CertifiedValue& certified,
+    std::size_t significantDigits);
+
 [[nodiscard]] std::optional<expression::Expr> finalizeCertifiedApproximation(
     const CertifiedValue& certified,
     const CertifiedValue& information,

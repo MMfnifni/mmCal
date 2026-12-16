@@ -330,4 +330,74 @@ std::optional<Expr> reduceTrigProduct(
             call(builtins, BuiltinId::Sin, {difference})}), two});
 }
 
+std::optional<Expr> reduceMixedTrigProduct(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    std::size_t maximumTotalDegree,
+    std::size_t maximumTerms) {
+    if (!isHead(expression, builtins, BuiltinId::Multiply)) return std::nullopt;
+    const auto& factors = expression.asCall().arguments;
+    if (factors.size() < 2 || factors.size() > 8) return std::nullopt;
+    struct Term final {
+        Rational coefficient;
+        std::optional<Expr> argument;
+        bool sine = false;
+    };
+    std::vector<Term> terms{{Rational{BigInt{1}}, std::nullopt, false}};
+    std::size_t degree = 0;
+    std::optional<Expr> firstArgument;
+    bool differentArguments = false;
+    for (const auto& source : factors) {
+        const auto parsed = trigFactor(source, builtins);
+        if (!parsed || parsed->exponent == 0 || parsed->exponent > maximumTotalDegree - degree) return std::nullopt;
+        degree += parsed->exponent;
+        if (!firstArgument) firstArgument = parsed->argument;
+        else if (*firstArgument != parsed->argument) differentArguments = true;
+        std::vector<Term> nextFactor;
+        if (parsed->exponent == 0)
+            nextFactor.push_back({Rational{BigInt{1}}, std::nullopt, false});
+        else if (parsed->exponent == 1)
+            nextFactor.push_back({Rational{BigInt{1}}, parsed->argument, parsed->id == BuiltinId::Sin});
+        else {
+            const auto expansion = expandTrigMonomial(source, builtins, maximumTotalDegree);
+            if (!expansion) return std::nullopt;
+            for (const auto& term : expansion->terms)
+                nextFactor.push_back({term.coefficient, term.frequency == 0 ? std::optional<Expr>{}
+                    : scaledTrigArgumentForFrequency(expansion->argument, term.frequency, builtins), term.sine});
+        }
+        if (nextFactor.empty() || nextFactor.size() > maximumTerms || terms.size() > maximumTerms / (2 * nextFactor.size()))
+            return std::nullopt;
+        std::vector<Term> next;
+        for (const auto& left : terms) for (const auto& right : nextFactor) {
+            Rational coefficient = left.coefficient * right.coefficient;
+            if (!left.argument || !right.argument) {
+                next.push_back({std::move(coefficient), left.argument ? left.argument : right.argument,
+                    left.argument ? left.sine : right.sine});
+                continue;
+            }
+            const Term* a = &left;
+            const Term* b = &right;
+            if (!a->sine && b->sine) std::swap(a, b);
+            const auto pair = compatibleAnglePair(*a->argument, *b->argument, builtins);
+            if (!pair) return std::nullopt;
+            coefficient /= Rational{BigInt{2}};
+            const bool mixed = a->sine != b->sine;
+            next.push_back({a->sine && b->sine ? -coefficient : coefficient,
+                combineAngleArguments(pair->first, pair->second, false, *a->argument, builtins), mixed});
+            next.push_back({std::move(coefficient),
+                combineAngleArguments(pair->first, pair->second, true, *a->argument, builtins), mixed});
+        }
+        terms = std::move(next);
+    }
+    if (!differentArguments) return std::nullopt;
+    std::vector<Expr> result;
+    result.reserve(terms.size());
+    for (auto& term : terms) {
+        Expr atom = term.argument ? call(builtins, term.sine ? BuiltinId::Sin : BuiltinId::Cos,
+            {std::move(*term.argument)}) : integer(1);
+        result.push_back(scaledTerm(std::move(term.coefficient), std::move(atom), builtins));
+    }
+    return call(builtins, BuiltinId::Add, std::move(result));
+}
+
 } // namespace mmcal::mathematics

@@ -57,6 +57,9 @@
     <ClInclude Include="..\..\tests\test_framework.hpp">
       <Filter>tests</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\tests\test_working_directory.hpp">
+      <Filter>tests</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\tests\numeric\big_uint_tests.hpp">
       <Filter>tests\numeric</Filter>
     </ClInclude>

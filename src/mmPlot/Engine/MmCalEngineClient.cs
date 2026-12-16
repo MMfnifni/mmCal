@@ -20,6 +20,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
     private Process? _process;
     private Stream? _readStream;
     private Stream? _writeStream;
@@ -52,6 +53,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_process is not null)
                 return;
             await StartProcessAsync(cancellationToken).ConfigureAwait(false);
@@ -68,6 +70,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             await StopProcessAsync(
                 new IOException("mmCal.Engine was forcibly restarted.")).ConfigureAwait(false);
             await StartProcessAsync(cancellationToken).ConfigureAwait(false);
@@ -80,7 +83,9 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
 
     private async Task StartProcessAsync(CancellationToken cancellationToken)
     {
-        var enginePath = await ResolveEnginePathAsync(cancellationToken).ConfigureAwait(false);
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        var enginePath = await ResolveEnginePathAsync(startup.Token).ConfigureAwait(false);
+        startup.Token.ThrowIfCancellationRequested();
         var process = new Process
         {
             StartInfo = new ProcessStartInfo
@@ -114,14 +119,18 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
 
         try
         {
-            var frame = await RequestAsync(McepMessageType.Hello, [], cancellationToken).ConfigureAwait(false);
+            startup.CancelAfter(TimeSpan.FromSeconds(10));
+            var frame = await RequestAsync(McepMessageType.Hello, [], startup.Token).ConfigureAwait(false);
             RequireType(frame, McepMessageType.HelloResult);
             Hello = McepProtocol.DecodeHello(frame.Payload);
         }
-        catch
+        catch (Exception exception)
         {
             await StopProcessAsync(
                 new IOException("mmCal.Engine failed during startup.")).ConfigureAwait(false);
+            if (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested
+                && !_shutdown.IsCancellationRequested)
+                throw new TimeoutException("mmCal.Engine did not respond to Hello within 10 seconds.", exception);
             throw;
         }
     }
@@ -588,6 +597,8 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
             return;
         _disposed = true;
 
+        // 起動中はHello待ちが_lifecycleLockを保持する。ロック取得に先立って取り消す。
+        _shutdown.Cancel();
         await _lifecycleLock.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -613,6 +624,7 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         finally
         {
             _lifecycleLock.Release();
+            _shutdown.Dispose();
             _writeLock.Dispose();
             _operationLock.Dispose();
             _lifecycleLock.Dispose();
@@ -824,12 +836,27 @@ internal sealed class MmCalEngineClient : IAsyncDisposable
         if (File.Exists(path) && await FileHashMatchesAsync(path, hash, cancellationToken).ConfigureAwait(false))
             return path;
 
-        var temporaryPath = path + ".tmp-" + Environment.ProcessId;
-        await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken).ConfigureAwait(false);
-        if (File.Exists(path))
-            File.Delete(path);
-        File.Move(temporaryPath, path);
-        return path;
+        // 同じプロセスの複数文書も並行して初回展開する。公開済みの実行ファイルを
+        // 削除せず，先に展開した別の文書・プロセスとハッシュが一致すれば共有する。
+        var temporaryPath = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                File.Move(temporaryPath, path);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                if (!await FileHashMatchesAsync(path, hash, cancellationToken).ConfigureAwait(false))
+                    File.Move(temporaryPath, path, overwrite: true);
+            }
+            return path;
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
     }
 
     private static async Task<bool> FileHashMatchesAsync(

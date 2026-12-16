@@ -10,6 +10,22 @@
 
 namespace mmcal::mathematics {
 
+struct AngleOperand final {
+    expression::Expr value;
+    AngleUnit unit;
+    bool hasUnit;
+
+    [[nodiscard]] expression::Expr withUnit(
+        expression::Expr magnitude, const evaluation::BuiltinRegistry& builtins) const;
+};
+
+// Plain operands use the session mode. Principal arguments carry radians,
+// including under scalar multiplication, division, negation, and angle addition.
+[[nodiscard]] std::optional<AngleOperand> splitAngleOperand(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const AngleSemantics& angles);
+
 struct ExactAngle final {
     // 一周の換算：1 turn=360 Deg=2 Pi Rad=400 Grad。
     numeric::Rational turns;

@@ -4,13 +4,17 @@
 #include "engine/engine_protocol.hpp"
 #include "engine/export_service.hpp"
 #include "engine/geometry_service.hpp"
+#include "graphics/graphics_scene.hpp"
 #include "test_framework.hpp"
+#include "test_working_directory.hpp"
 
-#include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
 
 namespace mmcal::tests {
 namespace {
@@ -29,16 +33,16 @@ engine::Frame exportTwoCrossingFunctions(
     writer.writeF64(100.0);
     writer.writeF64(100.0);
     writer.writeU16(100);
-    writer.writeU8(0); // ラジアン。
-    writer.writeU8(0); // 格子なし。
-    writer.writeU8(0); // 軸なし。
+    writer.writeU8(0); // Radians.
+    writer.writeU8(0); // No grid.
+    writer.writeU8(0); // No axes.
     writer.writeF64(96.0);
-    writer.writeU8(2); // アンチエイリアス。
-    writer.writeU8(0); // 白い背景。
-    writer.writeU8(0); // 曲線の色を保つ。
+    writer.writeU8(2); // Antialiasing.
+    writer.writeU8(0); // White background.
+    writer.writeU8(0); // Preserve curve colors.
     writer.writeU32(2);
     for (const auto index : {0, 1}) {
-        writer.writeU8(0); // 直交座標のFunction。
+        writer.writeU8(0); // Cartesian Function.
         writer.writeU64(index + 1);
         writer.writeU32(index == 0 ? 0xffff0000u : 0xff0000ffu);
         writer.writeString(index == 0 ? "x" : "-x");
@@ -46,7 +50,7 @@ engine::Frame exportTwoCrossingFunctions(
     }
     if (format == 2) {
         writer.writeString("mmPlot " MMCAL_VERSION_STRING);
-        writer.writeU32(0); // 独立した穴の印なし。
+        writer.writeU32(0); // No independent hole markers.
     }
     evaluation::EvaluationCancellationToken cancellation;
     return service.exportGraphics(format + 1, writer.bytes(), cancellation);
@@ -58,7 +62,7 @@ engine::Frame exportHoleMarker(
     engine::PayloadWriter writer;
     const auto utf8Destination = destination.u8string();
     writer.writeString(std::string(utf8Destination.begin(), utf8Destination.end()));
-    writer.writeU8(0); // SVG形式。
+    writer.writeU8(0); // SVG format.
     writer.writeF64(-2.0); writer.writeF64(2.0);
     writer.writeF64(-2.0); writer.writeF64(2.0);
     writer.writeF64(100.0); writer.writeF64(100.0);
@@ -67,7 +71,7 @@ engine::Frame exportHoleMarker(
     writer.writeF64(96.0);
     writer.writeU8(2); writer.writeU8(0); writer.writeU8(0);
     writer.writeU32(1);
-    writer.writeU8(2); // 幾何図形。
+    writer.writeU8(2); // Geometry figure.
     writer.writeU64(3);
     writer.writeU32(0xffcc5500u);
     writer.writeString("");
@@ -82,17 +86,69 @@ std::string readFile(const std::filesystem::path& path) {
     return {std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
 }
 
+engine::Frame exportOffGridIntersections(
+    engine::ExportService& service, const std::filesystem::path& destination) {
+    engine::PayloadWriter writer;
+    const auto utf8Destination = destination.u8string();
+    writer.writeString(std::string(utf8Destination.begin(), utf8Destination.end()));
+    writer.writeU8(0); // SVG format.
+    writer.writeF64(-17.5); writer.writeF64(14.5);
+    writer.writeF64(-9.0); writer.writeF64(10.0);
+    writer.writeF64(150.0); writer.writeF64(88.0);
+    writer.writeU16(100);
+    writer.writeU8(0); writer.writeU8(0); writer.writeU8(0);
+    writer.writeF64(96.0);
+    writer.writeU8(2); writer.writeU8(0); writer.writeU8(0);
+    const std::vector<std::string> sources{
+        "x+1", "-.5x+4", "4-x/2", "x^3-x+3", "sin[x]"};
+    writer.writeU32(static_cast<std::uint32_t>(sources.size()));
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        writer.writeU8(0);
+        writer.writeU64(i + 1);
+        writer.writeU32(0xff000000u);
+        writer.writeString(sources[i]);
+        writer.writeString("x");
+    }
+    evaluation::EvaluationCancellationToken cancellation;
+    return service.exportGraphics(5, writer.bytes(), cancellation);
+}
+
+std::vector<graphics::GraphicsPointMm> svgLineVertices(
+    const std::string& svg, std::uint64_t curveId) {
+    const auto semantic = svg.find("data-mmcal-kind=\"curve\" data-mmcal-id=\""
+        + std::to_string(curveId) + "\"");
+    if (semantic == std::string::npos)
+        return {};
+    const auto path = svg.rfind("<path ", semantic);
+    if (path == std::string::npos)
+        return {};
+    const auto start = svg.find("d=\"", path);
+    const auto end = start == std::string::npos ? std::string::npos : svg.find('"', start + 3);
+    if (end == std::string::npos || end > semantic)
+        return {};
+    std::istringstream commands{svg.substr(start + 3, end - start - 3)};
+    std::vector<graphics::GraphicsPointMm> vertices;
+    char command;
+    while (commands >> command) {
+        graphics::GraphicsPointMm point;
+        if ((command != 'M' && command != 'L') || !(commands >> point.xMm >> point.yMm))
+            return {};
+        vertices.push_back(point);
+    }
+    return vertices;
+}
+
 } // namespace
 
 void runExportServiceTests(TestRunner& tests) {
+    const TestWorkingDirectory workspace{tests};
     engine::GeometryService geometry;
     engine::ExportService service{geometry};
-    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto temporary = std::filesystem::temp_directory_path()
-        / ("mmcal-export-" + std::to_string(unique));
-    const auto svgPath = temporary.string() + ".svg";
-    const auto pdfPath = temporary.string() + ".pdf";
-    const auto holePath = temporary.string() + "-hole.svg";
+    const auto directory = std::filesystem::current_path();
+    const auto svgPath = directory / "crossing.svg";
+    const auto pdfPath = directory / "crossing.pdf";
+    const auto holePath = directory / "hole.svg";
+    const auto precisePath = directory / "precise.svg";
 
     const auto svgResult = exportTwoCrossingFunctions(service, 0, svgPath);
     const auto svg = readFile(svgPath);
@@ -110,7 +166,7 @@ void runExportServiceTests(TestRunner& tests) {
         "mmPlot PDF export brands Info and XMP Creator while retaining mmCal PDF Producer");
 
     engine::PayloadWriter mutation;
-    mutation.writeU8(1); // 独立した自由点。
+    mutation.writeU8(1); // Independent free point.
     mutation.writeU64(3);
     mutation.writeString("0");
     mutation.writeString("0");
@@ -124,10 +180,30 @@ void runExportServiceTests(TestRunner& tests) {
             && hole.find("fill=\"#ffffff\"") != std::string::npos,
         "mmPlot independent hole marker exports as a white centered circle with colored outline");
 
-    std::error_code ignored;
-    std::filesystem::remove(svgPath, ignored);
-    std::filesystem::remove(pdfPath, ignored);
-    std::filesystem::remove(holePath, ignored);
+    // Check lines with approximate on-axis vertices away from intersections and duplicate plots of the same expression.
+    const auto preciseResult = exportOffGridIntersections(service, precisePath);
+    const auto preciseSvg = readFile(precisePath);
+    bool straight = preciseResult.type == engine::MessageType::ExportGraphicsResult;
+    bool shared = straight;
+    for (std::uint64_t id = 1; id <= 3; ++id) {
+        const auto vertices = svgLineVertices(preciseSvg, id);
+        straight = straight && vertices.size() >= 3;
+        bool foundIntersection = false;
+        for (const auto& point : vertices) {
+            const double x = point.xMm * 32.0 / 150.0 - 17.5;
+            const double y = id == 1 ? x + 1.0 : 4.0 - x / 2.0;
+            const double expectedY = (10.0 - y) * 88.0 / 19.0;
+            straight = straight && std::abs(point.yMm - expectedY) < 1.0e-9;
+            foundIntersection = foundIntersection
+                || (std::abs(x - 2.0) < 1.0e-9
+                    && std::abs(point.yMm - 7.0 * 88.0 / 19.0) < 1.0e-9);
+        }
+        shared = shared && foundIntersection;
+    }
+    tests.expect(straight,
+        "mmPlot SVG export keeps affine paths collinear at off-grid curve and axis intersections");
+    tests.expect(shared,
+        "mmPlot SVG export retains the accurate shared intersection of duplicate affine functions");
 }
 
 } // namespace mmcal::tests

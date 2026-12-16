@@ -2,19 +2,43 @@
 
 ## Unreleased(v1.6.1)
 
-- Connected finite sums and basic matrix operations to `D`. Iterator sums add equally shaped arrays componentwise, preserving local bindings, empty-array shapes and inverse singularity conditions. Translated explanatory comments to Japanese, preserving namespace labels and removing empty comment padding.
-- Extended symbolic integration to supported three-level log/exp towers, algebraic functions, exponential rational functions and dilogarithms. Added mixed square-root/log primitives and convergence-proved Mellin/Euler definite integrals. Held results distinguish unsupported cases, work limits, no rational RDE solution and proven non-elementarity.
-- Added certified adaptive subdivision to `nintegrate` for wide Gaussian intervals, and accelerated integration of high trigonometric powers.
-- Fixed Gamma/digamma/trigamma limits and cancellation at supported integer poles, including Arrays, `table` and `N` composition. Prevented false zero limits from insufficient series order and rejected singular point substitution; mismatched sides and unproved branches or domains remain held with warnings.
-- Relaxed the fixed degree cap for exact algebraic-field arithmetic and extended branch-proved radical simplification and rationalization. Added `minimalPolynomial`, `seriesCoefficient`, `residue` and `characteristicPolynomial`.
-- Added `solutionValues`, `seriesCoefficients` and `seriesTerms` to connect solutions and series to array processing. `at` / `toNormal` preserve conditions when reusing `cases` / `SolutionSet`.
-- Added finite-value iterators to `table` / `sum` / `prod`, and level selection and extra arguments to `map`. Connected local bindings and held inputs to calculus, limits and solve; unified Array, ragged-brace and empty-shape contracts. `integrate` / `series` / `seriesCoefficient` and `normal` also support scalar leaves.
-- Extended mixed exact/approximate arithmetic and array operations, algebraic comparisons and statistics. Observation statistics use rank-1 input; matrix rows, columns or all elements must be selected explicitly. Input precision and certification provenance are preserved.
-- Connected finite-precision inputs to ordinary LU/QR with information-enclosure pivot proofs. Extended exact matrix eigensystems to algebraic values and diagonalizable repeated roots, and symbolic linear systems beyond four variables. Ambiguous or degenerate cases retain conditions or remain held.
-- Improved high-precision elementary functions, complex Fresnel, hypergeometric, polylog, erf/erfc and Gamma evaluation. Rational/integer `sin` / `cos` connect to 100,000 digits and Gamma to 1,000-digit-class evaluation, preserving finite input precision and precision through cancellation.
-- Extended finite `sum` / `prod` handling of hypergeometric terms and factorials, and principal inverse handling in `solve`. `factorint` accepts BigInt inputs and now returns `{{prime, exponent}, ...}`. Added warnings for expansion and number-theory results held at resource or proof limits.
-- Connected Arrays, ragged Lists and nested graphics through `Show` to `Export`, including `ParametricPlot` and shared graphics options. Added PNG, lossless WebP and raster options; improved PDF compatibility. Added CLI `-v` / `--version`.
-- Replaced temporary-based polynomial construction with an explicitly owned vector to avoid a possible Linux dangling-pointer diagnostic.
+- Fixed mmPlot document switching so objects and undo history stay with their document. Manual view changes are saved, edits survive engine restarts, and a failed restore preserves undo history. Export confirms the final path after adding the extension.
+- Fixed mmPlot grid rendering at large coordinates, stale intersection candidates, F5 during rendering, and undo in text fields. Opening a document now checks object IDs and point references before restoring geometry.
+- Fixed a crash when covariance or correlation received a vector and a scalar. Matrix arithmetic identifies invalid entries, and mode computation is faster.
+- Corrected realness checks for square roots, domain checks in assumptions, limits and derivatives across inverse trigonometric and hyperbolic branch cuts, and series grouping and expansion centers.
+- Prevented unintended assignments after malformed multiline input and premature end of batch input on Windows. Improved curve sampling at large offsets and over short intervals. Graphics exports replace the destination after the write completes.
+
+- Added `at[solutions,variable]` to extract a column of solution values. Fixed numerical calculus on saved expressions, variable capture in user functions, angle units on complex arguments, and contradictory assumptions.
+- Added interactive multiline input and improved expression round trips, bulk definition removal, and diagnostics for indexing, statistics and input errors.
+- Fixed CLI graphics after angle-mode changes, separation of points and ticks at large coordinates, option inheritance and raster sizing. Export rejects empty filenames.
+- Fixed lost integer and real solutions, denominator exclusions and parameter-name collisions in `solve`. Simple real algebraic roots now use rational or radical values and retain their multiplicities.
+- Corrected finite limits and numerical derivatives at jumps and principal branch cuts. Certified numerical integration can subdivide regular intervals when an initial enclosure includes zero. Fixed complex inverse-function precision and equal or reversed `clamp` bounds.
+- Preserved the meaning of products and annotated solutions when copied back into the CLI. Added `inputForm` for exact solution-set interchange, and corrected history replay, radix and batch diagnostics, and Unicode export paths.
+
+### Breaking changes
+
+- Removed the legacy length-unit suffixes `m`, `mm`, `cm`, `inch` and lowercase angle-unit aliases `deg`, `rad`, `grad`. They now act as ordinary symbols; explicit angle units and `--angle` use `Deg`, `Rad`, `Grad`.
+- Extended `factorint` to BigInt inputs and changed its return format to `{{prime, exponent}, ...}`.
+- Standardized observation-statistics inputs on rank-1 arrays. Pass matrix rows, columns or all elements explicitly.
+
+### Added
+
+- Added `implicitD`, `inverseD` and `parametricD` for higher derivatives of implicit functions, inverse functions and parametric curves, plus `smoothQ` for continuity, `C^1` and `C^2` at a point or on a closed interval.
+- Added `prove` for identities and inequalities on closed real intervals, `integralBounds` for integral bounds, and `areaBetween`, `revolutionVolume`, `arcLength` and `surfaceOfRevolution` for geometric quantities.
+- Added `minimalPolynomial`, `characteristicPolynomial`, `seriesCoefficient` and `residue`, plus `solutionValues`, `seriesCoefficients` and `seriesTerms` to extract solutions and series as arrays.
+- Added PNG and lossless WebP output, with Export settings for resolution, image size, antialiasing and background. Connected arrays and nested graphics through `Show` to `Export`, and improved PDF compatibility.
+- Added CLI `-v` / `--version`.
+
+### Improved
+
+- Extended symbolic integration for supported combinations of log, exp and algebraic functions, rational trigonometric expressions and powers, quadratic radicals, mixed rational powers, and exp/log/trigonometric products. Accelerated high trigonometric powers, symbolic inverse powers and mixed integrals, and improved distinctions between unevaluated-result reasons.
+- Extended definite integration through odd/even symmetry, reflection, period decomposition, reciprocal symmetry, `cases` / `abs` partitioning, and interval connections at removable points and integrable internal logarithmic singularities. Added convergence-checked Gamma, Beta, Mellin and Euler families and symbolic Wallis cases. Results remain unevaluated when domains, principal branches or convergence cannot be established.
+- Extended `nintegrate` with certified adaptive subdivision for wide Gaussian intervals and oscillatory integrals involving sin/cos. Improved high-precision elementary functions, complex Fresnel, hypergeometric, polylog, erf/erfc and Gamma evaluation.
+- Improved `D` at piecewise boundaries and for real absolute/cube-root powers, finite sums, basic matrix operations and assumption propagation into nested integrals. Corrected Gamma/digamma/trigamma limits and cancellation at poles, and Series of nonanalytic compositions.
+- Connected integrability-checked Riemann sums to finite integrals, and extended exponential, rational-power and log-power growth comparisons, Gamma ratios, Wallis recurrences and limits of integral sequences. Extended finite `sum` / `prod` handling of hypergeometric terms and factorials, and principal inverse handling in `solve`.
+- Relaxed the fixed algebraic-field degree limit and extended radical simplification, rationalization, algebraic comparisons and mixed exact/approximate arithmetic. Added finite-precision LU/QR, algebraic eigenvalues and diagonalizable repeated roots for exact matrices, and symbolic linear systems beyond four variables.
+- Added finite-value iterators to `table` / `sum` / `prod`, and level specifications and extra arguments to `map`. Unified array, ragged-brace and empty-array conventions, and enabled reuse through calculus, series, `at` and `toNormal` while preserving conditions and successful components.
+- Reorganized tests by function and removed duplicate inputs. Added group selection, execution and abnormal-exit detection, and standardized comments, assertion labels and runner documentation under `tests/` on English.
 
 ## v1.6.0 — 2026-09-12
 

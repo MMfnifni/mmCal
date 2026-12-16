@@ -10,6 +10,9 @@
 #include <span>
 #include <vector>
 
+namespace mmcal::evaluation { class BuiltinRegistry; }
+namespace mmcal::mathematics { class AngleSemantics; class MathRegistry; }
+
 namespace mmcal::solver {
 
 // Solverが何を変数として解いているかを、ambient domainと一緒に保持する。
@@ -109,5 +112,12 @@ private:
         std::vector<SolutionCase> cases,
         mathematics::AssumptionSet conditions);
 };
+
+// Convert exact solution objects (also inside larger expressions) to source constructors.
+[[nodiscard]] expression::Expr solutionInputForm(const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins, std::size_t depth = 0);
+[[nodiscard]] expression::Expr readSolutionSet(std::span<const expression::Expr> arguments,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles);
 
 } // namespace mmcal::solver

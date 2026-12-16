@@ -6,7 +6,9 @@
 
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -32,6 +34,8 @@ enum class BuiltinId {
     SeriesCoefficient,
     SeriesCoefficients,
     SeriesTerms,
+    InputForm,
+    SolutionSet,
     SolutionValues,
     Residue,
     SeriesData,
@@ -288,7 +292,17 @@ enum class BuiltinId {
     ListPlot,
     Show,
     Export,
-    UnitApplied
+    UnitApplied,
+    ImplicitDerivative,
+    InverseDerivative,
+    ParametricDerivative,
+    SmoothQ,
+    Prove,
+    IntegralBounds,
+    AreaBetween,
+    RevolutionVolume,
+    ArcLength,
+    SurfaceOfRevolution
 };
 
 // 特殊形式を含め、各引数を評価する時期を定義する。
@@ -343,6 +357,8 @@ public:
     [[nodiscard]] bool isCallTo(const expression::Expr& expression, BuiltinId id) const noexcept;
     [[nodiscard]] const expression::Symbol& symbol(BuiltinId id) const;
     [[nodiscard]] std::unordered_set<std::string> sourceFunctionNames() const;
+    [[nodiscard]] std::string suggestSpelling(
+        std::string_view requested, std::span<const std::string_view> extraNames = {}) const;
     [[nodiscard]] std::size_t size() const noexcept;
 
 private:

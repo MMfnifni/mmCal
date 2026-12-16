@@ -10,6 +10,7 @@
 #include "numeric/big_int.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
+#include "simplification/expression_ordering.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -17,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -93,7 +95,10 @@ struct PairedData final {
 };
 
 [[nodiscard]] PairedData pairedData(std::span<const Expr> arguments, std::string_view name) {
-    if (arguments.size() == 2 && arguments[0].isArray() && arguments[1].isArray()) {
+    if (arguments.size() == 2 && (arguments[0].isArray() || arguments[1].isArray())) {
+        if (!arguments[0].isArray() || !arguments[1].isArray())
+            detail::arrayTypeError(std::string{name}
+                + " requires two vectors of equal length or an even list of scalar observations");
         auto x = detail::reductionItems(arguments.first(1), name);
         auto y = detail::reductionItems(arguments.subspan(1), name);
         if (x.size() != y.size())
@@ -263,25 +268,25 @@ struct PairedData final {
 
 [[nodiscard]] Expr evaluateMode(std::span<const Expr> arguments) {
     const auto values = scalarOrVector(arguments, "mode");
+    // 最頻値は構造的一致で数える。ハッシュが衝突しても Expr の等値判定で区別し，
+    // 初出位置だけに度数を集約して，同率の最頻値を入力順に返す。
+    const auto hash = [](const Expr& value) {
+        return std::hash<std::string>{}(simplification::expressionOrderKey(value));
+    };
+    std::unordered_map<Expr, std::size_t, decltype(hash)> firstIndex;
     std::vector<std::size_t> counts(values.size(), 0);
     std::size_t maximum = 0;
     for (std::size_t i = 0; i < values.size(); ++i) {
-        for (std::size_t j = 0; j < values.size(); ++j)
-            if (values[i] == values[j])
-                ++counts[i];
-        maximum = std::max(maximum, counts[i]);
+        evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+        const auto entry = firstIndex.try_emplace(values[i], i).first;
+        maximum = std::max(maximum, ++counts[entry->second]);
     }
     if (maximum <= 1)
         return Expr::array({0}, {});
 
     std::vector<Expr> modes;
     for (std::size_t i = 0; i < values.size(); ++i) {
-        if (counts[i] != maximum)
-            continue;
-        bool duplicate = false;
-        for (const Expr& existing : modes)
-            duplicate = duplicate || existing == values[i];
-        if (!duplicate)
+        if (counts[i] == maximum)
             modes.push_back(values[i]);
     }
     if (modes.size() == 1)
@@ -297,8 +302,12 @@ struct PairedData final {
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
     Rational p = rationalOf(arguments.front(), percentile ? "percentile" : "quantile");
-    if (percentile)
-        p /= Rational{BigInt{100}};
+    if (percentile) {
+        const Rational hundred{BigInt{100}};
+        if (p < Rational{BigInt{0}} || p > hundred)
+            error::throwCalcError(error::CalcErrorType::Domain, "percentile must be in [0, 100]");
+        p /= hundred;
+    }
     auto values = sortedReal(tailData(arguments, percentile ? "percentile" : "quantile"),
         percentile ? "percentile" : "quantile", registry, mathematics, angles);
     return quantileSorted(values, p, registry, mathematics, angles);

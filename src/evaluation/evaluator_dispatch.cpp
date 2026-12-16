@@ -5,6 +5,8 @@
 #include "expression/exact_value.hpp"
 
 #include "mathematics/assumption_parser.hpp"
+#include "mathematics/definedness.hpp"
+#include "mathematics/relation_builtin.hpp"
 #include "mathematics/value_facts.hpp"
 
 #include "builtins/arithmetic.hpp"
@@ -13,6 +15,7 @@
 #include "builtins/statistics.hpp"
 #include "builtins/signal_processing.hpp"
 #include "builtins/array.hpp"
+#include "builtins/array_helpers.hpp"
 #include "builtins/array_vector.hpp"
 #include "builtins/comparison.hpp"
 #include "builtins/combinatorics.hpp"
@@ -50,6 +53,8 @@
 #include "symbolic/limit.hpp"
 #include "symbolic/polynomial.hpp"
 #include "symbolic/series.hpp"
+#include "symbolic/substitution.hpp"
+#include "symbolic/regularity.hpp"
 #include "symbolic/cases.hpp"
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/real_number.hpp"
@@ -59,10 +64,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -70,8 +77,22 @@
 #include <span>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace mmcal::evaluation {
 namespace {
+
+// Dの開近傍の前提を，内側の定積分を具体化する間だけ引き継ぐ。
+// 積分変数の点前提は積分器側で除外する。入れ子のDは元の前提へ復帰する。
+thread_local const mathematics::AssumptionSet* derivativeIntegralAssumptions=nullptr;
+struct IntervalProofWindow final {
+    expression::Symbol variable;
+    expression::Expr lower,upper;
+    mathematics::AssumptionSet assumptions;
+};
+thread_local const IntervalProofWindow* activeIntervalProofWindow=nullptr;
 
 enum class InfiniteValue {
     None,
@@ -84,7 +105,9 @@ enum class InfiniteValue {
     const expression::Expr& expression,
     const BuiltinRegistry& builtins) {
     if (builtins.isCallTo(expression, BuiltinId::Series)
-        || builtins.isCallTo(expression, BuiltinId::Derivative))
+        || builtins.isCallTo(expression, BuiltinId::Derivative)
+        || (expression.isCall() && builtins.find(expression.asCall().head)
+            && isCurveDerivativeBuiltin(builtins.find(expression.asCall().head)->id)))
         return true;
     if (builtins.isCallTo(expression, BuiltinId::NumericalApproximation)) {
         const auto& arguments = expression.asCall().arguments;
@@ -518,10 +541,20 @@ plotRangePair(const expression::Expr& expression) {
     return expression.asBoolean();
 }
 
+void checkMaterializedAngleOption(
+    const expression::Expr& unit, std::optional<mathematics::AngleUnit> captured) {
+    if (!captured || !unit.isSymbol()
+        || unit.asSymbol().view() != mathematics::AngleSemantics::canonicalName(*captured))
+        error::throwCalcError(error::CalcErrorType::Type,
+            "Supply AngleUnit directly as a rule, such as AngleUnit -> Deg");
+}
+
 [[nodiscard]] plot::PlotRequestOptions parsePlotOptions(
     std::span<const expression::Expr> arguments,
-    const BuiltinRegistry& builtins) {
+    const BuiltinRegistry& builtins,
+    std::optional<mathematics::AngleUnit> capturedAngle) {
     plot::PlotRequestOptions options;
+    options.capturedAngleUnit = capturedAngle;
     for (std::size_t i = 2; i < arguments.size(); ++i) {
         const auto& option = arguments[i];
         if (!builtins.isCallTo(option, BuiltinId::Rule)
@@ -537,7 +570,9 @@ plotRangePair(const expression::Expr& expression) {
                 "Plot option names must be symbols");
 
         const std::string_view name = ruleArguments[0].asSymbol().view();
-        if (name == "PlotRange") {
+        if (name == "AngleUnit")
+            checkMaterializedAngleOption(ruleArguments[1], capturedAngle);
+        else if (name == "PlotRange") {
             if (options.plotRange)
                 error::throwCalcError(
                     error::CalcErrorType::Domain,
@@ -624,9 +659,9 @@ plotRangePair(const expression::Expr& expression) {
     else
         curves.push_back(arguments[0]);
 
+    auto options = parsePlotOptions(arguments, builtins, expression.asCall().plotAngleUnit);
     return plot::PlotRequestSet{
-        std::move(curves), iterator->variable, iterator->lower, iterator->upper,
-        parsePlotOptions(arguments, builtins)};
+        std::move(curves), iterator->variable, iterator->lower, iterator->upper, std::move(options)};
 }
 
 [[nodiscard]] bool appendPlotRequests(
@@ -719,7 +754,7 @@ parametricCoordinatePair(const expression::Expr& expression) {
             return std::nullopt;
     }
 
-    auto options = parsePlotOptions(arguments, builtins);
+    auto options = parsePlotOptions(arguments, builtins, expression.asCall().plotAngleUnit);
     if (options.plotRange)
         error::throwCalcError(
             error::CalcErrorType::Domain,
@@ -731,6 +766,7 @@ parametricCoordinatePair(const expression::Expr& expression) {
 
 
 struct ParsedListPlot final {
+    std::optional<mathematics::AngleUnit> capturedAngleUnit;
     std::vector<std::pair<expression::Expr, expression::Expr>> points;
     bool joined = false;
     bool joinedSpecified = false;
@@ -755,6 +791,7 @@ struct ParsedListPlot final {
         return std::nullopt;
 
     ParsedListPlot request;
+    request.capturedAngleUnit = expression.asCall().plotAngleUnit;
     const auto zero = exactZeroExpr();
     const auto appendRows = [&](const std::vector<std::vector<expression::Expr>>& rows)
         -> bool {
@@ -839,7 +876,9 @@ struct ParsedListPlot final {
                 "ListPlot options must be rules such as Joined -> True");
         const auto& rule = option.asCall().arguments;
         const std::string_view name = rule[0].asSymbol().view();
-        if (name == "Joined") {
+        if (name == "AngleUnit")
+            checkMaterializedAngleOption(rule[1], request.capturedAngleUnit);
+        else if (name == "Joined") {
             if (request.joinedSpecified)
                 error::throwCalcError(error::CalcErrorType::Domain,
                     "Duplicate option 'Joined' for ListPlot");
@@ -896,6 +935,8 @@ struct ParsedListPlot final {
     const mathematics::AngleSemantics& angles,
     std::size_t precisionBits = 64) {
     const expression::Symbol dummy{"__mmcal_listplot_parameter"};
+    if (symbolic::containsSymbol(expression, dummy))
+        return std::nullopt;
     const auto compiled = plot::compilePlotProgram(expression, dummy, builtins, mathematics);
     if (!compiled || !compiled.program)
         return std::nullopt;
@@ -942,15 +983,25 @@ struct PreparedListPlotGraphics final {
     const ParsedListPlot& request,
     const BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
-    const mathematics::AngleSemantics& angles) {
-    constexpr std::size_t precisionBits = 64;
+    const mathematics::AngleSemantics& fallbackAngles) {
+    const mathematics::AngleSemantics angles{request.capturedAngleUnit.value_or(fallbackAngles.defaultUnit())};
+    plot::PlotCoordinatePrecision precision;
+    for (const auto& [x, y] : request.points) {
+        precision.include(x, builtins);
+        precision.include(y, builtins);
+    }
+    const auto precisionBits = precision.bits(64);
     std::vector<std::pair<numeric::BigFloat, numeric::BigFloat>> points;
     points.reserve(request.points.size());
     for (const auto& [xExpression, yExpression] : request.points) {
         auto x = listPlotCoordinateValue(xExpression, builtins, mathematics, angles, precisionBits);
         auto y = listPlotCoordinateValue(yExpression, builtins, mathematics, angles, precisionBits);
         if (!x || !y)
-            return std::nullopt;
+            error::throwCalcError(error::CalcErrorType::Evaluation,
+                "ListPlot point " + std::to_string(points.size() + 1)
+                + (!x ? ", x coordinate " : ", y coordinate ")
+                + formatting::formatExpr(!x ? xExpression : yExpression)
+                + " could not be evaluated to a finite real number");
         points.emplace_back(std::move(*x), std::move(*y));
     }
 
@@ -1112,7 +1163,12 @@ struct ParsedCompositeDrawable final {
 
 // 異なる描画の種類で，全体の表示設定が暗黙に食い違わないようにする。
 // PlotRangeは直交座標のPlot用の設定とし，標本点の密度は曲線ごとに扱う。
-[[nodiscard]] bool validCompositeOptions(
+struct CompositeDisplayOptions final {
+    plot::PlotViewportMm viewport;
+    bool ticks = true;
+};
+
+[[nodiscard]] std::optional<CompositeDisplayOptions> compositeDisplayOptions(
     const ParsedCompositeDrawable& request,
     const BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
@@ -1133,12 +1189,19 @@ struct ParsedCompositeDrawable final {
         return true;
     };
     for (const auto& item : request.plots)
-        if (!merge(item.options.aspectRatio, item.options.ticks)) return false;
+        if (!merge(item.options.aspectRatio, item.options.ticks)) return std::nullopt;
     for (const auto& item : request.parametricPlots)
-        if (!merge(item.options.aspectRatio, item.options.ticks)) return false;
+        if (!merge(item.options.aspectRatio, item.options.ticks)) return std::nullopt;
     for (const auto& item : request.listPlots)
-        if (!merge(item.aspectRatio, item.ticks)) return false;
-    return !aspectRatio || listPlotPositiveDouble(*aspectRatio, builtins, mathematics, angles).has_value();
+        if (!merge(item.aspectRatio, item.ticks)) return std::nullopt;
+    CompositeDisplayOptions display;
+    display.ticks = ticks.value_or(true);
+    if (aspectRatio) {
+        const auto ratio = listPlotPositiveDouble(*aspectRatio, builtins, mathematics, angles);
+        if (!ratio) return std::nullopt;
+        display.viewport.heightMm = display.viewport.widthMm * *ratio;
+    }
+    return display;
 }
 
 [[nodiscard]] plot::CurveRangeEstimate1D transformAxisRange(
@@ -1213,7 +1276,8 @@ void remapCompositeScene(plot::PlotScene& scene,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const expression::Symbol& infinitySymbol) {
-    if (!validCompositeOptions(request, builtins, mathematics, angles))
+    const auto display = compositeDisplayOptions(request, builtins, mathematics, angles);
+    if (!display)
         return {plot::PlotPipelineStatus::InvalidOptions, std::nullopt};
 
     std::optional<plot::PlotPipelineOutput> plotOutput;
@@ -1262,23 +1326,8 @@ void remapCompositeScene(plot::PlotScene& scene,
         || (parametricOutput && parametricOutput->plotScene.curves.size() != request.parametricPlots.size()))
         return {plot::PlotPipelineStatus::SceneBuildFailed, std::nullopt};
 
-    // 最初の描画から表示領域を引き継ぐ既存の規則を保ち，範囲だけを合併する。
-    plot::PlotViewportMm viewport;
-    bool ticks = true;
-    switch (request.order.front().kind) {
-    case CompositeDrawableKind::Plot:
-        viewport = plotOutput->transform.viewport();
-        ticks = !plotOutput->axes.xAxis.majorTicks.empty() || !plotOutput->axes.yAxis.majorTicks.empty();
-        break;
-    case CompositeDrawableKind::ParametricPlot:
-        viewport = parametricOutput->transform.viewport();
-        ticks = !parametricOutput->axes.xAxis.majorTicks.empty() || !parametricOutput->axes.yAxis.majorTicks.empty();
-        break;
-    case CompositeDrawableKind::ListPlot:
-        viewport = listOutputs.front().viewport;
-        ticks = listOutputs.front().ticks;
-        break;
-    }
+    const auto& viewport = display->viewport;
+    const bool ticks = display->ticks;
 
     std::vector<plot::PlotSceneCurveId> plotIds(request.plots.size() + 1);
     std::vector<plot::PlotSceneCurveId> parametricIds(request.parametricPlots.size() + 1);
@@ -1470,11 +1519,72 @@ struct ExportGraphicsOptions final {
     return parsed;
 }
 
+[[nodiscard]] std::string pathUtf8(const std::filesystem::path& path) {
+    const auto bytes = path.u8string();
+    return {bytes.begin(), bytes.end()};
+}
+
+// 同じディレクトリで書込みと close を完了してから既存の出力を置き換える。
+void writeGraphicsFile(const std::filesystem::path& destination, std::string_view bytes) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto target = destination;
+    if (fs::is_symlink(fs::symlink_status(destination, ec))) {
+        target = fs::canonical(destination, ec);
+        if (ec)
+            error::throwCalcError(error::CalcErrorType::Evaluation, "Export could not resolve the output file");
+    }
+    const auto status = fs::status(target, ec);
+    if (!fs::status_known(status) || (fs::exists(status) && !fs::is_regular_file(status)))
+        error::throwCalcError(error::CalcErrorType::Evaluation, "Export requires a writable regular file");
+#ifndef _WIN32
+    // POSIX の rename はディレクトリの権限だけで読取り専用ファイルも置き換えられる。
+    if (fs::exists(status) && ::access(target.c_str(), W_OK) != 0)
+        error::throwCalcError(error::CalcErrorType::Evaluation, "Export could not open the output file");
+#endif
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    fs::path temporary;
+    std::FILE* file = nullptr;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        temporary = target.parent_path()
+            / (".mmcal-" + std::to_string(stamp) + "-" + std::to_string(attempt) + ".tmp");
+#ifdef _MSC_VER
+        const int openError = _wfopen_s(&file, temporary.c_str(), L"wbx");
+#elif defined(_WIN32)
+        file = _wfopen(temporary.c_str(), L"wbx");
+        const int openError = errno;
+#else
+        file = std::fopen(temporary.c_str(), "wbx");
+        const int openError = errno;
+#endif
+        if (file || openError != EEXIST)
+            break;
+    }
+    if (!file)
+        error::throwCalcError(error::CalcErrorType::Evaluation, "Export could not open the output file");
+
+    const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+    const bool closed = std::fclose(file) == 0;
+    ec.clear();
+#ifndef _WIN32
+    if (fs::exists(status))
+        fs::permissions(temporary, status.permissions() & fs::perms::all, ec);
+#endif
+    if (written && closed && !ec)
+        fs::rename(temporary, target, ec);
+    if (!written || !closed || ec) {
+        fs::remove(temporary, ec);
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            written && closed ? "Export could not replace the output file" : "Export could not write the output file");
+    }
+}
+
 [[nodiscard]] std::optional<ExportGraphicsTarget> exportGraphicsTarget(
     const std::filesystem::path& path,
     const std::optional<std::string>& explicitFormat) {
     if (!explicitFormat) {
-        const auto format = graphics::graphicsFormatFromExtension(path.extension().string());
+        const auto format = graphics::graphicsFormatFromExtension(pathUtf8(path.extension()));
         if (!format)
             return std::nullopt;
         return ExportGraphicsTarget{path, *format};
@@ -1485,7 +1595,7 @@ struct ExportGraphicsOptions final {
         return std::nullopt;
 
     std::filesystem::path outputPath = path;
-    const auto extensionFormat = graphics::graphicsFormatFromExtension(path.extension().string());
+    const auto extensionFormat = graphics::graphicsFormatFromExtension(pathUtf8(path.extension()));
     if (!extensionFormat || *extensionFormat != *format)
         outputPath += graphics::graphicsFormatExtension(*format);
     return ExportGraphicsTarget{std::move(outputPath), *format};
@@ -1563,9 +1673,10 @@ expression::Expr Evaluator::resolveHeldHistoryReferences(
         if (definition->id == BuiltinId::History)
             return resolveHeldHistoryReferences(evaluateHistory(call.arguments));
         if (definition->id == BuiltinId::OutputHistory)
-            return resolveHeldHistoryReferences(evaluateIndexedHistory(call.arguments, false));
+            return resolveHeldHistoryReferences(evaluateOutputHistory(call.arguments.front()));
         if (definition->id == BuiltinId::InputHistory) {
-            const expression::Expr input = evaluateIndexedHistory(call.arguments, true);
+            const auto number = inputHistoryNumber(evaluate(call.arguments.front()));
+            const auto& input = *context_->inputs[number - 1];
 
             // In[n]は保存入力を現在の環境で再評価する。外側のHoldを解除して
             // 入力全体を評価すると他の項まで副作用を受けるため，履歴参照だけを
@@ -1574,6 +1685,9 @@ expression::Expr Evaluator::resolveHeldHistoryReferences(
                 environment_, registry_, userFunctions_, symbolRegistry_, mathematics_, angleSemantics_};
             nested.setEvaluationLimits(limits_);
             nested.randomEngine_ = randomEngine_;
+            nested.replayedInputs_ = replayedInputs_;
+            nested.replayedInputs_.push_back(number);
+            nested.activeEvaluationDepth_ = activeEvaluationDepth_;
             expression::Expr evaluated = nested.evaluateMachine(input, nullptr, context_);
             randomEngine_ = nested.randomEngine_;
             return evaluated;
@@ -1591,6 +1705,25 @@ expression::Expr Evaluator::resolveHeldHistoryReferences(
     return changed
         ? expression::Expr::rebuildCall(call, std::move(arguments))
         : expression;
+}
+
+expression::Expr Evaluator::preparePlotExpression(
+    const expression::Expr& expression,
+    const expression::Symbol& variable) {
+    EvaluationBudget budget{limits_};
+    EvaluationBudgetScope scope{currentEvaluationBudget() ? currentEvaluationBudget() : &budget};
+    const bool previous = preparingPlotExpression_;
+    preparingPlotExpression_ = true;
+    try {
+        const std::array<expression::Symbol, 1> variables{variable};
+        auto result = materializeSafeHeldFrontends(expression, variables);
+        preparingPlotExpression_ = previous;
+        return result;
+    }
+    catch (...) {
+        preparingPlotExpression_ = previous;
+        throw;
+    }
 }
 
 expression::Expr Evaluator::materializeSafeHeldFrontends(
@@ -1633,6 +1766,16 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
         return evaluate(expression);
     if (expression.isCall()) {
         if (const BuiltinDefinition* definition = registry_.find(expression.asCall().head); definition) {
+            // Parent calculus may need this binder held while evaluating its body.
+            // Retain the renamed coordinate until the enclosing function has finished.
+            if (auto prepared = prepareUserFunctionBinder(expression, definition->id)) {
+                auto& names = activeUserFunctions_.back().heldBinderNames;
+                names.insert(names.end(), prepared->names.begin(), prepared->names.end());
+                return materializeSafeHeldFrontends(
+                    prepared->expression, evaluateCalculus, preserveIntegralForDerivative);
+            }
+            if (preparingPlotExpression_ && definition->id == BuiltinId::NumericalApproximation)
+                return evaluate(expression);
             if (evaluateCalculus && evaluation::isVectorCalculusBuiltin(definition->id))
                 return evaluate(expression);
 
@@ -1657,6 +1800,7 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
             }
             if (evaluateCalculus && definition->id == BuiltinId::Limit)
                 return evaluate(expression);
+            if (definition->id==BuiltinId::AreaBetween || definition->id==BuiltinId::RevolutionVolume || definition->id==BuiltinId::ArcLength || definition->id==BuiltinId::SurfaceOfRevolution) return evaluate(expression);
 
             // 外側の制御変数を保護したまま，明示的な有限列生成・適用・集計を評価する。
             // If/Casesのbranch選択は通常評価器へ任せ，非選択枝を先行評価しない。
@@ -1760,12 +1904,14 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
     // 保護して係数と明示的な有限列だけを具体化する。制御変数を配列ごと評価しない。
     if (!evaluateCalculus && definition && call.arguments.size() >= 2) {
         const bool derivative = definition->id == BuiltinId::Derivative;
+        const bool curveDerivative = isCurveDerivativeBuiltin(definition->id);
         const bool solver = definition->id == BuiltinId::Solve;
-        const bool calculus = derivative || solver
+        const bool calculus = derivative || curveDerivative || solver
             || definition->id == BuiltinId::SymbolicIntegral
             || definition->id == BuiltinId::Limit
             || definition->id == BuiltinId::Series
             || definition->id == BuiltinId::SeriesCoefficient
+            || definition->id == BuiltinId::SmoothQ
             || definition->id == BuiltinId::Residue;
         if (calculus) {
             std::vector<expression::Symbol> variables;
@@ -1782,7 +1928,7 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
                     addVariable(variableArray.element(i));
             }
             else {
-                const std::size_t end = derivative ? call.arguments.size() : 2;
+                const std::size_t end = derivative || curveDerivative ? call.arguments.size() : 2;
                 for (std::size_t i = 1; i < end; ++i)
                     addVariable(call.arguments[i]);
             }
@@ -1791,7 +1937,7 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
             for (std::size_t i = 1; i < resolved.size(); ++i) {
                 if (i == 1 && solver)
                     continue;
-                if ((i == 1 || derivative) && resolved[i].isArray()) {
+                if ((i == 1 || derivative || curveDerivative) && resolved[i].isArray()) {
                     const auto& spec = resolved[i].asArray();
                     if (spec.rank() == 1 && spec.size() > 0 && spec.element(0).isSymbol()) {
                         std::vector<expression::Expr> values{spec.element(0)};
@@ -1801,7 +1947,7 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
                         continue;
                     }
                 }
-                if (i == 1 || derivative)
+                if (i == 1 || derivative || curveDerivative)
                     continue;
                 resolved[i] = materializeSafeHeldFrontends(call.arguments[i], variables, false);
             }
@@ -1809,7 +1955,9 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
         }
     }
 
-    if (definition && definition->id == BuiltinId::SolutionValues)
+    if (definition && (definition->id == BuiltinId::SolutionValues
+        || (definition->id == BuiltinId::ArrayGet && call.arguments.size() >= 2
+            && call.arguments.size() <= 3 && call.arguments.back().isSymbol())))
         return evaluate(expression);
 
     if (definition && definition->id == BuiltinId::CharacteristicPolynomial
@@ -1821,7 +1969,9 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
     }
 
     // 未知の保持frontendには踏み込まず，その固有のscope・branch規則を維持する。
-    if (!definition || definition->argumentEvaluation != ArgumentEvaluation::All)
+    // Preserve N's precision request while resolving free coefficients inside it.
+    if (!definition || (definition->argumentEvaluation != ArgumentEvaluation::All
+        && definition->id != BuiltinId::NumericalApproximation))
         return expression;
 
     std::vector<expression::Expr> arguments;
@@ -1844,6 +1994,9 @@ expression::Expr Evaluator::materializeSafeHeldFrontends(
     case BuiltinId::Trace:
     case BuiltinId::VectorInner:
     case BuiltinId::VectorOuter:
+    case BuiltinId::VectorNorm:
+    case BuiltinId::VectorEuclidean:
+    case BuiltinId::VectorManhattan:
     case BuiltinId::Rows:
     case BuiltinId::Cols:
     case BuiltinId::Diag:
@@ -1950,6 +2103,34 @@ expression::Expr Evaluator::dispatchBuiltin(
     const BuiltinDefinition& definition,
     const expression::CallExpr& call,
     std::span<const expression::Expr> arguments) {
+    if (mathematics::relationKindForBuiltin(definition.id)) {
+        // A pole on each side can evaluate to the same undirected infinity.
+        // This supplies no pointwise equality, inequality, or ordering.
+        std::vector<const expression::Expr*> pending;
+        for (std::size_t i = 0; i < arguments.size(); ++i) {
+            if ((arguments[i].isSymbol() || arguments[i].isCall())
+                && (i >= call.arguments.size() || !isIndeterminate(call.arguments[i], symbolRegistry_)))
+                pending.push_back(&arguments[i]);
+        }
+        while (!pending.empty()) {
+            const auto* value = pending.back();
+            pending.pop_back();
+            if (isIndeterminate(*value, symbolRegistry_)
+                || infiniteValue(*value, registry_, symbolRegistry_) == InfiniteValue::Undirected) {
+                return predefinedValue(symbols::PredefinedSymbolId::Indeterminate, symbolRegistry_);
+            }
+            if (!value->isCall())
+                continue;
+            const auto& nested = value->asCall();
+            const auto* head = registry_.find(nested.head);
+            if (head && head->argumentEvaluation == ArgumentEvaluation::All
+                && propagatesIndeterminate(*head, mathematics_)) {
+                for (const auto& child : nested.arguments)
+                    if (child.isCall() || child.isSymbol())
+                        pending.push_back(&child);
+            }
+        }
+    }
     if (const auto exceptional = exceptionalArithmeticResult(
             definition, arguments, registry_, symbolRegistry_, mathematics_))
         return *exceptional;
@@ -1963,6 +2144,18 @@ expression::Expr Evaluator::dispatchBuiltin(
                     + " requires a rectangular dense array; the brace value remains unevaluated");
             return expression::Expr::rebuildCall(
                 call, std::vector<expression::Expr>{arguments.begin(), arguments.end()});
+        }
+        // 転置・形状取得・対角要素の抽出は任意の要素を扱える。
+        // 数値経路と記号経路の分岐前に，算術対象の引数だけを検査する。
+        const auto id = definition.id;
+        if (isVectorBuiltin(id) || (isMatrixBuiltin(id) && id != BuiltinId::Transpose
+                && id != BuiltinId::Rows && id != BuiltinId::Cols && id != BuiltinId::Diag)) {
+            auto data = arguments;
+            if (id == BuiltinId::VectorAngle)
+                data = arguments.first(2);
+            if (id == BuiltinId::CharacteristicPolynomial)
+                data = arguments.first(1);
+            builtins::detail::requireArithmeticData(data, definition.name(), registry_);
         }
     }
 
@@ -1981,14 +2174,135 @@ expression::Expr Evaluator::dispatchBuiltin(
         return builtins::evaluateNegate(arguments, registry_);
     case BuiltinId::Factorial:
         return builtins::evaluateFactorial(arguments, registry_);
+    case BuiltinId::ImplicitDerivative:
+    case BuiltinId::InverseDerivative:
+    case BuiltinId::ParametricDerivative: {
+        const bool implicit = definition.id == BuiltinId::ImplicitDerivative;
+        const std::size_t specification = implicit ? 2 : 1;
+        const bool hasAssumptions = arguments.size() == specification + 2;
+        expression::Symbol dependent, variable;
+        if (implicit) {
+            if (!arguments[1].isSymbol())
+                error::throwCalcError(error::CalcErrorType::Type,
+                    "implicitD expects a dependent symbol followed by a derivative specification");
+            dependent = arguments[1].asSymbol();
+        }
+        std::uint64_t order = 1;
+        const auto& spec = arguments[specification];
+        if (spec.isSymbol()) variable = spec.asSymbol();
+        else if (spec.isArray() && spec.asArray().rank() == 1 && spec.asArray().size() == 2
+            && spec.asArray().element(0).isSymbol()) {
+            variable = spec.asArray().element(0).asSymbol();
+            const auto value = evaluate(spec.asArray().element(1));
+            if (!value.isNumber() || !value.asNumber().isReal() || !value.asNumber().asReal().isInteger())
+                error::throwCalcError(error::CalcErrorType::Type,
+                    "curve derivative order must be an exact nonnegative integer");
+            const auto parsed = numeric::tryToUint64(value.asNumber().asReal().asInteger());
+            if (!parsed)
+                error::throwCalcError(error::CalcErrorType::Domain,
+                    "curve derivative order must be nonnegative and fit in uint64");
+            order = *parsed;
+        } else error::throwCalcError(error::CalcErrorType::Type,
+            "curve derivative specification must be a symbol or {symbol, nonnegative integer}");
+        if (implicit && dependent.sameIdentity(variable))
+            error::throwCalcError(error::CalcErrorType::Domain,
+                "implicitD requires distinct dependent and independent variables");
+        std::vector<expression::Symbol> variables{variable};
+        if (implicit) variables.push_back(dependent);
+        mathematics::AssumptionSet assumptions;
+        std::optional<expression::Expr> assumptionExpression;
+        if (hasAssumptions) {
+            assumptionExpression = materializeSafeHeldFrontends(
+                resolveHeldHistoryReferences(arguments.back()), variables, false);
+            assumptions = mathematics::parseAssumptions(*assumptionExpression, registry_, mathematics_);
+        }
+        std::vector<expression::Expr> frontendDomains;
+        struct RestoreCurveDerivativeDomains final {
+            std::vector<expression::Expr>*& destination;
+            std::vector<expression::Expr>* previous;
+            ~RestoreCurveDerivativeDomains() { destination = previous; }
+        } restoreDomains{derivativeDomainConditions_, derivativeDomainConditions_};
+        derivativeDomainConditions_ = &frontendDomains;
+        const expression::Expr prepared = materializeSafeHeldFrontends(
+            resolveHeldHistoryReferences(arguments[0]), variables, true, true);
+        const auto kind = implicit ? symbolic::CurveDerivativeKind::Implicit
+            : definition.id == BuiltinId::InverseDerivative ? symbolic::CurveDerivativeKind::Inverse
+            : symbolic::CurveDerivativeKind::Parametric;
+        const auto compute = [&](const expression::Expr& input) -> expression::Expr {
+            if (input.isBoolean() || input.isString() || input.isSolutionSet())
+                error::throwCalcError(error::CalcErrorType::Type,
+                    "curve differentiation expects a scalar mathematical expression or an implicit equality");
+            const auto derivative = symbolic::differentiateCurveExpression(input, dependent,
+                variable, order, kind, registry_, mathematics_, angleSemantics_, assumptions);
+            if (!derivative) {
+                auto heldArguments = std::vector<expression::Expr>{input};
+                if (implicit) heldArguments.push_back(expression::Expr{dependent});
+                heldArguments.push_back(expression::Expr::array({2}, {
+                    expression::Expr{variable}, expression::exact::rational(
+                        numeric::Rational{numeric::BigInt::fromUnsigned(order)})}));
+                if (assumptionExpression) heldArguments.push_back(*assumptionExpression);
+                emitWarning(std::string{definition.name()} + "::unevaluated",
+                    "curve differentiation requires supported derivatives and a regular branch; the request remains unevaluated");
+                return expression::Expr::call(definition.symbol, std::move(heldArguments));
+            }
+            std::vector<expression::Expr> conditions = frontendDomains;
+            for (const auto& predicate : derivative->conditions.predicates()) {
+                if (const auto* relation = std::get_if<mathematics::RelationPredicate>(&predicate))
+                    conditions.push_back(expression::Expr::call(
+                        registry_.symbol(mathematics::builtinForRelation(relation->relation)),
+                        {relation->lhs, relation->rhs}));
+                else {
+                    const auto& membership = std::get<mathematics::DomainPredicate>(predicate);
+                    auto id = symbols::PredefinedSymbolId::ComplexDomain;
+                    switch (membership.domain) {
+                    case mathematics::NumericDomain::Integer: id = symbols::PredefinedSymbolId::IntegerDomain; break;
+                    case mathematics::NumericDomain::Rational: id = symbols::PredefinedSymbolId::RationalDomain; break;
+                    case mathematics::NumericDomain::Real: id = symbols::PredefinedSymbolId::RealDomain; break;
+                    case mathematics::NumericDomain::Complex: break;
+                    case mathematics::NumericDomain::Unknown:
+                        error::throwCalcError(error::CalcErrorType::Internal,
+                            "curve derivative contains an unknown numeric domain");
+                    }
+                    conditions.push_back(expression::Expr::call(registry_.symbol(BuiltinId::Element),
+                        {membership.expression, predefinedValue(id, symbolRegistry_)}));
+                }
+            }
+            expression::Expr result = derivative->expression;
+            if (!conditions.empty()) {
+                auto condition = conditions.size() == 1 ? conditions.front()
+                    : expression::Expr::call(registry_.symbol(BuiltinId::LogicalAnd), std::move(conditions));
+                result = symbolic::detail::makeCases(registry_, {
+                    symbolic::detail::makeCaseBranch(registry_, std::move(result), std::move(condition))});
+                result = simplification::Simplifier{}.simplify(result,
+                    simplification::SimplificationContext{registry_, mathematics_, angleSemantics_});
+            }
+            return result;
+        };
+        if (kind == symbolic::CurveDerivativeKind::Parametric) {
+            if ((!prepared.isArray() && !prepared.isList())
+                || expression::braceChildren(prepared).size() != 2)
+                error::throwCalcError(error::CalcErrorType::Type,
+                    "parametricD expects a pair {X(parameter),Y(parameter)}");
+            for (const auto& coordinate : expression::braceChildren(prepared))
+                if (coordinate.isArray() || coordinate.isList() || coordinate.isBoolean()
+                    || coordinate.isString() || coordinate.isSolutionSet())
+                    error::throwCalcError(error::CalcErrorType::Type,
+                        "parametricD coordinates must be scalar mathematical expressions");
+            return compute(prepared);
+        }
+        return expression::transformBraceLeaves(prepared, compute);
+    }
     case BuiltinId::Derivative: {
         if (arguments.size() < 2)
             error::throwCalcError(error::CalcErrorType::Type,
                 "D expects an expression followed by one or more derivative specifications");
 
+        const bool hasAssumptions = arguments.size() >= 3
+            && mathematics::isAssumptionExpression(arguments.back(), registry_);
+        const std::size_t specificationEnd = arguments.size() - (hasAssumptions ? 1 : 0);
         std::vector<expression::Symbol> derivativeVariables;
         derivativeVariables.reserve(arguments.size() - 1);
-        for (std::size_t i = 1; i < arguments.size(); ++i) {
+        for (std::size_t i = 1; i < specificationEnd; ++i) {
             if (arguments[i].isSymbol())
                 derivativeVariables.push_back(arguments[i].asSymbol());
             else if (arguments[i].isArray()) {
@@ -1996,6 +2310,17 @@ expression::Expr Evaluator::dispatchBuiltin(
                 if (spec.rank() == 1 && spec.size() == 2 && spec.element(0).isSymbol())
                     derivativeVariables.push_back(spec.element(0).asSymbol());
             }
+        }
+
+        std::optional<expression::Expr> assumptionExpression;
+        mathematics::AssumptionSet assumptions;
+        if (hasAssumptions) {
+            assumptionExpression = materializeSafeHeldFrontends(
+                resolveHeldHistoryReferences(arguments.back()), derivativeVariables, false);
+            assumptions = mathematics::parseAssumptions(*assumptionExpression, registry_, mathematics_);
+            for (const auto& variable : derivativeVariables)
+                assumptions = symbolic::differentiationAssumptions(
+                    assumptions, variable, registry_, mathematics_);
         }
 
         // DはHoldAllだが，明示的なIn/Out/%参照はhistory snapshotとして先に解決する。
@@ -2006,11 +2331,16 @@ expression::Expr Evaluator::dispatchBuiltin(
             ~RestoreDerivativeDomains() { destination = previous; }
         } restoreDomains{derivativeDomainConditions_, derivativeDomainConditions_};
         derivativeDomainConditions_ = &domainConditions;
+        struct RestoreIntegralAssumptions final {
+            const mathematics::AssumptionSet* previous;
+            ~RestoreIntegralAssumptions() {derivativeIntegralAssumptions=previous;}
+        } restoreIntegralAssumptions{derivativeIntegralAssumptions};
+        derivativeIntegralAssumptions=&assumptions;
         expression::Expr result = resolveHeldHistoryReferences(arguments[0]);
         // 外側Dの変数は内側limit/integrateの点・境界でも自由記号として扱う。
         // これを保護しないと y:=5 の下で D[limit[...,x,y],y] が5を取り込む。
         result = materializeSafeHeldFrontends(result, derivativeVariables, true, true);
-        for (std::size_t i = 1; i < arguments.size(); ++i) {
+        for (std::size_t i = 1; i < specificationEnd; ++i) {
             expression::Symbol variable;
             std::uint64_t order = 1;
             if (arguments[i].isSymbol()) {
@@ -2040,6 +2370,20 @@ expression::Expr Evaluator::dispatchBuiltin(
                     "D derivative specification must be a symbol or {symbol, nonnegative integer}");
             }
 
+            if (order>0 && activeIntervalProofWindow) {
+                const auto& window=*activeIntervalProofWindow;
+                const auto request=expression::Expr::call(definition.symbol,{result,expression::Expr{variable}});
+                if (!symbolic::realCalculusAssumptionsOnInterval(assumptions,window.variable,window.lower,window.upper,
+                        registry_,mathematics_,angleSemantics_,window.assumptions)
+                    || !symbolic::realCalculusFrontendsDefined(request,window.variable,window.lower,window.upper,
+                        registry_,mathematics_,angleSemantics_,window.assumptions)) {
+                    // 有限和・user functionの内側も，形式的なDを存在証明へ昇格しない。
+                    std::vector<expression::Expr> held{result};
+                    held.insert(held.end(),arguments.begin()+static_cast<std::ptrdiff_t>(i),arguments.end());
+                    return expression::Expr::call(definition.symbol,std::move(held));
+                }
+            }
+
             if (order > 1) {
                 if (auto knownRepeated = symbolic::differentiateKnownRepeatedExpression(
                         result, variable, order, registry_, mathematics_, angleSemantics_)) {
@@ -2054,15 +2398,21 @@ expression::Expr Evaluator::dispatchBuiltin(
                 const bool constantContainer = (result.isArray() || result.isList())
                     && !symbolic::containsSymbol(result, variable);
                 result = symbolic::differentiateExpression(
-                    result, variable, registry_, mathematics_, angleSemantics_);
+                    result, variable, registry_, mathematics_, angleSemantics_, assumptions);
                 if (result.isArray() || result.isList()) {
-                    const auto assumptions = domainConditions.empty() ? mathematics::AssumptionSet{}
-                        : mathematics::parseAssumptions(
+                    auto guardedAssumptions = assumptions;
+                    if (!domainConditions.empty()) {
+                        const auto restrictions = mathematics::parseAssumptions(
                             expression::Expr::array({domainConditions.size()}, domainConditions),
                             registry_, mathematics_);
+                        for (const auto& predicate : restrictions.predicates())
+                            guardedAssumptions.add(predicate);
+                    }
                     const simplification::SimplificationContext guardedContext{
-                        registry_, mathematics_, angleSemantics_, assumptions};
+                        registry_, mathematics_, angleSemantics_, guardedAssumptions};
                     result = expression::transformBraceLeaves(result, [&](const expression::Expr& leaf) {
+                        if (containsBuiltinCall(leaf, registry_.symbol(BuiltinId::Derivative)))
+                            return leaf;
                         const auto normalized = symbolic::normalizeRationalExpression(
                             leaf, variable, registry_, mathematics_, angleSemantics_);
                         return simplification::Simplifier{}.simplify(
@@ -2081,6 +2431,40 @@ expression::Expr Evaluator::dispatchBuiltin(
             }
         }
 
+        // 保持した微分を保存・再評価しても，呼出時の明示的な仮定を失わない。
+        if (assumptionExpression && containsBuiltinCall(result, registry_.symbol(BuiltinId::Derivative))) {
+            const auto retain = [&](auto&& self, const expression::Expr& node,
+                std::size_t depth) -> expression::Expr {
+                if (auto* budget = currentEvaluationBudget())
+                    budget->checkDepth(depth);
+                consumeEvaluationBudget(EvaluationResource::EvaluationStep);
+                if (node.isArray() || node.isList())
+                    return expression::transformBraceLeaves(node, [&](const expression::Expr& child) {
+                        return self(self, child, depth + 1);
+                    }, depth);
+                if (!node.isCall())
+                    return node;
+                const auto& source = node.asCall();
+                if (registry_.isCallTo(node, BuiltinId::Derivative)) {
+                    auto values = source.arguments;
+                    if (values.size() >= 2
+                        && !mathematics::isAssumptionExpression(values.back(), registry_))
+                        values.push_back(*assumptionExpression);
+                    // 保持したDの内部にある別の束縛式へ，外側の仮定を配らない。
+                    return expression::Expr::rebuildCall(source, std::move(values));
+                }
+                const auto* held = registry_.find(source.head);
+                if (held && (held->argumentEvaluation != ArgumentEvaluation::All
+                        || held->id == BuiltinId::Sum || held->id == BuiltinId::Product)
+                    && held->id != BuiltinId::Cases && held->id != BuiltinId::CaseBranch)
+                    return node;
+                std::vector<expression::Expr> values;
+                for (const auto& argument : source.arguments)
+                    values.push_back(self(self, argument, depth + 1));
+                return expression::Expr::rebuildCall(source, std::move(values));
+            };
+            result = retain(retain, result, activeEvaluationDepth_ + 1);
+        }
         if (containsBuiltinCall(result, registry_.symbol(BuiltinId::Derivative)))
             emitWarning("D::unevaluated",
                 "D could not fully evaluate the derivative; unevaluated D[...] remains");
@@ -2101,6 +2485,10 @@ expression::Expr Evaluator::dispatchBuiltin(
         mathematics::AssumptionSet assumptions;
         if (arguments.size() == 3)
             assumptions = mathematics::parseAssumptions(arguments[2], registry_, mathematics_);
+
+        if (derivativeIntegralAssumptions)
+            for (const auto& predicate:derivativeIntegralAssumptions->predicates())
+                assumptions.add(predicate);
 
         std::vector<expression::Symbol> integrationVariables;
         if (arguments[1].isSymbol())
@@ -2236,8 +2624,10 @@ expression::Expr Evaluator::dispatchBuiltin(
             error::throwCalcError(error::CalcErrorType::Internal,
                 "Limit exceptional symbols are not registered");
         const std::array<expression::Symbol, 1> limitVariables{variable};
-        expression::Expr held = materializeSafeHeldFrontends(
-            resolveHeldHistoryReferences(arguments[0]), limitVariables, false);
+        const auto original=resolveHeldHistoryReferences(arguments[0]);
+        if (point->isSymbol() && point->asSymbol().sameIdentity(infinity->symbol))
+            if (const auto riemann=symbolic::tryRiemannSumLimit(original,variable,registry_,mathematics_,angleSemantics_,infinity->symbol)) return *riemann;
+        expression::Expr held = materializeSafeHeldFrontends(original, limitVariables, false);
         expression::Expr result = symbolic::limitExpression(
             held, variable, *point, direction,
             registry_, mathematics_, angleSemantics_, infinity->symbol, {},
@@ -2272,6 +2662,193 @@ expression::Expr Evaluator::dispatchBuiltin(
             emitWarning("limit::unevaluated",
                 "limit could not prove the requested limit; unevaluated limit[...] remains");
         return result;
+    }
+    case BuiltinId::AreaBetween:
+    case BuiltinId::RevolutionVolume:
+    case BuiltinId::ArcLength:
+    case BuiltinId::SurfaceOfRevolution: {
+        using expression::Expr;using expression::exact::integer;
+        const bool hasAssumptions=arguments.size()>=3 && mathematics::isAssumptionExpression(arguments.back(),registry_);
+        const std::size_t count=arguments.size()-(hasAssumptions ? 1:0);
+        const bool twoCurves=definition.id==BuiltinId::AreaBetween || definition.id==BuiltinId::RevolutionVolume;
+        if (count<2 || count>(twoCurves ? 3u:2u)) error::throwCalcError(error::CalcErrorType::Type,std::string{definition.name()}+" expects a curve and {variable, lower, upper}, with an optional second curve for areaBetween/revolutionVolume");
+        const auto& specExpression=arguments[count-1];
+        if (!specExpression.isArray() || specExpression.asArray().rank()!=1 || specExpression.asArray().size()!=3 || !specExpression.asArray().element(0).isSymbol()) error::throwCalcError(error::CalcErrorType::Type,std::string{definition.name()}+" iterator must be {symbol, lower, upper}");
+        const auto& spec=specExpression.asArray();const auto variable=spec.element(0).asSymbol();const std::array<expression::Symbol,1> variables{variable};
+        Expr lower=materializeSafeHeldFrontends(resolveHeldHistoryReferences(spec.element(1)),variables,true);
+        Expr upper=materializeSafeHeldFrontends(resolveHeldHistoryReferences(spec.element(2)),variables,true);
+        mathematics::AssumptionSet assumptions;std::optional<Expr> assumptionExpression;
+        if (hasAssumptions) {assumptionExpression=materializeSafeHeldFrontends(resolveHeldHistoryReferences(arguments.back()),variables,false);assumptions=mathematics::parseAssumptions(*assumptionExpression,registry_,mathematics_);}
+        std::vector<Expr> curves;
+        for (std::size_t i=0;i<count-1;++i) curves.push_back(materializeSafeHeldFrontends(resolveHeldHistoryReferences(arguments[i]),variables,false));
+        for (const auto& curve:curves) {
+            if (twoCurves && (curve.isArray() || curve.isList())) error::throwCalcError(error::CalcErrorType::Type,"areaBetween and revolutionVolume require scalar curves");
+            if (!twoCurves && curve.isArray()) {
+                const auto& array=curve.asArray();
+                if (array.rank()!=1 || array.size()<2 || array.size()>16 || (definition.id==BuiltinId::SurfaceOfRevolution && array.size()!=2)) error::throwCalcError(error::CalcErrorType::Type,"parametric arcLength requires 2 through 16 coordinates; surfaceOfRevolution requires {horizontal, radius}");
+            } else if (!twoCurves && curve.isList()) error::throwCalcError(error::CalcErrorType::Type,"geometric coordinates must be a rectangular rank-1 array");
+        }
+        const auto retain=[&]()->Expr {
+            auto held=curves;held.push_back(Expr::array({3},{Expr{variable},lower,upper}));if (assumptionExpression) held.push_back(*assumptionExpression);
+            emitWarning(std::string{definition.name()}+"::unevaluated","geometric calculus could not prove the required real domain, regularity, or radius order; the call remains unevaluated");return Expr::call(definition.symbol,std::move(held));
+        };
+        const mathematics::KnowledgeContext knowledge{registry_,mathematics_,assumptions};
+        if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Equal,lower,upper))==mathematics::TruthValue::True) {
+            for (const auto& predicate:assumptions.predicates()) {
+                if (const auto* order=std::get_if<mathematics::RelationPredicate>(&predicate)) {if (symbolic::containsSymbol(order->lhs,variable) || symbolic::containsSymbol(order->rhs,variable)) return retain();}
+                else {const auto& membership=std::get<mathematics::DomainPredicate>(predicate);if (symbolic::containsSymbol(membership.expression,variable) && !(membership.expression==Expr{variable} && (membership.domain==mathematics::NumericDomain::Real || membership.domain==mathematics::NumericDomain::Complex))) return retain();}
+            }
+            std::vector<Expr> pointCurves;
+            for (const auto& curve:curves) {
+                std::vector<Expr> values;
+                if (curve.isArray()) for (std::size_t j=0;j<curve.asArray().size();++j) values.push_back(curve.asArray().element(j));else values.push_back(curve);
+                for (const auto& value:values) {
+                    if (symbolic::realRegularityAt(value,variable,lower,registry_,mathematics_,angleSemantics_,assumptions).orders[0]!=mathematics::TruthValue::True) return retain();
+                    const auto point=simplification::Simplifier{}.simplify(symbolic::substituteSymbol(value,variable,lower),simplification::SimplificationContext{registry_,mathematics_,angleSemantics_,assumptions});
+                    if (!knowledge.facts(point).isProvablyReal()) return retain();
+                    pointCurves.push_back(point);
+                }
+            }
+            if (definition.id==BuiltinId::RevolutionVolume && pointCurves.size()==2
+                && (knowledge.prove(mathematics::relation(mathematics::RelationKind::GreaterEqual,pointCurves[1],integer(0)))!=mathematics::TruthValue::True
+                    || knowledge.prove(mathematics::relation(mathematics::RelationKind::GreaterEqual,pointCurves[0],pointCurves[1]))!=mathematics::TruthValue::True)) return retain();
+            return integer(0);
+        }
+        if (knowledge.prove(mathematics::relation(mathematics::RelationKind::Greater,lower,upper))==mathematics::TruthValue::True) std::swap(lower,upper);
+        if (knowledge.prove(mathematics::relation(mathematics::RelationKind::LessEqual,lower,upper))!=mathematics::TruthValue::True) return retain();
+        if (!symbolic::realCalculusAssumptionsOnInterval({},variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)) return retain();
+        auto context=simplification::SimplificationContext{registry_,mathematics_,angleSemantics_,assumptions};
+        const auto op=[&](BuiltinId id,std::vector<Expr> values)->Expr {return simplification::Simplifier{}.simplify(Expr::call(registry_.symbol(id),std::move(values)),context);};
+        const auto realCurve=[&](const Expr& value,bool differentiable)->bool {
+            if (!symbolic::realCalculusFrontendsDefined(value,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)
+                || !(differentiable ? symbolic::realIntegralBounds(value,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions).has_value():symbolic::realRiemannIntegrable(value,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions))) return false;
+            return !differentiable || symbolic::realRegularityOnInterval(value,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions).orders[1]==mathematics::TruthValue::True;
+        };
+        Expr integrand=integer(0),factor=integer(1);const Expr pi{mathematics_.findConstant(mathematics::ConstantId::Pi)->symbol};
+        if (twoCurves) {
+            for (const auto& value:curves) if (!realCurve(value,false)) return retain();
+            if (definition.id==BuiltinId::AreaBetween) integrand=op(BuiltinId::Abs,{op(BuiltinId::Subtract,{curves[0],curves.size()==2 ? curves[1]:integer(0)})});
+            else {
+                if (curves.size()==2) {
+                    const auto required=Expr::call(registry_.symbol(BuiltinId::LogicalAnd),{Expr::call(registry_.symbol(BuiltinId::GreaterEqual),{curves[1],integer(0)}),Expr::call(registry_.symbol(BuiltinId::GreaterEqual),{curves[0],curves[1]})});
+                    if (symbolic::proveRealIntervalRelation(required,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)!=mathematics::TruthValue::True) return retain();
+                }
+                integrand=op(BuiltinId::Subtract,{op(BuiltinId::Power,{curves[0],integer(2)}),curves.size()==2 ? op(BuiltinId::Power,{curves[1],integer(2)}):integer(0)});factor=pi;
+            }
+        } else {
+            std::vector<Expr> coordinates;
+            if (curves[0].isArray()) {const auto& array=curves[0].asArray();for (std::size_t i=0;i<array.size();++i) coordinates.push_back(array.element(i));}
+            else coordinates={Expr{variable},curves[0]};
+            std::vector<Expr> squares;
+            for (const auto& coordinate:coordinates) {
+                if (!realCurve(coordinate,true)) return retain();
+                auto derivativeAssumptions=assumptions;
+                derivativeAssumptions.add(mathematics::elementOf(Expr{variable},mathematics::NumericDomain::Real));
+                derivativeAssumptions.add(mathematics::relation(mathematics::RelationKind::GreaterEqual,Expr{variable},lower));
+                derivativeAssumptions.add(mathematics::relation(mathematics::RelationKind::LessEqual,Expr{variable},upper));
+                const auto derivative=symbolic::differentiateExpression(coordinate,variable,registry_,mathematics_,angleSemantics_,derivativeAssumptions);squares.push_back(op(BuiltinId::Power,{derivative,integer(2)}));
+            }
+            Expr speedSquared=op(BuiltinId::Add,std::move(squares));std::optional<Expr> trigArgument;
+            const auto findArgument=[&](auto&& self,const Expr& value,std::size_t depth)->void {
+                if (depth>24 || !value.isCall() || trigArgument) return;
+                if ((registry_.isCallTo(value,BuiltinId::Sin) || registry_.isCallTo(value,BuiltinId::Cos)) && value.asCall().arguments.size()==1) {trigArgument=value.asCall().arguments[0];return;}
+                for (const auto& arg:value.asCall().arguments) self(self,arg,depth+1);
+            };
+            findArgument(findArgument,speedSquared,0);
+            if (trigArgument) {
+                const expression::Symbol atom{"$ArcCos"};
+                if (!symbolic::containsSymbol(speedSquared,atom)) {
+                    const auto mask=[&](auto&& self,const Expr& value,std::size_t depth)->Expr {
+                        if (depth>24 || !value.isCall()) return value;
+                        const auto& args=value.asCall().arguments;
+                        if (registry_.isCallTo(value,BuiltinId::Cos) && args.size()==1 && args[0]==*trigArgument) return Expr{atom};
+                        if (registry_.isCallTo(value,BuiltinId::Power) && args.size()==2 && args[1]==integer(2) && registry_.isCallTo(args[0],BuiltinId::Sin) && args[0].asCall().arguments.size()==1 && args[0].asCall().arguments[0]==*trigArgument) return op(BuiltinId::Subtract,{integer(1),op(BuiltinId::Power,{Expr{atom},integer(2)})});
+                        auto parts=args;for (auto& part:parts) part=self(self,part,depth+1);return Expr::rebuildCall(value.asCall(),std::move(parts));
+                    };
+                    if (const auto polynomial=symbolic::toExpressionPolynomial(mask(mask,speedSquared,0),atom,registry_,mathematics_,angleSemantics_,{16,256})) {
+                        std::vector<Expr> terms;
+                        for (std::size_t j=0;j<=polynomial->degree();++j) if (!expression::exact::isZero(polynomial->coefficient(j))) terms.push_back(op(BuiltinId::Multiply,{polynomial->coefficient(j),j==0 ? integer(1):op(BuiltinId::Power,{Expr::call(registry_.symbol(BuiltinId::Cos),{*trigArgument}),integer(static_cast<std::int64_t>(j))})}));
+                        speedSquared=op(BuiltinId::Add,std::move(terms));
+                    }
+                }
+            }
+            integrand=op(BuiltinId::Sqrt,{speedSquared});
+            if (definition.id==BuiltinId::SurfaceOfRevolution) {integrand=op(BuiltinId::Multiply,{op(BuiltinId::Abs,{coordinates[1]}),integrand});factor=op(BuiltinId::Multiply,{integer(2),pi});}
+        }
+        const auto* infinity=symbolRegistry_.find("Infinity");if (!infinity) error::throwCalcError(error::CalcErrorType::Internal,"Infinity is not registered");
+        const auto integral=symbolic::integrateExpression(integrand,variable,lower,upper,registry_,mathematics_,angleSemantics_,infinity->symbol,assumptions);
+        if (containsBuiltinCall(integral,registry_.symbol(BuiltinId::SymbolicIntegral))) emitWarning(std::string{definition.name()}+"::unevaluated","the geometric integral was constructed but the symbolic integrator retained an unevaluated component");
+        return op(BuiltinId::Multiply,{factor,integral});
+    }
+    case BuiltinId::Prove:
+    case BuiltinId::IntegralBounds: {
+        if (!arguments[1].isArray() || arguments[1].asArray().rank()!=1
+            || arguments[1].asArray().size()!=3 || !arguments[1].asArray().element(0).isSymbol())
+            error::throwCalcError(error::CalcErrorType::Type,
+                std::string{definition.name()}+" expects a scalar expression and {symbol, lower, upper}");
+        const auto& spec=arguments[1].asArray();const auto variable=spec.element(0).asSymbol();
+        const std::vector<expression::Symbol> variables{variable};
+        const auto lower=materializeSafeHeldFrontends(resolveHeldHistoryReferences(spec.element(1)),variables,true);
+        const auto upper=materializeSafeHeldFrontends(resolveHeldHistoryReferences(spec.element(2)),variables,true);
+        std::optional<expression::Expr> assumptionExpression;mathematics::AssumptionSet assumptions;
+        if (arguments.size()==3) {
+            assumptionExpression=materializeSafeHeldFrontends(resolveHeldHistoryReferences(arguments[2]),variables,false);
+            assumptions=mathematics::parseAssumptions(*assumptionExpression,registry_,mathematics_);
+        }
+        const IntervalProofWindow window{variable,lower,upper,assumptions};
+        struct RestoreProofWindow final {
+            const IntervalProofWindow* previous;
+            ~RestoreProofWindow(){activeIntervalProofWindow=previous;}
+        } restoreProofWindow{activeIntervalProofWindow};
+        activeIntervalProofWindow=&window;
+        const auto heldPrepared=materializeSafeHeldFrontends(resolveHeldHistoryReferences(arguments[0]),variables,false);
+        if (definition.id==BuiltinId::Prove) {
+            const auto result=symbolic::proveRealIntervalRelation(heldPrepared,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions);
+            if (result!=mathematics::TruthValue::Unknown) return expression::Expr{result==mathematics::TruthValue::True};
+        } else if (const auto result=symbolic::realIntegralBounds(heldPrepared,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)) {
+            return expression::Expr::array({2},{(*result)[0],(*result)[1]});
+        }
+        const auto prepared=symbolic::realCalculusFrontendsDefined(heldPrepared,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)
+            ? materializeSafeHeldFrontends(heldPrepared,variables,true):heldPrepared;
+        if (definition.id==BuiltinId::Prove) {
+            const auto result=symbolic::proveRealIntervalRelation(prepared,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions);
+            if (result!=mathematics::TruthValue::Unknown) return expression::Expr{result==mathematics::TruthValue::True};
+        } else if (const auto result=symbolic::realIntegralBounds(prepared,variable,lower,upper,registry_,mathematics_,angleSemantics_,assumptions)) {
+            return expression::Expr::array({2},{(*result)[0],(*result)[1]});
+        }
+        std::vector<expression::Expr> held{prepared,expression::Expr::array({3},{expression::Expr{variable},lower,upper})};
+        if (assumptionExpression) held.push_back(*assumptionExpression);
+        return expression::Expr::call(definition.symbol,std::move(held));
+    }
+    case BuiltinId::SmoothQ: {
+        if (arguments.size() < 3 || arguments.size() > 4 || !arguments[1].isArray())
+            error::throwCalcError(error::CalcErrorType::Type,
+                "smoothQ expects smoothQ[expression, {x, point} or {x, lower, upper}, order] with optional assumptions");
+        const auto& spec = arguments[1].asArray();
+        if (spec.rank()!=1 || (spec.size()!=2 && spec.size()!=3) || !spec.element(0).isSymbol())
+            error::throwCalcError(error::CalcErrorType::Type,
+                "smoothQ specification must be {variable, point} or {variable, lower, upper}");
+        const auto orderExpression = evaluate(arguments[2]);
+        if (!orderExpression.isNumber() || !orderExpression.asNumber().isReal()
+            || !orderExpression.asNumber().asReal().isInteger())
+            error::throwCalcError(error::CalcErrorType::Type,"smoothQ order must be an integer from 0 to 2");
+        const auto order = numeric::tryToUint64(orderExpression.asNumber().asReal().asInteger());
+        if (!order || *order>2)
+            error::throwCalcError(error::CalcErrorType::Domain,"smoothQ currently supports orders 0, 1 and 2");
+        const std::array<expression::Symbol,1> variables{spec.element(0).asSymbol()};
+        mathematics::AssumptionSet assumptions;
+        if (arguments.size()==4) assumptions=mathematics::parseAssumptions(
+            materializeSafeHeldFrontends(arguments[3],variables,false),registry_,mathematics_);
+        const auto lower = evaluate(spec.element(1));
+        const auto upper = spec.size()==3 ? evaluate(spec.element(2)) : lower;
+        const auto source = materializeSafeHeldFrontends(resolveHeldHistoryReferences(arguments[0]),variables,false);
+        const auto result = spec.size()==2
+            ? symbolic::realRegularityAt(source,variables[0],lower,registry_,mathematics_,angleSemantics_,assumptions)
+            : symbolic::realRegularityOnInterval(source,variables[0],lower,upper,registry_,mathematics_,angleSemantics_,assumptions);
+        if (result.orders[*order]==mathematics::TruthValue::True) return expression::Expr{true};
+        if (result.orders[*order]==mathematics::TruthValue::False) return expression::Expr{false};
+        return expression::Expr::call(registry_.symbol(BuiltinId::SmoothQ),
+            std::vector<expression::Expr>{arguments.begin(),arguments.end()});
     }
     case BuiltinId::Series: {
         if (arguments.size() < 2 || arguments.size() > 3)
@@ -2434,11 +3011,23 @@ expression::Expr Evaluator::dispatchBuiltin(
         return expression::Expr::call(registry_.symbol(definition.id),
             std::vector<expression::Expr>{arguments.begin(), arguments.end()});
     }
+    case BuiltinId::InputForm:
+        return solver::solutionInputForm(arguments.front(), registry_);
+    case BuiltinId::SolutionSet:
+        return solver::readSolutionSet(arguments, registry_, mathematics_, angleSemantics_);
+    case BuiltinId::ArrayGet:
     case BuiltinId::SolutionValues: {
-        expression::Expr result = builtins::evaluateSolutionValues(arguments, registry_);
-        if (registry_.isCallTo(result, BuiltinId::SolutionValues))
-            emitWarning("solutionValues::notFinite",
-                "solutionValues requires unconditional finite isolated solutions; conditions, free parameters and unresolved branches remain in the original result");
+        const bool at = definition.id == BuiltinId::ArrayGet;
+        expression::Expr result = at ? builtins::evaluateArrayGet(arguments, registry_)
+            : builtins::evaluateSolutionValues(arguments, registry_);
+        if (arguments.front().isSolutionSet() && registry_.isCallTo(result, definition.id)) {
+            std::string message = registry_.symbol(definition.id).name()
+                + " requires unconditional finite isolated solutions; inspect the original solution set";
+            const auto& solutions = arguments.front().asSolutionSet();
+            if (!solutions.branches().empty() || !solutions.cases().empty())
+                message += " with at[" + formatting::formatExpr(call.arguments.front()) + ",0] to see its first branch and conditions";
+            emitWarning(at ? "at::notFinite" : "solutionValues::notFinite", std::move(message));
+        }
         return result;
     }
     case BuiltinId::SeriesData: {
@@ -2447,7 +3036,8 @@ expression::Expr Evaluator::dispatchBuiltin(
             std::vector<expression::Expr>{arguments.begin(), arguments.end()});
         if (!symbolic::parseSeriesData(value, registry_))
             error::throwCalcError(error::CalcErrorType::Type,
-                "seriesData expects six arguments, optionally followed by logarithmic coefficient layers");
+                "seriesData expects a variable, a finite center independent of that variable or Infinity, "
+                "coefficients, minimum exponent, order, denominator and optional logarithmic layers");
         return value;
     }
     case BuiltinId::Normal: {
@@ -2491,7 +3081,7 @@ expression::Expr Evaluator::dispatchBuiltin(
 
         if (registry_.isCallTo(arguments.front(), BuiltinId::Show)) {
             if (const auto composite = parseCompositeDrawable(arguments.front(), registry_)) {
-                if (!validCompositeOptions(*composite, registry_, mathematics_, angleSemantics_))
+                if (!compositeDisplayOptions(*composite, registry_, mathematics_, angleSemantics_))
                     throwPlotPipelineFailure(plot::PlotPipelineStatus::InvalidOptions,
                         "toNormal received conflicting Show options");
                 std::vector<expression::Expr> plotCoordinates;
@@ -2855,9 +3445,23 @@ expression::Expr Evaluator::dispatchBuiltin(
         return result;
     }
     case BuiltinId::NumericDerivative:
-        return builtins::evaluateNumericDerivative(arguments, registry_, mathematics_, angleSemantics_);
-    case BuiltinId::NumericIntegral:
-        return builtins::evaluateNumericIntegral(arguments, registry_, mathematics_, angleSemantics_);
+    case BuiltinId::NumericIntegral: {
+        const bool derivative = definition.id == BuiltinId::NumericDerivative;
+        std::vector<expression::Symbol> variables;
+        if (derivative && arguments[1].isSymbol())
+            variables.push_back(arguments[1].asSymbol());
+        else if (!derivative) {
+            if (const auto iterator = parseRangeIteratorSpec(arguments[1]))
+                variables.push_back(iterator->variable);
+        }
+        std::vector<expression::Expr> prepared(arguments.begin(), arguments.end());
+        if (!variables.empty())
+            prepared[0] = materializeSafeHeldFrontends(
+                resolveHeldHistoryReferences(arguments[0]), variables, true, derivative);
+        if (derivative)
+            return builtins::evaluateNumericDerivative(prepared, registry_, mathematics_, angleSemantics_);
+        return builtins::evaluateNumericIntegral(prepared, registry_, mathematics_, angleSemantics_);
+    }
     case BuiltinId::Cbrt:
         return builtins::evaluateCbrt(arguments, registry_, mathematics_);
     case BuiltinId::Hypot:
@@ -2949,8 +3553,6 @@ expression::Expr Evaluator::dispatchBuiltin(
         return builtins::evaluateArrayRank(arguments);
     case BuiltinId::Length:
         return builtins::evaluateLength(arguments);
-    case BuiltinId::ArrayGet:
-        return builtins::evaluateArrayGet(arguments, registry_);
     case BuiltinId::Reshape:
         return builtins::evaluateReshape(arguments);
     case BuiltinId::Identity:
@@ -3353,6 +3955,23 @@ expression::Expr Evaluator::dispatchBuiltin(
         }
         const expression::Expr materializedSolveInput = materializeSafeHeldFrontends(
             resolveHeldHistoryReferences(arguments[0]), variables);
+        solver::SolveConstraints sourceDomain;
+        const auto collectSourceDomain = [&](const expression::Expr& equation) {
+            const auto relation = solver::relationKindOf(equation, registry_);
+            if (relation && *relation != mathematics::RelationKind::Equal
+                && *relation != mathematics::RelationKind::NotEqual)
+                return; // Ordered inequalities already split intervals at poles.
+            const auto domain = mathematics::denominatorDomainConditions(equation, registry_, mathematics_);
+            for (const auto& guard : domain.predicates())
+                sourceDomain.assumptions.add(guard);
+        };
+        if (materializedSolveInput.isArray()) {
+            const auto& equations = materializedSolveInput.asArray();
+            for (std::size_t i = 0; i < equations.size(); ++i)
+                collectSourceDomain(equations.element(i));
+        } else {
+            collectSourceDomain(materializedSolveInput);
+        }
         const expression::Expr solveInput = solver::normalizeForSolve(
             materializedSolveInput, registry_, mathematics_, angleSemantics_, normalizationAssumptions);
 
@@ -3393,7 +4012,7 @@ expression::Expr Evaluator::dispatchBuiltin(
             if (!realSolveDomain) {
                 if (auto complexTranscendental = solver::solveComplexTranscendentalRelation(
                         relation, variables.front(), registry_, mathematics_,
-                        angleSemantics_, constraints.assumptions))
+                        angleSemantics_, constraints.assumptions, &materializedSolveInput))
                     return *complexTranscendental;
             }
             if (realSolveDomain) {
@@ -3404,11 +4023,11 @@ expression::Expr Evaluator::dispatchBuiltin(
                     return *exponential;
                 if (auto periodic = solver::solveRealPeriodicFunctionRelation(
                         relation, variables.front(), registry_, mathematics_,
-                        angleSemantics_, constraints.assumptions))
+                        angleSemantics_, constraints.assumptions, &materializedSolveInput))
                     return *periodic;
                 if (auto transcendental = solver::solveRealInjectiveFunctionRelation(
                         relation, variables.front(), registry_, mathematics_,
-                        angleSemantics_, constraints.assumptions))
+                        angleSemantics_, constraints.assumptions, &materializedSolveInput))
                     return *transcendental;
                 const auto* infinity = symbolRegistry_.find("Infinity");
                 if (!infinity)
@@ -3454,6 +4073,9 @@ expression::Expr Evaluator::dispatchBuiltin(
                     first = equality;
 
                 solver::SolutionSet result = solveSingleRelation(*first);
+                if (!sourceDomain.assumptions.empty())
+                    result = solver::applySolveConstraints(std::move(result), sourceDomain,
+                        registry_, mathematics_, angleSemantics_);
                 consumeSolverSolutionBranches(result);
                 for (auto iterator = equations.begin(); iterator != equations.end(); ++iterator) {
                     if (iterator == first)
@@ -3495,6 +4117,9 @@ expression::Expr Evaluator::dispatchBuiltin(
                 "Ordered inequalities are defined only over Real or a subdomain");
         }
 
+        if (!sourceDomain.assumptions.empty())
+            solutions = solver::applySolveConstraints(std::move(solutions), sourceDomain,
+                registry_, mathematics_, angleSemantics_);
         solutions = solver::applySolveConstraints(
             std::move(solutions), constraints, registry_, mathematics_, angleSemantics_);
         consumeSolverSolutionBranches(solutions);
@@ -3541,9 +4166,10 @@ expression::Expr Evaluator::dispatchBuiltin(
     case BuiltinId::History:
         return evaluateHistory(arguments);
     case BuiltinId::InputHistory:
-        return evaluateIndexedHistory(arguments, true);
+        error::throwCalcError(error::CalcErrorType::Internal,
+            "Input history must be replayed by the evaluation machine");
     case BuiltinId::OutputHistory:
-        return evaluateIndexedHistory(arguments, false);
+        return evaluateOutputHistory(arguments.front());
     case BuiltinId::Exit:
         if (context_ && context_->exitRequested)
             *context_->exitRequested = true;
@@ -3574,7 +4200,7 @@ expression::Expr Evaluator::dispatchBuiltin(
         };
 
         if (arguments.empty())
-            return angleSymbol(angleSemantics_.defaultUnit());
+            return angleSymbol(angleSemantics_.get().defaultUnit());
 
         if (arguments.size() != 1 || !arguments.front().isSymbol())
             error::throwCalcError(
@@ -3616,8 +4242,9 @@ expression::Expr Evaluator::dispatchBuiltin(
             error::throwCalcError(
                 error::CalcErrorType::Type,
                 "ListPlot expects ListPlot[data, options...]");
-        const expression::Expr held = expression::Expr::rebuildCall(
-            call, std::vector<expression::Expr>{arguments.begin(), arguments.end()});
+        const expression::Expr held = expression::Expr::call(
+            call.head, std::vector<expression::Expr>{arguments.begin(), arguments.end()},
+            {}, angleSemantics_.get().defaultUnit());
         if (!parseListPlotRequest(held, registry_))
             error::throwCalcError(
                 error::CalcErrorType::Type,
@@ -3656,7 +4283,8 @@ expression::Expr Evaluator::dispatchBuiltin(
         heldArguments.push_back(std::move(*materializedExpression));
         heldArguments.push_back(std::move(*materializedIterator));
         heldArguments.insert(heldArguments.end(), arguments.begin() + 2, arguments.end());
-        const expression::Expr held = expression::Expr::rebuildCall(call, std::move(heldArguments));
+        const expression::Expr held = expression::Expr::call(
+            call.head, std::move(heldArguments), {}, angleSemantics_.get().defaultUnit());
         if (!parseParametricPlotRequest(held, registry_))
             error::throwCalcError(
                 error::CalcErrorType::Type,
@@ -3698,8 +4326,8 @@ expression::Expr Evaluator::dispatchBuiltin(
         heldArguments.push_back(std::move(*materializedExpression));
         heldArguments.push_back(std::move(*materializedIterator));
         heldArguments.insert(heldArguments.end(), arguments.begin() + 2, arguments.end());
-        const expression::Expr heldPlot = expression::Expr::rebuildCall(
-            call, std::move(heldArguments));
+        const expression::Expr heldPlot = expression::Expr::call(
+            call.head, std::move(heldArguments), {}, angleSemantics_.get().defaultUnit());
         if (!parsePlotRequest(heldPlot, registry_))
             error::throwCalcError(
                 error::CalcErrorType::Type,
@@ -3839,7 +4467,15 @@ expression::Expr Evaluator::dispatchBuiltin(
         const ExportGraphicsOptions exportOptions = parseExportGraphicsOptions(
             evaluatedOptions, registry_);
 
-        const std::filesystem::path requestedPath{destination.asString()};
+        const auto& filename = destination.asString();
+        if (filename.find('\0') != std::string::npos)
+            error::throwCalcError(error::CalcErrorType::Domain, "Export file name contains a null character");
+        const std::filesystem::path requestedPath{std::u8string(filename.begin(), filename.end())};
+        std::error_code directoryError;
+        if (!requestedPath.has_filename() || requestedPath.filename() == "."
+            || requestedPath.filename() == ".." || std::filesystem::is_directory(requestedPath, directoryError))
+            error::throwCalcError(error::CalcErrorType::Domain,
+                "Export requires an output file name, for example curves.svg");
         const auto target = exportGraphicsTarget(requestedPath, format);
         if (!target)
             error::throwCalcError(
@@ -3912,7 +4548,10 @@ expression::Expr Evaluator::dispatchBuiltin(
             if (rendered.status == graphics::GraphicsRenderStatus::InvalidOptions)
                 error::throwCalcError(
                     error::CalcErrorType::Domain,
-                    "Export raster options are incompatible with the requested canvas");
+                    exportOptions.imageSizeSpecified
+                        ? "ImageSize must match the plot canvas aspect ratio within pixel rounding. "
+                          "Set AspectRatio on the plot to the desired pixel height divided by width"
+                        : "Export raster options are incompatible with the requested canvas");
             error::throwCalcError(
                 error::CalcErrorType::Evaluation,
                 rendered.status == graphics::GraphicsRenderStatus::UnsupportedFeature
@@ -3920,17 +4559,8 @@ expression::Expr Evaluator::dispatchBuiltin(
                     : "Export could not render the plot in the requested format");
         }
 
-        std::ofstream output(target->path, std::ios::binary | std::ios::trunc);
-        if (!output)
-            error::throwCalcError(
-                error::CalcErrorType::Evaluation,
-                "Export could not open the output file");
-        output.write(rendered.data->data(), static_cast<std::streamsize>(rendered.data->size()));
-        if (!output)
-            error::throwCalcError(
-                error::CalcErrorType::Evaluation,
-                "Export could not write the output file");
-        return expression::Expr{target->path.string()};
+        writeGraphicsFile(target->path, *rendered.data);
+        return expression::Expr{pathUtf8(target->path)};
     }
     case BuiltinId::UnitApplied: {
         if (arguments.size() != 2 || !arguments[1].isString())

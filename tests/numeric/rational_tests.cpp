@@ -1,4 +1,4 @@
-// 任意精度有理数Rationalの回帰テスト
+// Regression tests for rational.
 #include "rational_tests.hpp"
 
 #include "numeric/rational.hpp"
@@ -97,8 +97,8 @@ void testArithmetic(TestRunner& tests) {
         "Rational rejects division by zero");
 
 
-    // 演算子内の交差約分最適化が、constructorによる完全normalizeと一致することを
-    // 符号・互いに素でない分母を含む決定的な入力列で照合する。
+    // Check cross-cancellation inside operators against complete constructor normalization
+    // using deterministic inputs with signs and noncoprime denominators.
     bool optimizedArithmeticMatchesReference = true;
     for (std::int64_t i = 1; i <= 160; ++i) {
         const BigInt a{i * 37 - 2500};

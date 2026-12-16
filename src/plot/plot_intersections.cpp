@@ -39,7 +39,21 @@ struct DifferenceValue final {
     BigFloat lhs;
     BigFloat rhs;
     BigFloat difference;
+    std::optional<std::pair<BigFloat, BigFloat>> bracket = std::nullopt;
 };
+
+[[nodiscard]] bool acceptableResidual(
+    const DifferenceValue& value, std::size_t bits, std::size_t requiredBits) {
+    if (requiredBits == 0 || value.difference.isZero())
+        return true;
+    BigFloat scale = BigFloat::fromBigInt(BigInt{1}, bits, RoundingMode::NearestEven);
+    if (scale < absolute(value.lhs)) scale = absolute(value.lhs);
+    if (scale < absolute(value.rhs)) scale = absolute(value.rhs);
+    const auto tolerance = numeric::multiply(scale, BigFloat::fromDyadic(
+        BigInt{1}, -static_cast<BigFloat::exponent_type>(std::min(requiredBits, bits - 4)),
+        bits, RoundingMode::NearestEven), bits, RoundingMode::NearestEven);
+    return absolute(value.difference) <= tolerance;
+}
 
 [[nodiscard]] std::optional<DifferenceValue> evaluateDifference(
     BigFloatPlotExecutor& lhsExecutor,
@@ -65,6 +79,12 @@ struct DifferenceValue final {
         segment.samples.begin(), segment.samples.end(), x,
         [](const PlotSample& sample, const BigFloat& value) { return sample.x < value; });
     if (it == segment.samples.end() || it->x != x || !it->finite())
+        return std::nullopt;
+    // 軸・共有交点・表示端へ移した頂点のyは描画用であり，元の函数値ではない。
+    // 再利用すると人工的な符号反転や零を作り，同じ根の付近へ複数の交点を生む。
+    if (hasPlotPointTag(it->tags, PlotPointTag::XAxisIntercept)
+        || hasPlotPointTag(it->tags, PlotPointTag::CurveIntersection)
+        || hasPlotPointTag(it->tags, PlotPointTag::ViewportBoundary))
         return std::nullopt;
     return it->y;
 }
@@ -176,31 +196,57 @@ void insertAnchor(
     const PlotViewTransform* transform,
     const CurveIntersectionOptions& options,
     CurveIntersectionStatistics& statistics) {
-    DifferenceValue best = left;
+    DifferenceValue best = absolute(left.difference) < absolute(right.difference) ? left : right;
     for (std::size_t i = 0; i < options.refinementIterations; ++i) {
         if (atLayoutResolution(
-                left.x, right.x, transform, options.minimumRefinementSpanMm))
+                left.x, right.x, transform, options.minimumRefinementSpanMm)
+            && acceptableResidual(best, bits, options.requiredResidualBits)
+            && safeToSnapIntersection(best, transform, options.maximumSnapDistanceMm))
             break;
         BigFloat x = midpoint(left.x, right.x, bits);
+        if (i == 0) {
+            // 最初に割線で候補を作り，一次函数の交点はほぼ一度の評価で求める。
+            // 候補が区間外へ丸められた場合や非線形の場合も，後続の二分法で保証を保つ。
+            const auto height = numeric::subtract(
+                right.difference, left.difference, bits, RoundingMode::NearestEven);
+            if (!height.isZero()) {
+                const auto fraction = numeric::divide(
+                    -left.difference, height, bits, RoundingMode::NearestEven);
+                const auto width = numeric::subtract(right.x, left.x, bits, RoundingMode::NearestEven);
+                const auto candidate = numeric::add(left.x,
+                    numeric::multiply(width, fraction, bits, RoundingMode::NearestEven),
+                    bits, RoundingMode::NearestEven);
+                if (left.x < candidate && candidate < right.x)
+                    x = candidate;
+            }
+        }
         if (x == left.x || x == right.x)
             break;
         auto middle = evaluateDifference(lhsExecutor, rhsExecutor, x, bits, statistics);
         if (!middle)
             break;
-        best = *middle;
+        if (absolute(middle->difference) < absolute(best.difference))
+            best = *middle;
         const int sign = signOf(middle->difference);
-        if (sign == 0)
+        if (sign == 0) {
+            middle->bracket = std::pair{middle->x, middle->x};
             return *middle;
+        }
         if (sign == signOf(left.difference))
             left = std::move(*middle);
         else
             right = std::move(*middle);
+        if (best.x < left.x || right.x < best.x)
+            best = absolute(left.difference) < absolute(right.difference) ? left : right;
     }
     BigFloat x = midpoint(left.x, right.x, bits);
     if (x != left.x && x != right.x) {
-        if (auto final = evaluateDifference(lhsExecutor, rhsExecutor, x, bits, statistics))
-            return *final;
+        if (auto final = evaluateDifference(lhsExecutor, rhsExecutor, x, bits, statistics)) {
+            if (absolute(final->difference) < absolute(best.difference))
+                best = std::move(*final);
+        }
     }
+    best.bracket = std::pair{left.x, right.x};
     return best;
 }
 
@@ -228,9 +274,20 @@ void insertAnchor(
     if (scale.isZero())
         return center;
 
+    // 接触根の残差は初期の局所尺度に対しても検証し，表示幅だけで精密化を止めない。
+    const std::size_t verificationBits = std::max<std::size_t>(8, bits / 2);
+    const auto relativeTolerance = BigFloat::fromDyadic(
+        BigInt{1}, -static_cast<BigFloat::exponent_type>(verificationBits),
+        bits, RoundingMode::NearestEven);
+    const auto tolerance = numeric::multiply(
+        scale, relativeTolerance, bits, RoundingMode::NearestEven);
+
     for (std::size_t i = 0; i < options.tangencyRefinementIterations; ++i) {
         if (atLayoutResolution(
-                left.x, right.x, transform, options.minimumRefinementSpanMm))
+                left.x, right.x, transform, options.minimumRefinementSpanMm)
+            && acceptableResidual(center, bits, options.requiredResidualBits)
+            && safeToSnapIntersection(center, transform, options.maximumSnapDistanceMm)
+            && absolute(center.difference) <= tolerance)
             break;
         BigFloat xl = midpoint(left.x, center.x, bits);
         BigFloat xr = midpoint(center.x, right.x, bits);
@@ -265,14 +322,10 @@ void insertAnchor(
     // 接触根なら局所最小値は区間縮小に対して急速に0へ落ちる。
     // 非零のnear-missを安易に交点化しないよう，初期局所scaleに対して
     // 有効precisionの半分以上を失うほど小さくなった場合だけ受理する。
-    const std::size_t verificationBits = std::max<std::size_t>(8, bits / 2);
-    const auto relativeTolerance = BigFloat::fromDyadic(
-        BigInt{1}, -static_cast<BigFloat::exponent_type>(verificationBits),
-        bits, RoundingMode::NearestEven);
-    const auto tolerance = numeric::multiply(
-        scale, relativeTolerance, bits, RoundingMode::NearestEven);
-    if (absolute(center.difference) <= tolerance)
+    if (absolute(center.difference) <= tolerance) {
+        center.bracket = std::pair{left.x, right.x};
         return center;
+    }
     return std::nullopt;
 }
 
@@ -294,8 +347,10 @@ CurveIntersectionResult refineCurveIntersections(
     const std::vector<SampledCurve>& curves,
     mathematics::AngleSemantics angles,
     const CurveIntersectionOptions& options,
-    const PlotViewTransform* transform) {
-    if (programs.size() != curves.size() || programs.size() < 2
+    const PlotViewTransform* transform,
+    std::span<const PlotRequest> requests) {
+    if ((!requests.empty() && requests.size() != programs.size())
+        || programs.size() != curves.size() || programs.size() < 2
         || options.refinementIterations == 0 || options.tangencyRefinementIterations == 0
         || options.maxTangencyCandidates == 0 || options.maxIntersections == 0
         || !(options.minimumRefinementSpanMm > 0.0)
@@ -314,9 +369,12 @@ CurveIntersectionResult refineCurveIntersections(
     try {
         for (std::size_t i = 0; i + 1 < programs.size(); ++i) {
             for (std::size_t j = i + 1; j < programs.size(); ++j) {
-                BigFloatPlotExecutor lhsExecutor{programs[i], bits, angles};
-                BigFloatPlotExecutor rhsExecutor{programs[j], bits, angles};
+                BigFloatPlotExecutor lhsExecutor{programs[i], bits,
+                    requests.empty() ? angles : requests[i].options.anglesOr(angles)};
+                BigFloatPlotExecutor rhsExecutor{programs[j], bits,
+                    requests.empty() ? angles : requests[j].options.anglesOr(angles)};
                 std::vector<BigFloat> pairRoots;
+                std::vector<std::pair<BigFloat, BigFloat>> pairBrackets;
                 std::size_t pairTangencyCandidates = 0;
                 bool truncatePair = false;
                 bool tangencyBudgetExhausted = false;
@@ -352,9 +410,26 @@ CurveIntersectionResult refineCurveIntersections(
                         const auto commit = [&](DifferenceValue root, bool tangential) -> bool {
                             if (std::find(pairRoots.begin(), pairRoots.end(), root.x) != pairRoots.end())
                                 return true;
-                            // mm解像度でrefinementを止めても，両函数値がまだ離れている場合がある。
-                            // その状態で両Pathを平均yへ強制すると曲線そのものを歪めるため，
-                            // 可視上同一点とみなせる場合だけ共有vertexへsnapする。
+                            const auto bracket = root.bracket.value_or(std::pair{root.x, root.x});
+                            // 同じ根の精密化区間が重なる候補だけをまとめる。異なる区間にある
+                            // 近接根を，固定の画面距離や小数桁数だけで消さない。
+                            if (std::any_of(pairBrackets.begin(), pairBrackets.end(), [&](const auto& existing) {
+                                    return !(bracket.second < existing.first || existing.second < bracket.first);
+                                }))
+                                return true;
+                            // 標本キャッシュや別のpairで移動した共有頂点を採用する前に，
+                            // 元の両函数を同じxで再評価し，真の値から残差と平均座標を作る。
+                            auto verified = evaluateDifference(
+                                lhsExecutor, rhsExecutor, root.x, bits, statistics);
+                            if (!verified)
+                                return true;
+                            root = std::move(*verified);
+                            if (!acceptableResidual(root, bits, options.requiredResidualBits)) {
+                                ++statistics.rejectedUnsafeSnaps;
+                                return true;
+                            }
+                            // 残差と物理距離の両方を満たした候補だけを共有頂点にする。
+                            // 精密化予算が尽きた候補へ曲線を寄せて，元の形状を歪めない。
                             if (!safeToSnapIntersection(
                                     root, transform, options.maximumSnapDistanceMm)) {
                                 ++statistics.rejectedUnsafeSnaps;
@@ -365,6 +440,7 @@ CurveIntersectionResult refineCurveIntersections(
                                 return false;
                             }
                             pairRoots.push_back(root.x);
+                            pairBrackets.push_back(bracket);
                             const auto y = midpoint(root.lhs, root.rhs, bits);
                             insertAnchor(result[i].segments[si], root.x, y);
                             insertAnchor(result[j].segments[sj], root.x, y);

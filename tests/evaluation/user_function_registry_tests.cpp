@@ -1,4 +1,4 @@
-// ユーザー定義函数の登録の回帰テスト
+// Regression tests for user function registry.
 #include "user_function_registry_tests.hpp"
 
 #include "evaluation/user_function_registry.hpp"

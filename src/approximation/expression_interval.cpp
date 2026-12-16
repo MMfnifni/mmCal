@@ -5,6 +5,7 @@
 #include "evaluation/evaluation_budget.hpp"
 #include "expression/array_utils.hpp"
 
+#include "mathematics/exact_trigonometry.hpp"
 #include "numeric/complex_decimal_approximation.hpp"
 #include "numeric/approximation_quality.hpp"
 #include "numeric/decimal_approximation.hpp"
@@ -583,6 +584,12 @@ std::optional<expression::Expr> decimalExpression(
         *real, *imaginary, exactZero(value.real()), false)};
 }
 
+std::optional<expression::Expr> finalizeExactInputApproximation(
+    const CertifiedValue& certified,
+    std::size_t significantDigits) {
+    return decimalExpressionWithInformation(certified, certified, significantDigits);
+}
+
 std::optional<expression::Expr> finalizeCertifiedApproximation(
     const CertifiedValue& certified,
     const CertifiedValue& information,
@@ -652,6 +659,10 @@ std::optional<expression::Expr> evaluateApproximateExpression(
     if (!context)
         return std::nullopt;
 
+    const auto operand = mathematics::splitAngleOperand(expression, builtins, angles);
+    if (!operand || (expression.isCall() && expression.asCall().head.sameIdentity(
+            builtins.symbol(evaluation::BuiltinId::UnitApplied))))
+        return std::nullopt;
     CertifiedEvaluator evaluator{builtins, mathematics, angles};
     for (std::size_t attempt = 0; attempt < 12; ++attempt) {
         evaluation::consumeEvaluationBudget(
@@ -659,14 +670,14 @@ std::optional<expression::Expr> evaluateApproximateExpression(
         try {
             const std::size_t bits = context->workingBinaryBits();
             const auto information = evaluator.enclose(
-                expression, bits, CertifiedEvaluator::EnclosureKind::Information);
+                operand->value, bits, CertifiedEvaluator::EnclosureKind::Information);
             const auto certified = evaluator.enclose(
-                expression, bits, CertifiedEvaluator::EnclosureKind::Certified);
+                operand->value, bits, CertifiedEvaluator::EnclosureKind::Certified);
             if (!certified || !information)
                 return std::nullopt;
             if (const auto result = finalizeApproximateOperation(
                     *certified, *information, context->decimalDigits()))
-                return result;
+                return operand->withUnit(*result, builtins);
         }
         catch (const PrecisionInsufficient& exception) {
             // finite-precision入力自身のInformationEnclosureがbranch/domain境界を
@@ -692,23 +703,30 @@ std::optional<expression::Expr> evaluateApproximateArithmetic(
     const mathematics::AngleSemantics& angles) {
     if (!expression.isCall())
         return std::nullopt;
-    const auto& call = expression.asCall();
-    const auto* definition = builtins.find(call.head);
+    const auto* definition = builtins.find(expression.asCall().head);
     if (!definition)
         return std::nullopt;
     const auto id = definition->id;
-    if (id == evaluation::BuiltinId::Negate && call.arguments.size() == 1)
-        return negateApproximateScalar(call.arguments.front());
-    if (id != evaluation::BuiltinId::Add && id != evaluation::BuiltinId::Subtract
-        && id != evaluation::BuiltinId::Multiply && id != evaluation::BuiltinId::Divide)
+    if (id != evaluation::BuiltinId::Negate && id != evaluation::BuiltinId::Add
+        && id != evaluation::BuiltinId::Subtract && id != evaluation::BuiltinId::Multiply
+        && id != evaluation::BuiltinId::Divide)
         return std::nullopt;
+    auto context = inferredApproximationContext(expression.asCall().arguments);
+    if (!context)
+        return std::nullopt;
+    const auto measure = mathematics::splitAngleOperand(expression, builtins, angles);
+    if (!measure)
+        return std::nullopt;
+    const auto& call = measure->value.asCall();
+    if (id == evaluation::BuiltinId::Negate && call.arguments.size() == 1) {
+        auto result = negateApproximateScalar(call.arguments.front());
+        if (result)
+            return measure->withUnit(std::move(*result), builtins);
+        return std::nullopt;
+    }
     if ((id == evaluation::BuiltinId::Subtract || id == evaluation::BuiltinId::Divide)
         && call.arguments.size() != 2)
         return std::nullopt;
-    auto context = inferredApproximationContext(call.arguments);
-    if (!context)
-        return std::nullopt;
-
     const bool verified = containsVerifiedApproximation(call.arguments);
     CertifiedEvaluator evaluator{builtins, mathematics, angles};
     for (std::size_t attempt = 0; attempt < 12; ++attempt) {
@@ -790,7 +808,7 @@ std::optional<expression::Expr> evaluateApproximateArithmetic(
                     *truth, *information, context->decimalDigits())) {
                 if (verified)
                     *result = markVerified(std::move(*result));
-                return result;
+                return measure->withUnit(std::move(*result), builtins);
             }
         }
         catch (const PrecisionInsufficient& exception) {

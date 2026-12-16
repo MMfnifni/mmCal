@@ -1,4 +1,4 @@
-// Plot粗samplingの区間・status契約
+// Regression tests for plot sampling.
 #include "plot_sampling_tests.hpp"
 #include "../../version.h"
 
@@ -197,8 +197,181 @@ using numeric::Rational;
 } // namespace
 
 void runPlotSamplingTests(TestRunner& tests) {
+    {
+        kernel::KernelSession peakSession;
+        const auto x = peakSession.parseExpression("x").asSymbol();
+        const auto* infinity = peakSession.symbolRegistry().find("Infinity");
+        const auto one = numeric::BigFloat::fromBigInt(BigInt{1}, 64);
+        const auto zero = numeric::BigFloat::fromBigInt(BigInt{0}, 64);
+        const auto tailsStayFlat = [&](const plot::SampledCurve& curve,
+            const plot::PlotViewTransform& transform) {
+            const double witness = transform.viewport().widthMm / 246.0;
+            const auto baseline = transform.mapY(zero);
+            if (!baseline)
+                return false;
+            for (const auto& segment : curve.segments) {
+                for (std::size_t i = 1; i < segment.samples.size(); ++i) {
+                    const auto a = transform.map(segment.samples[i-1].x, segment.samples[i-1].y);
+                    const auto b = transform.map(segment.samples[i].x, segment.samples[i].y);
+                    if (!a || !b || !(a->xMm <= witness && witness < b->xMm))
+                        continue;
+                    const double interpolated = a->yMm + (b->yMm-a->yMm)
+                        * (witness-a->xMm)/(b->xMm-a->xMm);
+                    return std::abs(interpolated-*baseline) < 0.01;
+                }
+            }
+            return false;
+        };
+        for (const std::string_view source : {
+                "exp[-1000000000*(x-1/123)^2]",
+                "1/(1+1000000000*(x-1/123)^2)",
+                "exp[-1000000000*(x-1/123)^2]+exp[-1000000000*(x-17/29)^2]"}) {
+            for (const std::size_t density : {50u, 100u, 1024u}) {
+                plot::PlotRequest curveRequest{peakSession.parseExpression(source), x,
+                    peakSession.parseExpression("0"), peakSession.parseExpression("1")};
+                curveRequest.options.plotPoints = density;
+                curveRequest.options.plotRange = plot::PlotRangeOption{
+                    peakSession.parseExpression("-1/10"), peakSession.parseExpression("11/10")};
+                plot::PlotPipelineOptions peakOptions;
+                peakOptions.preserveCurveIntersections = false;
+                peakOptions.adaptiveSampling.preserveAxisIntersections = false;
+                peakOptions.adaptiveSampling.preserveLocalExtrema = false;
+                const auto built = plot::buildPlotGeometryPipeline(curveRequest,
+                    peakSession.builtinRegistry(), peakSession.mathRegistry(), peakSession.angleSemantics(),
+                    infinity->symbol, {}, peakOptions);
+                bool peak = false;
+                bool secondPeak = source.find("17/29") == std::string_view::npos;
+                if (built) {
+                    const auto& transform = built.output->transform;
+                    for (const auto& segment : built.output->curves.front().segments)
+                        for (const auto& sample : segment.samples) {
+                            const auto position = transform.mapX(sample.x);
+                            if (position && sample.y == one) {
+                                peak = peak || std::abs(*position-transform.viewport().widthMm/123.0) < 1e-10;
+                                secondPeak = secondPeak || std::abs(*position-transform.viewport().widthMm*17.0/29.0) < 1e-10;
+                            }
+                        }
+                }
+                tests.expect(built && peak && secondPeak,
+                    "Narrow exponential/rational peaks appear as plot vertices independently of sample density");
+                if (built && source.starts_with("exp[-1000000000") && secondPeak)
+                    tests.expect(tailsStayFlat(built.output->curves.front(), built.output->transform),
+                        "Narrow peaks are not joined directly to distant samples as triangles");
+
+                if (built && density == 100 && source == "exp[-1000000000*(x-1/123)^2]") {
+                    const auto compiled = compile(peakSession, curveRequest);
+                    const auto coarse = plot::coarseSamplePlot(curveRequest,
+                        analyze(peakSession, curveRequest), *compiled.program,
+                        peakSession.builtinRegistry(), peakSession.mathRegistry(), peakSession.angleSemantics());
+                    const auto refined = plot::refinePlotSamples(*compiled.program, *coarse.curve,
+                        built.output->transform, peakSession.angleSemantics());
+                    tests.expect(refined && countTagged(*refined.curve, plot::PlotPointTag::LocalExtremum) != 0
+                            && tailsStayFlat(*refined.curve, built.output->transform),
+                        "Refine both neighbors of extrema inserted later by numerical analysis");
+                    curveRequest.options.plotRange = plot::PlotRangeOption{
+                        peakSession.parseExpression("-1/10"), peakSession.parseExpression("4/5")};
+                    const auto clipped = plot::buildPlotGeometryPipeline(curveRequest,
+                        peakSession.builtinRegistry(), peakSession.mathRegistry(), peakSession.angleSemantics(),
+                        infinity->symbol, {}, peakOptions);
+                    tests.expect(clipped && countTagged(clipped.output->curves.front(),
+                            plot::PlotPointTag::ViewportBoundary) == 2,
+                        "Retain actual display-boundary vertices on both sides of narrow peaks above the upper display edge");
+                }
+            }
+        }
+    }
     kernel::KernelSession session;
     const plot::CoarseSamplingOptions options{96, 5, 64};
+
+    {
+        // Compute display-edge crossings near asymptotes by reevaluating the function rather than extrapolating line segments.
+        const auto* infinity = session.symbolRegistry().find("Infinity");
+        if (infinity) {
+            struct BoundaryCase {
+                std::string_view source, lower, upper, bottom, top;
+                std::size_t intersections;
+            };
+            const std::array<BoundaryCase, 8> cases{{
+                {"tan[x]/x", "-12.869", "10.661", "-7.5772", "11.043", 14},
+                {"(E^(3x)-1)/x^2", "-18.847", "19.467", "-16.102", "14.217", 3},
+                {"(E^3x-1)/x^2", "-20.728", "17.586", "-16.491", "13.829", 4},
+                {"1/x+100", "-2", "2", "-2", "2", 2},
+                {"log[x]", "0", "2", "-16", "1", 1},
+                {"x", "-2", "2", "-1", "1", 2},
+                {"x^2", "-2", "2", "0", "1", 3},
+                {"x^3-3x", "-2", "2", "-1", "1", 6}
+            }};
+            for (const auto& item : cases) {
+                auto curve = request(session, item.source, item.lower, item.upper);
+                curve.options.plotRange = plot::PlotRangeOption{
+                    session.evaluate(item.bottom), session.evaluate(item.top)};
+                for (bool gui : {false, true}) {
+                    plot::PlotPipelineOptions pipeline;
+                    pipeline.adaptiveSampling.preserveAxisIntersections = !gui;
+                    pipeline.adaptiveSampling.preserveLocalExtrema = !gui;
+                    pipeline.preserveCurveIntersections = !gui;
+                    const auto built = plot::buildPlotPipeline(
+                        curve, session.builtinRegistry(), session.mathRegistry(),
+                        session.angleSemantics(), infinity->symbol, {}, pipeline);
+                    tests.expect(static_cast<bool>(built),
+                        "Plot boundary: screenshot and shifted-pole cases build for Export and GUI");
+                    if (!built)
+                        continue;
+                    const auto& output = *built.output;
+                    const auto& sampled = output.curves.front();
+                    if (item.source == "x" || item.source == "x^2" || item.source == "x^3-3x") {
+                        const auto expected = item.source == "x" ? plot::PlotSegmentGeometryKind::StraightLine
+                            : (item.source == "x^2" ? plot::PlotSegmentGeometryKind::QuadraticBezier
+                                : plot::PlotSegmentGeometryKind::CubicBezier);
+                        tests.expect(sampled.segments.front().geometryKind == expected,
+                            "Plot boundary: viewport vertices preserve exact Line and Bezier geometry");
+                    }
+                    tests.expect(countTagged(sampled, plot::PlotPointTag::ViewportBoundary) == item.intersections,
+                        "Plot boundary: every visible branch reaches its actual viewport intersection");
+                    plot::BigFloatPlotExecutor executor{output.programs.front(), sampled.precisionBits,
+                        session.angleSemantics()};
+                    bool onCurve = true;
+                    bool inDomain = true;
+                    for (const auto& segment : sampled.segments) {
+                        for (const auto& sample : segment.samples) {
+                            if (segment.lowerBoundaryParameter
+                                && segment.sourceInterval.lowerInclusion == plot::PlotEndpointInclusion::Open)
+                                inDomain = inDomain && sample.parameter > *segment.lowerBoundaryParameter;
+                            if (segment.upperBoundaryParameter
+                                && segment.sourceInterval.upperInclusion == plot::PlotEndpointInclusion::Open)
+                                inDomain = inDomain && sample.parameter < *segment.upperBoundaryParameter;
+                            if (!plot::hasPlotPointTag(sample.tags, plot::PlotPointTag::ViewportBoundary))
+                                continue;
+                            const auto evaluated = executor.evaluate(sample.parameter);
+                            const auto actual = evaluated.finite() ? output.transform.mapY(evaluated.value) : std::nullopt;
+                            const auto stored = output.transform.mapY(sample.y);
+                            onCurve = onCurve && actual && stored && std::abs(*actual - *stored) <= 1.1e-5;
+                        }
+                    }
+                    tests.expect(onCurve && inDomain && allFinite(sampled),
+                        "Plot boundary: endpoints satisfy the function and never cross an undefined cut");
+                    tests.expect(curvePathCoordinatesStayNearClip(output.graphicsScene)
+                            && curvePathsHaveNoDanglingMoveTo(output.graphicsScene),
+                        "Plot boundary: Export clips completed branches without stray path fragments");
+                }
+            }
+            auto oscillation = request(session, "sin[1/x]", "-1", "1");
+            oscillation.options.plotRange = plot::PlotRangeOption{session.evaluate("-1/2"), session.evaluate("1/2")};
+            const auto built = plot::buildPlotPipeline(
+                oscillation, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol);
+            tests.expect(built && !built.output->plotScene.unresolvedIntervals.empty()
+                    && built.output->plotScene.curves.front().segments.size() >= 2,
+                "Plot boundary: infinite oscillation terminates and retains its cut and resolution limit");
+            if (built) {
+                std::size_t total = 0;
+                for (const auto& segment : built.output->curves.front().segments)
+                    total += segment.samples.size();
+                tests.expect(total < 16384,
+                    "Plot boundary: viewport crossings preserve the oscillation work budget");
+            }
+        }
+    }
 
     {
         const auto one = numeric::BigFloat::fromBigInt(
@@ -242,8 +415,8 @@ void runPlotSamplingTests(TestRunner& tests) {
     }
 
     {
-        // 三つ目の極値がviewportに入っただけで極値間全域を0.75 mmに
-        // 強制分割していた回帰。位相付き曲線はadaptive側が位相とchordを監視する。
+        // Regression: the appearance of a third extremum in the viewport forced 0.75 mm subdivision across the entire interval.
+        // Adaptive sampling of phase-bearing curves must instead monitor phase and chord error.
         const auto* infinity = session.symbolRegistry().find("Infinity");
         if (infinity) {
             plot::PlotPipelineOptions zoomOptions;
@@ -287,8 +460,8 @@ void runPlotSamplingTests(TestRunner& tests) {
     }
 
     {
-        // 画面を高いy位置へ移すと，1/x+100 の極付近のsampleが粗密で
-        // 大きく変わり，低PlotPointsでは表示の途中で線が途切れていた。
+        // At high y viewports, coarse and dense samples around the pole of 1/x+100 differed considerably,
+        // and low PlotPoints could truncate the curve inside the visible region.
         const auto* infinity = session.symbolRegistry().find("Infinity");
         if (infinity) {
             plot::PlotPipelineOptions poleOptions;
@@ -354,6 +527,47 @@ void runPlotSamplingTests(TestRunner& tests) {
     {
         const auto* infinity = session.symbolRegistry().find("Infinity");
         if (infinity) {
+            const auto spansBothAxes = [](const auto& built) {
+                if (!built || built.output->curves.empty() || built.output->curves.front().segments.empty())
+                    return false;
+                const auto& samples = built.output->curves.front().segments.front().samples;
+                if (samples.size() < 2)
+                    return false;
+                const auto& transform = built.output->transform;
+                const auto first = transform.map(samples.front().x, samples.front().y);
+                const auto last = transform.map(samples.back().x, samples.back().y);
+                return first && last && last->xMm - first->xMm > 100.0
+                    && last->yMm - first->yMm > 75.0;
+            };
+            const auto shiftedDomain = request(session, "x", "10^20", "10^20+1");
+            tests.expect(spansBothAxes(plot::buildPlotPipeline(
+                shiftedDomain, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol)),
+                "Plot: a unit-wide interval at 10^20 keeps its distinct endpoints");
+            const auto narrowRange = request(session, "10^20+x/10^20", "0", "1");
+            tests.expect(spansBothAxes(plot::buildPlotPipeline(
+                narrowRange, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol)),
+                "Plot: a scaled increment remains visible on a large common baseline");
+            const auto tinyCubic = request(session, "1+x^3", "0", "1/10^20");
+            tests.expect(spansBothAxes(plot::buildPlotPipeline(
+                tinyCubic, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol)),
+                "Plot: a tiny cubic interval above a nonzero baseline does not flatten");
+            const auto tinyQuintic = request(session, "1+x^5", "0", "1/10^20");
+            tests.expect(spansBothAxes(plot::buildPlotPipeline(
+                tinyQuintic, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol)),
+                "Plot: a vanished fifth-power increment triggers a higher-precision sample");
+            plot::ParametricCurveRequest shiftedLine{
+                session.evaluate("10^400+t"), session.evaluate("t"), session.evaluate("t").asSymbol(),
+                session.evaluate("0"), session.evaluate("1")};
+            shiftedLine.options.aspectRatio = session.evaluate("2/3");
+            tests.expect(spansBothAxes(plot::buildParametricPlotPipeline(
+                shiftedLine, session.builtinRegistry(), session.mathRegistry(),
+                session.angleSemantics(), infinity->symbol)),
+                "ParametricPlot: a large common origin preserves a diagonal and its aspect ratio");
+
             plot::PlotPipelineOptions densityOptions;
             densityOptions.adaptiveSampling.chordToleranceMm = 1.0e6;
             densityOptions.adaptiveSampling.preserveAxisIntersections = false;
@@ -1715,8 +1929,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                     && png.png->size() < 20u * 10u * 100u,
                 "PNG: raster backend writes 254-dpi dimensions, pHYs, filtered IDAT, and dynamic-Huffman DEFLATE");
 
-            // 長い258-byte matchが頻発する白canvasで，専用length code 285を使う回帰。
-            // code 284 + extra=31へ落ちると同じ画像でも大幅に肥大化する。
+            // Check dedicated length code 285 on white canvases with frequent long 258-byte matches.
+            // Falling back to code 284 plus extra=31 significantly enlarges the same image.
             graphics::GraphicsScene pngLongRunScene;
             pngLongRunScene.extent = {40.0, 30.0};
             graphics::RasterRenderOptions pngLongRunOptions;
@@ -1731,8 +1945,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 && webp.webp->compare(0, 4, "RIFF", 4) == 0
                 && webp.webp->compare(8, 8, "WEBPVP8L", 8) == 0
                 && static_cast<unsigned char>((*webp.webp)[20]) == 0x2f;
-            // Transform選択はentropy tree最適化で変わり得るため，固定offsetのcache bitには依存しない。
-            // main imageのencoder経路自体は常に16-entry color cacheとadaptive prefix treeを使う。
+            // Entropy-tree optimization can change transform selection, so do not rely on cache bits at fixed offsets.
+            // The main image encoder always uses a 16-entry color cache and adaptive prefix tree.
             tests.expect(webpHeader && webp.webp->size() < 12000u,
                 "WEBP: lossless backend writes bounded LZ77/color-cache data with adaptive prefix trees");
 
@@ -1759,15 +1973,15 @@ void runPlotSamplingTests(TestRunner& tests) {
                 && predictorWebp.webp->size() > 26u
                 && predictorWebp.webp->compare(0, 4, "RIFF", 4) == 0
                 && predictorWebp.webp->compare(8, 8, "WEBPVP8L", 8) == 0;
-            // VP8L header直後の最初のtransform bit=1，type=00ならPredictor Transform。
+            // Immediately after the VP8L header, transform-present=1 and type=00 identify Predictor Transform.
             const bool predictorTransform = predictorHeader
                 && (static_cast<unsigned char>((*predictorWebp.webp)[25]) & 0x07u) == 0x01u;
             tests.expect(predictorTransform && predictorWebp.webp->size() < 1000u,
                 "WEBP predictor: adaptive VP8L predictor transform is selected for a smooth grayscale ramp");
 
-            // Gを擬似的に並べ替えつつR=G+20, B=G+40とする。
-            // 原画像ではRGB各channelが広いalphabetを持つがSubtract Green後はR/Bが定数となるため，
-            // adaptive prefix tree込みでもSubtract Greenがdeterministicに有利になる。
+            // Permute G pseudorandomly while setting R=G+20 and B=G+40.
+            // The original RGB channels have wide alphabets, but Subtract Green makes R/B constant,
+            // so Subtract Green wins deterministically even with the adaptive prefix tree included.
             graphics::GraphicsScene subtractGreenScene;
             subtractGreenScene.extent = {256.0, 1.0};
             for (unsigned x = 0u; x < 256u; ++x) {
@@ -1792,7 +2006,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             subtractGreenOptions.antialiasing = 1u;
             const auto subtractGreenWebp =
                 graphics::renderWebp(subtractGreenScene, subtractGreenOptions);
-            // VP8L header直後: transform-present=1, type=10(Subtract Green)なのでlow 3 bitsは101。
+            // After the VP8L header, transform-present=1 and type=10 (Subtract Green) make the low three bits 101.
             const bool subtractGreenTransform = subtractGreenWebp && subtractGreenWebp.webp
                 && subtractGreenWebp.webp->size() > 26u
                 && (static_cast<unsigned char>((*subtractGreenWebp.webp)[25]) & 0x07u) == 0x05u;
@@ -2184,7 +2398,7 @@ void runPlotSamplingTests(TestRunner& tests) {
     runCoreSampling();
 
     const auto runPipelineAndGraphics = [&] {
-        // orchestratorは単一curveの内部工程をSVGまで一度に通す。
+        // The orchestrator carries a single curve through every internal stage to SVG output.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto sineRequest = request(session, "sin[x]", "-Pi", "Pi");
             plot::PlotPipelineOptions pipelineOptions;
@@ -2224,8 +2438,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotPipeline: default sin[x] uses about 100 samples on a fixed 150x100 mm canvas without origin ticks or graph-edge markers");
         }
     
-        // Plot用簡約は元式のcomplete domainを保持したまま評価式だけへ適用する。
-        // sin[1/x]^2+cos[1/x]^2はx!=0で1だが，x=0のholeを消してはいけない。
+        // Plot simplification applies only to the evaluation expression while preserving the source's complete domain.
+        // sin[1/x]^2+cos[1/x]^2 equals 1 for x!=0, but its hole at x=0 must remain.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto identityRequest = request(
                 session, "sin[1/x]^2+cos[1/x]^2", "-Pi", "Pi");
@@ -2269,8 +2483,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotPipeline: domain-preserving simplification keeps the x=0 hole while reducing the trigonometric identity to constant lines");
         }
     
-        // endpoint markerは開区間端を白抜き，閉区間端とsingleton pointを塗りつぶしで描く。
-        // sin[1/x]^2+cos[1/x]^2はx=0のholeを1個の開丸へ集約し，asin[sec[x]]は3個の点だけを示す。
+        // Draw open interval endpoints as hollow markers and closed endpoints or singleton points as filled markers.
+        // Combine the x=0 hole of sin[1/x]^2+cos[1/x]^2 into one hollow circle; asin[sec[x]] shows only three points.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto identityRequest = request(session, "sin[1/x]^2+cos[1/x]^2", "-Pi", "Pi");
             const auto identityRendered = plot::renderPlotSvg(
@@ -2331,8 +2545,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotGraphics: endpoint markers use one open hole marker, filled singleton points, and mixed open/closed step endpoints");
         }
 
-        // generic polylineでも，元式のopen boundaryに有限な片側極限があれば
-        // 未定義点をpath sampleへ混ぜずに白丸だけを数学的境界へ置く。
+        // For a generic polyline with a finite one-sided limit at an open source boundary,
+        // place only a hollow marker at that mathematical boundary without adding the undefined point as a path sample.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto countOpenMarkers = [&](std::string_view source) {
                 const auto rendered = plot::renderPlotSvg(
@@ -2384,8 +2598,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotGraphics: finite one-sided limits create generic removable-hole markers, including request-edge holes such as x^x at x=0, without inventing one for sin[1/x]");
         }
 
-        // 高密度交点をmm解像度で打ち切る場合も，近似交点へ既存curveを強制snapして
-        // smooth側のgeometryを壊してはいけない。sin[x]はsin[1/x]との併記でも本来の形を保つ。
+        // Stopping dense-intersection search at millimeter resolution must not snap existing curves to approximate intersections
+        // or damage their smooth geometry. sin[x] retains its shape when plotted alongside sin[1/x].
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const std::vector<plot::PlotRequest> requests{
                 request(session, "sin[x]", "-Pi", "Pi"),
@@ -2424,8 +2638,8 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotIntersections: dense sin[x]/sin[1/x] crossings never visibly distort the smooth curve while creating semantic anchors");
         }
     
-        // 明示角度単位のdomain endpointはactive angle unitへ変換してからsamplingする。
-        // Radian既定では±180Degが±Piへ落ちるため，一周期を巨大な180-radian区間として扱わない。
+        // Convert explicit angle-unit domain endpoints to the active unit before sampling.
+        // With default radians, +/-180 Deg becomes +/-Pi, so a single period is not mistaken for a huge 180-radian interval.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto degreeRequest = request(session, "sin[x]", "-180Deg", "180Deg");
             const auto rendered = plot::renderPlotSvg(
@@ -2440,7 +2654,7 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotPipeline: explicit degree endpoints render one sine period with normal sample density");
         }
     
-        // multi-curve rangeは各flat curveの局所paddingではなく，統合data spanへ一度だけpaddingする。
+        // For multiple curves, pad the combined data span once rather than adding local padding to every flat curve.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto x = session.evaluate("x").asSymbol();
             const plot::PlotRequestSet flatSet{
@@ -2466,7 +2680,7 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotPipeline: multi-curve Automatic range pads the combined data extent only once");
         }
     
-        // 異なるPlot区間を合成するとviewportは大域包絡へ統一するが，各曲線のsampling区間は延長しない。
+        // Combining different Plot intervals shares the global viewport envelope without extending each curve's sampling interval.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto squareRequest = request(session, "x^2", "-2", "2");
             const auto tangentRequest = request(session, "tan[x]", "-Pi", "Pi");
@@ -2496,7 +2710,7 @@ void runPlotSamplingTests(TestRunner& tests) {
                 "PlotPipeline: mixed plot domains use a global x viewport without extrapolating local curves");
         }
     
-        // multi-curve orchestratorはintersectionをshared PlotAnchorとしてSceneまで保持する。
+        // The multi-curve orchestrator preserves intersections as shared PlotAnchors through Scene construction.
         if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
             const auto x = session.evaluate("x").asSymbol();
             const plot::PlotRequestSet crossingSet{
@@ -2522,7 +2736,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             tests.expect(built && sharedIntersection,
                 "PlotPipeline: multi-curve intersections survive as shared semantic anchors");
 
-            // GUI用の選択的省略は各曲線の表示形状を残し，Export既定の交点は維持する。
+            // Selective GUI omissions preserve each curve's shape while default Export retains intersections.
             auto displayOptions = pipelineOptions;
             displayOptions.adaptiveSampling.preserveAxisIntersections = false;
             displayOptions.adaptiveSampling.preserveLocalExtrema = false;
@@ -2608,7 +2822,119 @@ void runPlotSamplingTests(TestRunner& tests) {
         }
     
     
-        // 交点は2曲線だけでなくpairwiseに3本以上を処理し，共通座標へ正規化する。
+        // Even default rendering settings verify nonlinear intersections accurately against both original functions.
+        if (const auto* infinity = session.symbolRegistry().find("Infinity")) {
+            std::vector<plot::PlotRequest> requests{
+                request(session, "cos[x]", "-2", "2"),
+                request(session, "1/3", "-2", "2")};
+            for (auto& item : requests)
+                item.options.plotRange = plot::PlotRangeOption{session.evaluate("-1"), session.evaluate("1")};
+            const auto built = plot::buildPlotGeometryPipeline(requests,
+                session.builtinRegistry(), session.mathRegistry(), session.angleSemantics(), infinity->symbol);
+            bool precise = built && countTagged(built.output->curves[0], plot::PlotPointTag::CurveIntersection) == 2;
+            if (built) {
+                const auto bits = built.output->curves[0].precisionBits;
+                plot::BigFloatPlotExecutor first{built.output->programs[0], bits, session.angleSemantics()};
+                plot::BigFloatPlotExecutor second{built.output->programs[1], bits, session.angleSemantics()};
+                const auto tolerance = numeric::BigFloat::fromDyadic(BigInt{1}, -40, bits);
+                for (const auto& segment : built.output->curves[0].segments)
+                    for (const auto& sample : segment.samples) {
+                        if (!plot::hasPlotPointTag(sample.tags, plot::PlotPointTag::CurveIntersection))
+                            continue;
+                        const auto a = first.evaluate(sample.x);
+                        const auto b = second.evaluate(sample.x);
+                        if (!a.finite() || !b.finite()) {
+                            precise = false;
+                            continue;
+                        }
+                        auto residual = numeric::subtract(a.value, b.value, bits, numeric::RoundingMode::NearestEven);
+                        if (residual.isNegative()) residual = -residual;
+                        const auto yA = built.output->transform.mapY(a.value);
+                        const auto yB = built.output->transform.mapY(b.value);
+                        precise = precise && residual <= tolerance && yA && yB
+                            && std::abs(*yA - *yB) <= 1.0e-9;
+                    }
+            }
+            tests.expect(precise,
+                "PlotIntersections: default rendering verifies nonlinear roots with strict numeric and layout residuals");
+
+            requests[0] = request(session, "1000000000000*(x-1/3)", "-2", "2");
+            requests[1] = request(session, "0", "-2", "2");
+            for (auto& item : requests)
+                item.options.plotRange = plot::PlotRangeOption{session.evaluate("-1"), session.evaluate("1")};
+            const auto steep = plot::buildPlotGeometryPipeline(requests,
+                session.builtinRegistry(), session.mathRegistry(), session.angleSemantics(), infinity->symbol);
+            tests.expect(steep && countTagged(steep.output->curves[0], plot::PlotPointTag::CurveIntersection) == 1
+                    && countTagged(steep.output->curves[1], plot::PlotPointTag::CurveIntersection) == 1,
+                "PlotIntersections: a steep affine crossing is refined instead of lost at the layout-width limit");
+        }
+
+        // Moving samples onto an axis for display must not reinterpret their function values or create nearby false intersections.
+        {
+            std::vector<plot::PlotRequest> requests{
+                request(session, "(x^2-1)/(x+2)", "-3", "3"),
+                request(session, "x-1", "-3", "3")};
+            for (auto& item : requests)
+                item.options.plotRange = plot::PlotRangeOption{session.evaluate("-30"), session.evaluate("30")};
+            plot::PlotPipelineOptions verification;
+            verification.coarseSampling.precisionBits = 96;
+            verification.coarseSampling.samplesPerInterval = 97;
+            verification.intersections.refinementIterations = 64;
+            verification.intersections.minimumRefinementSpanMm = 1e-9;
+            verification.intersections.requiredResidualBits = 40;
+            const auto* infinity = session.symbolRegistry().find("Infinity");
+            const auto built = plot::buildPlotGeometryPipeline(requests,
+                session.builtinRegistry(), session.mathRegistry(), session.angleSemantics(), infinity->symbol,
+                {}, verification);
+            tests.expect(built && countTagged(built.output->curves[0], plot::PlotPointTag::CurveIntersection) == 1
+                    && countTagged(built.output->curves[1], plot::PlotPointTag::CurveIntersection) == 1,
+                "PlotIntersections: a snapped axis intercept never creates duplicate rational-function intersections");
+            bool verified = false;
+            if (built) {
+                plot::BigFloatPlotExecutor first{built.output->programs[0], 96, session.angleSemantics()};
+                plot::BigFloatPlotExecutor second{built.output->programs[1], 96, session.angleSemantics()};
+                for (const auto& segment : built.output->curves[0].segments)
+                    for (const auto& sample : segment.samples) {
+                        if (!plot::hasPlotPointTag(sample.tags, plot::PlotPointTag::CurveIntersection))
+                            continue;
+                        const auto a = first.evaluate(sample.x);
+                        const auto b = second.evaluate(sample.x);
+                        if (!a.finite() || !b.finite())
+                            continue;
+                        auto residual = numeric::subtract(a.value, b.value, 96, numeric::RoundingMode::NearestEven);
+                        if (residual.isNegative()) residual = -residual;
+                        verified = residual <= numeric::BigFloat::fromDyadic(BigInt{1}, -40, 96);
+                    }
+            }
+            tests.expect(verified,
+                "PlotIntersections: numerical coordinates obey the residual check on both original functions");
+        }
+        // Keep distinct root intervals separate even when their horizontal coordinates are very close.
+        {
+            const auto closeRequest = request(session,
+                "(x-1)*(x-100000001/100000000)", "99999998/100000000", "100000003/100000000");
+            const auto zeroRequest = request(session, "0", "99999998/100000000", "100000003/100000000");
+            const auto first = compile(session, closeRequest);
+            const auto second = compile(session, zeroRequest);
+            const plot::CoarseSamplingOptions density{96, 17, 128};
+            if (first && second) {
+                const auto firstSamples = plot::coarseSamplePlot(closeRequest, plot::makeInitialPlotAnalysis(closeRequest),
+                    *first.program, session.builtinRegistry(), session.mathRegistry(), session.angleSemantics(), density);
+                const auto secondSamples = plot::coarseSamplePlot(zeroRequest, plot::makeInitialPlotAnalysis(zeroRequest),
+                    *second.program, session.builtinRegistry(), session.mathRegistry(), session.angleSemantics(), density);
+                if (firstSamples && secondSamples) {
+                    plot::CurveIntersectionOptions verification;
+                    verification.refinementIterations = 64;
+                    verification.requiredResidualBits = 40;
+                    const auto result = plot::refineCurveIntersections({*first.program, *second.program},
+                        {*firstSamples.curve, *secondSamples.curve}, session.angleSemantics(), verification);
+                    tests.expect(result && result.statistics.intersections == 2,
+                        "PlotIntersections: separate refinement brackets retain roots only 1e-8 apart");
+                }
+            }
+        }
+
+        // Handle intersections pairwise for three or more curves, normalizing shared coordinates.
         const auto zeroProgram = compile(session, request(session, "0", "-2", "2"));
         const auto shiftedSquareProgram = compile(session, request(session, "(x-1/3)^2", "-2", "2"));
         if (xProgram && minusXProgram && zeroProgram) {
@@ -2663,7 +2989,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // off-gridの偶数重根は符号反転しないため，|f-g|の局所極小をbounded refinementする。
+        // Off-grid roots of even multiplicity do not change sign; use bounded refinement of local minima of |f-g|.
         if (shiftedSquareProgram && zeroProgram) {
             const auto squareRequest = request(session, "(x-1/3)^2", "-1", "1");
             const auto zeroRequest = request(session, "0", "-1", "1");
@@ -2686,6 +3012,14 @@ void runPlotSamplingTests(TestRunner& tests) {
                         && countTagged((*intersections.curves)[0], plot::PlotPointTag::CurveIntersection) == 1
                         && countTagged((*intersections.curves)[1], plot::PlotPointTag::CurveIntersection) == 1,
                     "PlotIntersections: off-grid tangential roots become explicit shared vertices");
+                const auto one = numeric::BigFloat::fromBigInt(BigInt{1}, 96);
+                const plot::PlotViewTransform transform{-one, one, -one, one, 96, {150.0, 100.0}};
+                const auto visible = plot::refineCurveIntersections(
+                    {*shiftedSquareProgram.program, *zeroProgram.program},
+                    {*squareSamples.curve, *zeroSamples.curve}, session.angleSemantics(), {}, &transform);
+                tests.expect(visible && visible.statistics.intersections == 1
+                        && visible.statistics.tangentialIntersections == 1,
+                    "PlotIntersections: viewport tangencies survive strict refinement without a coarse layout cutoff");
                 if (intersections) {
                     const auto anchors = plot::collectPlotAnchors(*intersections.curves);
                     tests.expect(anchors.anchors.size() == 1
@@ -2698,7 +3032,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // 小さいが非零の局所minimumは接触交点へ昇格させない。
+        // A small but nonzero local minimum is not promoted to a tangent intersection.
         const auto nearMissProgram = compile(session, request(session, "(x-1/3)^2+1/1000", "-1", "1"));
         if (nearMissProgram && zeroProgram) {
             const auto nearMissRequest = request(session, "(x-1/3)^2+1/1000", "-1", "1");
@@ -2724,7 +3058,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // 一組に複数の横切り交点があっても全て保持する。
+        // Retain every crossing when a curve pair has several intersections.
         const auto cubicProgram = compile(session, request(session, "x^3-x", "-2", "2"));
         if (cubicProgram && zeroProgram) {
             const auto cubicRequest = request(session, "x^3-x", "-2", "2");
@@ -2748,7 +3082,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // affine同一線は無限個の交点を列挙しない。
+        // Identical affine lines do not enumerate infinitely many intersections.
         if (xProgram) {
             const auto xRequestA = request(session, "x", "-1", "1");
             const auto xRequestB = request(session, "x", "-1", "1");
@@ -2771,7 +3105,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // domain分割された曲線同士ではpoleを跨いだ偽交点を作らない。
+        // Domain-separated curves must not create false intersections across poles.
         const auto reciprocalProgram = compile(session, request(session, "1/(x-1)", "0", "2"));
         if (reciprocalProgram && zeroProgram) {
             const auto reciprocalRequest = request(session, "1/(x-1)", "0", "2");
@@ -2795,7 +3129,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // 近接した二つの横切り根も別anchorとして残す。
+        // Retain nearby crossing roots as separate anchors.
         const auto closeRootsProgram = compile(session, request(session, "x^2-1/10000", "-1/10", "1/10"));
         if (closeRootsProgram && zeroProgram) {
             const auto closeRootsRequest = request(session, "x^2-1/10000", "-1/10", "1/10");
@@ -2829,7 +3163,7 @@ void runPlotSamplingTests(TestRunner& tests) {
             }
         }
     
-        // 接触候補の探索自体にも独立したresource boundを持たせる。
+        // Contact-candidate search has its own independent resource bound.
         if (shiftedSquareProgram && zeroProgram) {
             const auto squareRequest = request(session, "(x-1/3)^2", "-1", "1");
             const auto zeroRequest = request(session, "0", "-1", "1");

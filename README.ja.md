@@ -7,74 +7,104 @@ Licensed under the BSD 3-Clause License
 
 [English](README.md) | [日本語](README.ja.md)
 
-## 概要
+mmCal は，整数・分数・根号や記号式を扱うコマンドライン電卓である。厳密な値を保ったまま式を組み合わせ，必要なところで `N[式,桁数]` を使って近似値を求められる。
 
-mmCalculator（以下mmCal）は，研究・設計・製造などの技術用途を想定した，厳密計算を優先する(exact-first)CLI数式計算機／小型CASである。
+## 細かいことは置いておいて使用例 - 六つの数学の小問
 
-一般的な電卓として使える一方で，次の機能を備える。
+各例は `In` の `>` より右の式を上から順に入力する。角度は既定のラジアンである。`mmCal --layout single` で起動すると，配列も以下と同じく1行で表示される。詳しい記法は[早見表](docs/CHEATSHEET.ja.md)と[リファレンス](docs/reference.ja.md)を参照。
 
-- **整数・分数・記号式を，可能な限り厳密(exact)な形のまま計算**
-- 過去の計算結果を用いた連続計算
-- 変数およびユーザー定義函数
-- 複素数，ベクトル，行列
-- 展開・因数分解・簡約・Taylor/Laurent/Puiseux/対数級数展開・微分・積分・極限・方程式求解
-- 任意精度の数値近似，特殊函数，統計，信号処理
+### 例1 - 18桁では整数，36桁では？
 
-鈍重なシステムとは違い，本ツールは：
-
-> **軽量，そしてすぐに使える — 実務に役立つ実用的なツール**
-
-また一般的な電卓のように入力直後から`double`へ変換せず，必要なときだけ数値近似を求める。
-
-## 細かいことは置いといて実例超特急
+$e^{\pi\sqrt{163}}$ を，有効数字18桁と36桁で比べる。
 
 ```text
-In [1]> 999999999999999999999999999999^2
-Out[1]> 999999999999999999999999999998000000000000000000000000000001
+In [1]> N[exp[Pi*sqrt[163]],18]
+Out[1]> 262537412640768744.0
 
-In [2]> 0.1+0.2==0.3
-Out[2]> True
-
-In [3]> sqrt[72]+sin[Pi/6]
-Out[3]> 1/2+6sqrt[2]
-
-In [4]> factor[expand[(x+1)^3]-1]
-Out[4]> x*(x^2+3x+3)
-
-In [5]> fullSimplify[(x^2-1)/(x-1),x!=1]
-Out[5]> x+1
-
-In [6]> simplify[sqrt[x^2],element[x,Real]]
-Out[6]> abs[x]
-
-In [7]> D[exp[x^2],x]
-Out[7]> 2x exp[x^2]
-
-In [8]> integrate[x^2+sin[x],{x,0,Pi}]
-Out[8]> 2+Pi^3/3
-
-In [9]> limit[(1-cos[x])/x^2,x,0]
-Out[9]> 1/2
-
-In [10]> solve[1.1^x==x^2,x,Real]
-Out[10]> {x == -2lambertw[log[11/10]/2]/log[11/10], x == -2lambertw[-log[11/10]/2]/log[11/10], x == -2lambertw[-1, -log[11/10]/2]/log[11/10]}
-
-In [11]> N[%,20]
-Out[11]> {x == -0.95548727594562198165, x == 1.0513800237472769374, x == 95.716830168405222740}
-
-In [12]> inverse[{{1,2},{3,4}}]
-Out[12]> {{-2, 1}, {3/2, -1/2}}
-
-In [13]> ifft[fft[{1,2,3,4,5,6,7}]]
-Out[13]> {1, 2, 3, 4, 5, 6, 7}
+In [2]> N[exp[Pi*sqrt[163]],36]
+Out[2]> 262537412640768743.999999999999250073
 ```
 
-以下では概要のみを示す。
-各函数の仕様や内部の詳細は[リファレンス](docs/reference.ja.md)または`docs`フォルダ内の文書を参照。
+次の整数まで，あと約 $7.5\times10^{-13}$ である。最初の近似値にはこの差が見えない。そこで2回目も元の式から計算する。
+
+### 例2 - 2と4を見つけたら，もう一つ
+
+$2^x=x^2$ に $2$ と $4$ を代入すれば，どちらも両辺が一致する。実数解はこれで全部だろうか。
+
+```text
+In [3]> N[at[solve[2^x==x^2,x,Real],x],10]
+Out[3]> {-0.7666646960, 2.0, 4.0}
+```
+
+負の側では $2^x$ は増加し，$x^2$ は減少する。$x=-1$ と $x=0$ で大小が逆転するので，この間でちょうど一度交わる。
+
+### 例3 - 目を彫り替えたサイコロを，和だけで見抜けるか
+
+公平な六面サイコロを独立に二つ振る。一方の目を `1,2,2,3,3,4`，もう一方を `1,3,4,5,6,8` に彫り替えた。普通のサイコロ二つと，出目の和の分布はどう変わるだろうか。
+
+```text
+In [4]> convolve[{1,1,1,1,1,1},{1,1,1,1,1,1}]
+Out[4]> {1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1}
+
+In [5]> convolve[{1,2,2,1},{1,0,1,1,1,1,0,1}]==%
+Out[5]> True
+```
+
+各配列には，1の目から順に面の数を入れる。例えば `{1,2,2,1}` は，1と4が各1面，2と3が各2面である。畳み込み `convolve` は，和が2から12になる場合の数を順に返す。`%` で直前の結果と比べると，どの和も場合の数が一致する。
+
+### 例4 - 分子と分母が，もう一度現れる
+
+$\sqrt{2}$ の12桁の近似値から分数 $p/q$ を求め，分子と分母をペル方程式 $p^2-2q^2=1$ に入れてみる。
+
+```text
+In [6]> rationalize[N[sqrt[2],12]]
+Out[6]> 665857/470832
+
+In [7]> 665857^2-2*470832^2
+Out[7]> 1
+
+In [8]> expand[(3+2sqrt[2])^8]
+Out[8]> 665857+470832sqrt[2]
+```
+
+同じ二つの整数が，今度は展開式の係数として現れる。$3+2\sqrt{2}$ と $3-2\sqrt{2}$ の積は1であり，それぞれを8乗しても積は1のままである。
+
+### 例5 - フィボナッチ数を留数で取り出す
+
+$F_0=0$，$F_1=1$ とする。母函数 $1/(1-x-x^2)=1+x+2x^2+3x^3+5x^4+\cdots$ の係数を順に読むと，フィボナッチ数が並ぶ。$x^{20}$ の係数は $F_{21}$ である。
+
+```text
+In [9]> seriesCoefficient[1/(1-x-x^2),{x,0,20}]
+Out[9]> 10946
+
+In [10]> residue[1/(z^21*(1-z-z^2)),{z,0}]
+Out[10]> 10946
+```
+
+$z^{21}$ で割ると，$z^{20}$ の項は $z^{-1}$ の項に移る。その係数が原点での留数である。
+
+### 例6 - 四分円と，円の見えない二つの式
+
+半径1の四分円の面積，有限和の極限，そして正の実数 $n$ を含む積分を比べる。
+
+```text
+In [11]> integrate[sqrt[1-x^2],{x,0,1}]
+Out[11]> Pi/4
+
+In [12]> limit[sum[n/(n^2+k^2),{k,1,n}],n,Infinity]
+Out[12]> Pi/4
+
+In [13]> integrate[sin[x]^n/(sin[x]^n+cos[x]^n),{x,0,Pi/2},n>0]
+Out[13]> Pi/4
+```
+
+和の各項は $\frac{1}{n}\frac{1}{1+(k/n)^2}$ と書ける。これは $1/(1+x^2)$ を区間 $[0,1]$ で積分するための区分求積であり，極限は $\arctan 1-\arctan 0$ である。
+
+最後の積分では $x$ を $\pi/2-x$ に置き換えると正弦と余弦が入れ替わる。元の被積分函数と足せば1になるので，答えはいつでも積分区間の長さの半分である。
 
 ## v1.6.1
 
-v1.6.1は，正しさと境界品質を主眼とするreleaseである。`sin` / `cos`高次冪のdirect積分にあった256→257の性能崖を解消し，`nintegrate`を単一global誤差上界からcertified adaptive subdivisionへ変更した。generic Gammaは旧500→600桁境界を越え，`expand`や整数論frontendがbackend上限でheld resultを返す場合は明示的なWarningを出す。全変更は[`CHANGELOG.ja.md`](CHANGELOG.ja.md)を参照。
+`at[解集合,変数]` で指定した変数の解をまとめて取り出せる。陰函数・逆函数・媒介変数表示の微分，曲線間の面積や弧長の計算，閉区間での不等式の証明を追加した。対話画面は複数行入力に対応し，図を PNG・WebP でも保存できる。単位の書き方と `factorint` の返値など，互換性に関わる変更は[変更履歴](CHANGELOG.ja.md)を参照。
 
 ## v1.6.0
 
@@ -82,7 +112,7 @@ v1.6.0は，**描画・Export基盤を正式機能として追加し，exact sym
 
 主な変更点:
 
-- **Plot・Graphics**: `Plot` / `ParametricPlot` / `ListPlot` / `Show`，`PlotRange` / `AspectRatio` / `Ticks` / `PlotPoints`，SVG / EPS / PDF / PNG / WebP Exportを追加。3次以下のparametric polynomialはexact Bézier，同一affine phaseの`C+A cos+B sin`は円・楕円・楕円弧としてsampling前に認識する
+- **Plot・Graphics**: `Plot` / `ParametricPlot` / `ListPlot` / `Show`，`PlotRange` / `AspectRatio` / `Ticks` / `PlotPoints`，SVG / EPS / PDF Exportを追加。3次以下のparametric polynomialはexact Bézier，同一affine phaseの`C+A cos+B sin`は円・楕円・楕円弧としてsampling前に認識する
 - **Ruleと言語接続**: 第一級式`Rule[lhs,rhs]`と右結合`lhs -> rhs`を追加し，Plot option等を通常Symbolのままconsumer側で解釈する
 - **一般因数分解**: `Q[x]`のsquare-free分解，Berlekamp / Cantor–Zassenhaus，複数good primeのfactor-degree絞込み，quadratic Hensel，Zassenhaus再結合，CLD + exact LLLをbounded pipelineとして接続した
 - **記号積分**: Hermite reduction / LRT compact residue，`Q(x)`上のRisch differential equation，単一primitive / exponential differential tower，primitive rational caseをexact certificate付きで拡張した
@@ -95,12 +125,14 @@ v1.6.0は，**描画・Export基盤を正式機能として追加し，exact sym
 
 Windowsでは`mmCal.exe`を起動するだけ。
 
+起動後は `:help` で使い方を確認でき，`:quit` で終了する。数式の途中で括弧が開いていれば次の行に続けられる。`...>` の行で `:cancel` と入力すると，書きかけの式を破棄する。
+
 起動時に表示桁数や既定角度を指定できる。
 
 ```text
-mmCal --fix 16 --angle deg
-mmCal --angle rad
-mmCal --angle grad --fix 8
+mmCal --fix 16 --angle Deg
+mmCal --angle Rad
+mmCal --angle Grad --fix 8
 mmCal --layout multi
 mmCal --eval "factor[x^2-1]"
 mmCal --batch < expressions.txt
@@ -108,9 +140,9 @@ mmCal --version
 ```
 
 - `--fix 16`: 結果を小数点以下**最大16桁(0..1000)**で表示する。末尾の不要な0は省略
-- `--angle deg`: 角度指定のない三角函数を度として扱う
-- `--angle rad`: ラジアン。既定値
-- `--angle grad`: グラード
+- `--angle Deg`: 角度指定のない三角函数を度として扱う
+- `--angle Rad`: ラジアン。既定値
+- `--angle Grad`: グラード
 - `--layout auto|single|multi`: 通常REPLの表示組版。既定`auto`はTTY上でArray/List/`cases`/解集合を構造的に改行し，pipe/redirect時は1行へ退避する
 - `--eval expr`: 1式だけ評価し，値だけを標準出力へ出す
 - `--batch`: 標準入力を1行1式として同一sessionで順に評価する。
@@ -175,6 +207,8 @@ Arrayや一般のbrace containerは`{...}`を使う。
 ## 4. 角度
 
 既定はラジアンである。`angleMode`でセッション既定を変更でき，`Deg` / `Rad` / `Grad`を式中で明示することもできる。
+
+角度単位名は`--angle`を含めて`Deg`・`Rad`・`Grad`だけである。旧単位名`m`・`mm`・`cm`・`inch`・`deg`・`rad`・`grad`は通常の記号となり，`2m^2`は`2*m^2`を表す。勾配函数`grad[...]`は引き続き使用できる。
 
 ```text
 sin[Pi/6]
@@ -243,7 +277,7 @@ In[-1]
 
 `series`, `normal`, `toNormal`
 
-`D`, `diff`, `integrate`, `nintegrate`, `limit`
+`D`, `implicitD`, `inverseD`, `parametricD`, `diff`, `integrate`, `nintegrate`, `limit`
 
 `solve`, `root`, `groebnerBasis`, `polynomialReduce`, `element`, `if`
 
@@ -314,7 +348,6 @@ Array・線形代数・統計のexact / finite-precision挙動やshape条件はR
 乱数: `randSeed`, `rand`, `randint`, `choice`, `randn`
 
 乱数はセッション状態を持ち，同じseedで同じ列を再現できる。暗号用途ではない。
-
 
 ## 10. Plot・Graphics・Export
 
@@ -397,7 +430,7 @@ aliasを含む現在の名前一覧は`:help functions`を参照。
 
 ## 16. テスト・制作環境
 
-v1.6.1では，Linux Release（GCC，LTO off）検証buildで内部回帰テスト **5526 / 5526**，全10本のブラックボックステスト **2762 / 2762**，CLI automation contract **22 / 22** の通過を確認している。shape・健全性監査では，算術・数値のランダム460ケース，最大深さ8の文法生成式512ケース，数値保証境界128ケース（seed `20261003`），正規化とerror後復元を含むEngine protocolの8応答も通過した。
+2026-10-14の積分高速化後，内部回帰は9群・73スイート・**10441 / 10441 assertion**，black boxは16ファイル・**3515 / 3515入力**，CLI automationは**27 / 27**，実行器は**38 / 38検査メソッド**，Engine workflowsは**16 / 16**をLinux GCCで確認した。必要性・重複・残る不足・群ごとの実行方法は[テストの構成と点検](docs/testing.ja.md)，公開CLIのデータとセッション規約は[black box](test_set/README.md)に記す。
 exact算術，境界値，定義域，エラー分類，formatterの再入力性，数値近似の保証区間などを重点的に検証している。
 さらに`mmCal.Benchmarks`を独立projectとして用意し，固定seedのランダム正当性試験，算法閾値 sweep，巨大数・高精度函数の性能比較を通常testから分離して実行できる。
 
@@ -442,4 +475,3 @@ LinuxではGCCおよびClangによるビルド・テストも行っている。
 ## 将来のお話
 
 - `for`的なものは欲しいよね
-- `plot`函数（グラフ描画）

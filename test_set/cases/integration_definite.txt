@@ -1,0 +1,239 @@
+# mmCal public CLI回帰検査：定積分，対称性，周期と広義積分。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 定積分，対称性，周期と広義積分。
+integrate[x^2,{x,0,1}] ==> 1/3
+integrate[sin[x],{x,0,Pi}] ==> 2
+integrate[1/x,{x,1,2}] ==> log[2]
+integrate[1/sqrt[x],{x,0,1}] ==> 2
+integrate[exp[-x^2],{x,0,Infinity}] ==> sqrt[Pi]/2
+integrate[exp[-x^2],{x,-Infinity,Infinity}] ==> sqrt[Pi]
+integrate[log[log[x]],{x,1,E}] ==> -digamma[1]-li[E]
+
+# @session
+# 定積分，対称性，周期と広義積分。
+integrate[{x,x^2},{x,0,1}] ==> {1/2, 1/3}
+
+# @session
+# 定積分，対称性，周期と広義積分。
+integrate[sqrt[x]/(1+3*x^2)^3,{x,0,Infinity}] ==> beta[3/4, 9/4]/(2*3^(3/4))
+integrate[x^(a-1)/(1+c*x^2)^b,{x,0,Infinity},{a>0,b>a/2,c>0}] ==> beta[a/2, b-a/2]/(2c^(a/2))
+integrate[exp[-2*x]/(1+x),{x,0,Infinity}] ==> -Ei[-2]exp[2]
+N[integrate[sqrt[x]*exp[-2*x]/(1+x)^(1/3),{x,0,Infinity}],30] ==> 0.265878180731790163402491113846
+N[integrate[sqrt[x]*exp[-100*x]/(1+x)^(1/3),{x,0,Infinity}],30] ==> 0.000881867704638844887458197747397
+precision[N[integrate[sqrt[x]*exp[-100*x]/(1+x)^(1/3),{x,0,Infinity}],30]] ==> 30
+N[integrate[exp[-2*x]/(1+x)^2,{x,0,Infinity}],30] ==> 0.277342766223554830605676684643
+N[integrate[x^2*exp[-2*x]/(1+x)^4,{x,0,Infinity}],30] ==> 0.0169234761530343788874811770226
+integrate[x^(a-1)*(1-x)^(b-1)*exp[-c*x],{x,0,1},{a>0,b>0,c<0}] ==> beta[a, b]hypergeometric1F1[a, a+b, -c]
+integrate[exp[-x]/(sqrt[x]*sqrt[1-x]),{x,0,1}] ==> beta[1/2, 1/2]hypergeometric1F1[1/2, 1, -1]
+N[integrate[exp[-x]/(sqrt[x]*sqrt[1-x]),{x,0,1}],30] ==> 2.02643806694935530514336305543
+dimensions[N[integrate[table[exp[-2*x]/(1+x)^j,{j,{1,2}}],{x,0,Infinity}],30]] ==> {2}
+dimensions[N[integrate[reshape[{}, {0,3}],{x,0,Infinity}],30]] ==> {0, 3}
+
+# @session
+# 定積分，対称性，周期と広義積分。
+# 正則な三角式は半角tanの端点の穴へ落とさず計算する。
+integrate[(1-1/2cos[t])(1-1/2cos[t]),{t,0,Pi}] ==> 9Pi/8
+integrate[cos[t](1-sin[t]^2),{t,0,Pi}] ==> 0
+integrate[(-3/(2cos[x]^2+1)+(2cos[x]^2+1)/((cos[x]^2)^2+cos[x]^2+1))sin[2x],{x,0,Pi/2}] ==> -log[3]/2
+integrate[1/2cos[theta]^2,{theta,-Pi/2,Pi/3}] ==> Pi/8+(Pi/3+sqrt[3]/4)/4
+integrate[(cos[x]^2-1)*-sin[x],{x,0,Pi}] ==> 4/3
+integrate[8(1-sin[x]^2)cos[x]+3cos[2x]+5,{x,0,Pi}] ==> 5Pi
+integrate[sin[t](1-2cos[t]),{t,Pi,2Pi}] ==> -2
+integrate[(1+cos[x])^2,{x,0,2Pi}] ==> 3Pi
+integrate[sin[2x]/(1+sin[x]^2),{x,0,Pi/2}] ==> log[2]
+integrate[sin[2x]/(1+cos[x]^2),{x,0,Pi/2}] ==> log[2]
+integrate[cos[x]^2 sin[2x],{x,0,Pi/2}] ==> 1/2
+integrate[sin[(2x)Deg]/(1+cos[x Deg]^2),{x,0,90}] ==> log[2]/(Pi/180)
+integrate[1/(2+cos[x]),{x,0,Pi}] ==> Pi sqrt[3]/3
+integrate[1/(2+cos[x]),{x,0,2Pi}] ==> 2Pi sqrt[3]/3
+integrate[sin[2x]/cos[x]^2,{x,0,Pi/2}] ==> integrate[sin[2x]/cos[x]^2, {x, 0, Pi/2}]
+integrate[sin[x]+gamma[x],{x,0,1}] ==> integrate[gamma[x]+sin[x], {x, 0, 1}]
+integrate[sin[2(x+2I)]/cos[x+2I]^2,{x,Pi/2-1/10,Pi/2+1/10}] ==> integrate[sin[2(x+2I)]/cos[x+2I]^2, {x, Pi/2-1/10, 1/10+Pi/2}]
+
+# @session
+# 定積分，対称性，周期と広義積分。
+# 周期，区分，逆数対称，Wallis，パラメータと広義積分。
+integrate[abs[sin[x]],{x,0,1000000*Pi}] ==> 2000000
+integrate[abs[sin[x]],{x,1,100*Pi+1}] ==> 200
+integrate[abs[cos[2*x+1]],{x,0,100*Pi}] ==> 200
+integrate[1/(2+cos[x]),{x,0,2000*Pi}] ==> 2000Pi sqrt[3]/3
+integrate[1/(2+cos[x]),{x,0,2000*Pi+Pi/2}] ==> 6001Pi sqrt[3]/9
+integrate[1/(2+cos[x]),{x,0,2*Pi*n},{element[n,Integer],n>0}] ==> 2Pi n sqrt[3]/3
+integrate[cases[1 if sin[x]>0;2],{x,0,1000000*Pi}] ==> 1500000Pi
+integrate[abs[x^2-2],{x,-2,2}] ==> -8/3+16sqrt[2]/3
+integrate[cases[3 if x^2<2;1],{x,-2,2}] ==> 4+4sqrt[2]
+integrate[abs[x-a],{x,0,1},{a>0,a<1}] ==> a^2/2+(1-a)^2/2
+integrate[cases[x if x<a;2*x],{x,0,1},{a>0,a<1}] ==> (2a+2)(1-a)/2+a^2/2
+integrate[cases[1 if x<a;2 if x<b;3],{x,0,1},{a>0,b>a,b<1}] ==> 3+a-3b-2(a-b)
+integrate[log[x]/(1+x^2),{x,0,Infinity}] ==> 0
+integrate[log[x]^3/(1+x^2),{x,0,Infinity}] ==> 0
+integrate[log[x]/(1+x)^2,{x,0,Infinity}] ==> 0
+integrate[log[x]/(1+x^2),{x,1/2,2}] ==> 0
+integrate[log[x]/(x-1)^2,{x,0,Infinity}] ==> integrate[log[x]/(x-1)^2, {x, 0, Infinity}]
+integrate[log[x]/x,{x,0,Infinity}] ==> integrate[log[x]/x, {x, 0, Infinity}]
+integrate[tan[x],{x,0,100*Pi}] ==> integrate[tan[x], {x, 0, 100Pi}]
+integrate[sin[x]^n,{x,0,Pi/2},n>-1] ==> beta[(n+1)/2, 1/2]/2
+integrate[sin[x]^n*cos[x]^m,{x,0,Pi/2},{n>-1,m>-1}] ==> beta[(n+1)/2, (m+1)/2]/2
+integrate[sin[x]^n,{x,0,Pi},n>=0] ==> beta[(n+1)/2, 1/2]
+integrate[sin[2*x+1]^n,{x,-1/2,(Pi-1)/2},n>-1] ==> beta[(n+1)/2, 1/2]/2
+integrate[abs[sin[x]]^n,{x,0,100*Pi},n>-1] ==> 100beta[(n+1)/2, 1/2]
+integrate[sin[x]^n,{x,0,Pi/2}] ==> integrate[sin[x]^n, {x, 0, Pi/2}]
+integrate[sin[x]^n,{x,0,Pi/2},n<-1] ==> integrate[sin[x]^n, {x, 0, Pi/2}]
+integrate[exp[a*x],{x,0,1},element[a,Real]] ==> cases[exp[a]/a-1/a if a != 0; 1 if a == 0]
+integrate[x/x,{x,-1,1},x!=0] ==> 2
+integrate[(x^2-1)/(x-1),{x,0,2}] ==> 4
+integrate[sin[x]/x,{x,0,1}] ==> Si[1]
+integrate[x^2/sqrt[1-x^2],{x,-1,1}] ==> Pi/2
+integrate[x^4/sqrt[1-x^2],{x,-1,1}] ==> 3Pi/8
+integrate[(1+x^2)/sqrt[4-x^2],{x,-2,2}] ==> 3Pi
+integrate[1/(1+exp[x]),{x,0,Infinity}] ==> log[2]
+integrate[1/x,{x,-1,1}] ==> integrate[1/x, {x, -1, 1}]
+
+# @session --angle Deg
+# 定積分，対称性，周期と広義積分。
+integrate[abs[sin[x]],{x,0,180000000}] ==> 2000000/(Pi/180)
+integrate[sin[x]^n,{x,0,90},n>-1] ==> beta[(n+1)/2, 1/2]/(Pi/90)
+integrate[abs[sin[x Rad]],{x,0,100*Pi}] ==> 200
+
+# @session --angle Grad
+# 定積分，対称性，周期と広義積分。
+integrate[abs[sin[x]],{x,0,200000000}] ==> 2000000/(Pi/200)
+integrate[sin[x]^n,{x,0,100},n>-1] ==> beta[(n+1)/2, 1/2]/(Pi/100)
+
+# @session
+# 定積分，対称性，周期と広義積分。
+# 仮定省略と複素パラメータでも，有限entire族のa=0を保つ。
+integrate[exp[a*x],{x,0,1}] ==> cases[exp[a]/a-1/a if a != 0; 1 if a == 0]
+
+# @session
+# 定積分，対称性，周期と広義積分。
+# 数学的な独立式，実区間と定義域。
+N[integrate[log[sin[x]],{x,0,Pi/2}],20] => -1.0887930451518010653
+N[integrate[log[cos[x]]^2,{x,0,Pi/2}],20] => 2.0466220244727406462
+N[integrate[log[sin[x]]*log[cos[x]],{x,0,Pi/2}],20] => 0.10872973195400188520
+N[integrate[log[tan[x]]^2,{x,0,Pi/2}],20] => 3.8757845850374775219
+N[integrate[x*log[sin[x]],{x,0,Pi/2}],20] => -0.32923616284981706824
+N[integrate[x*log[cos[x]],{x,0,Pi/2}],20] => -1.3810359531144620680
+N[integrate[x*log[tan[x]],{x,0,Pi/2}],20] => 1.0517997902646449997
+N[integrate[log[sin[x]],{x,0,Pi}],20] => -2.1775860903036021305
+N[integrate[log[sin[x]]^2,{x,0,Pi}],20] => 4.0932440489454812923
+N[integrate[log[abs[sin[x]]],{x,-10*Pi,10*Pi}],20] => -43.551721806072042610
+N[integrate[log[abs[sin[x]]]^2,{x,-10*Pi,10*Pi}],20] => 81.864880978909625847
+N[integrate[log[sin[x]^2],{x,0,2*Pi}],20] => -8.7103443612144085220
+N[integrate[log[2*sin[x]],{x,0,Pi/2}],20] => 0
+N[integrate[log[2*cos[x]]^2,{x,0,Pi/2}],20] => 1.2919281950124925073
+N[integrate[log[sin[2*x+1]],{x,-1/2,(Pi/2-1)/2}],20] => -0.54439652257590053263
+N[integrate[x*log[sin[Pi/2-x]],{x,0,Pi/2}],20] => -1.3810359531144620680
+N[integrate[log[sin[x]],{x,Pi/2,0}],20] => 1.0887930451518010653
+N[integrate[log[sin[x Deg]],{x,0,90}],20] => -62.383246250395077848
+N[integrate[log[cos[x Grad]]^2,{x,0,100}],20] => 130.29200473423146429
+N[integrate[log[2+cos[x]],{x,0,Pi}],20] => 1.9597591637624661976
+N[integrate[log[2-cos[x]],{x,0,Pi}],20] => 1.9597591637624661976
+N[integrate[log[1+cos[x]],{x,0,Pi}],20] => -2.1775860903036021305
+N[integrate[log[1-cos[x]],{x,0,Pi}],20] => -2.1775860903036021305
+N[integrate[log[3+cos[x]+sin[x]],{x,0,2*Pi}],20] => 6.5204138886067688015
+N[integrate[log[3+cos[x]+sin[x]],{x,1,1+2*Pi}],20] => 6.5204138886067688015
+N[integrate[sin[x]*log[sin[x]],{x,0,Pi/2}],20] => -0.30685281944005469058
+N[integrate[sin[x]*log[tan[x]],{x,0,Pi/2}],20] => 0.69314718055994530942
+N[integrate[sin[x]*log[tan[x]]^2,{x,0,Pi/2}],20] => 2.1253870807664278611
+N[integrate[sin[x]*cos[x]*log[sin[x]]*log[cos[x]],{x,0,Pi/2}],20] => 0.044383241643971695441
+N[integrate[sin[x]^2*log[sin[x]],{x,0,Pi/2}],20] => -0.15169744087717637782
+N[integrate[(1+sin[x])*log[sin[x]],{x,0,Pi/2}],20] => -1.3956458645918557558
+N[integrate[log[sin[x]]+sin[x]^2,{x,0,Pi/2}],20] => -0.30339488175435275563
+N[integrate[cos[x]/(1-sin[x]^2),{x,0,Pi/3}],20] => 1.3169578969248167086
+N[integrate[(cos[x]^2-1)*(-sin[x]),{x,0,Pi}],20] => 1.3333333333333333333
+integrate[log[sin[x]],{x,0,2*Pi}] ==> integrate[log[sin[x]], {x, 0, 2Pi}]
+integrate[log[sin[x]]^3,{x,0,Pi/2}] ==> integrate[log[sin[x]]^3,{x,0,Pi/2}]
+integrate[log[sin[x]],{x,0,Pi/3}] ==> integrate[log[sin[x]],{x,0,Pi/3}]
+integrate[sin[x]^n*log[sin[x]],{x,0,Pi/2}] ==> integrate[sin[x]^n log[sin[x]], {x, 0, Pi/2}]
+integrate[log[1+100*I*cos[x]+100*sin[x]],{x,0,2*Pi}] ==> integrate[log[1+100I cos[x]+100sin[x]], {x, 0, 2Pi}]
+integrate[log[2+I*cos[x]],{x,0,Pi}] ==> integrate[log[2+I cos[x]], {x, 0, Pi}]
+integrate[I/(-1+I*x),{x,-1,1}] ==> integrate[I/(I x-1), {x, -1, 1}]
+integrate[I*exp[-1+I*x]/(-1+I*x),{x,-1,1}] ==> integrate[I exp[I x-1]/(I x-1), {x, -1, 1}]
+
+# @session --angle Deg
+# 定積分，対称性，周期と広義積分。
+N[integrate[log[sin[x]],{x,0,90}],20] => -62.383246250395077848
+
+# @session
+# 定積分，対称性，周期と広義積分。
+fullSimplify[integrate[cos[x]^(n+2),{x,0,Pi/2},n>0]-(n+1)/(n+2)*integrate[cos[x]^n,{x,0,Pi/2},n>0],n>0] ==> 0
+N[integrate[sqrt[1-3/4*sin[x]^2],{x,0,2*Pi}],30] => 4.84422411027383809921425159820
+N[integrate[sqrt[2-2*cos[x]],{x,0,2*Pi}],30] => 8
+N[integrate[sqrt[4-3*cos[x]^2],{x,0,2*Pi}],30] => 9.68844822054767619842850319639
+N[integrate[x*(x-x^2),{x,0,1}]/areaBetween[x,x^2,{x,0,1}],30] => 0.50
+N[integrate[(x^2-x^4)/2,{x,0,1}]/areaBetween[x,x^2,{x,0,1}],30] => 0.40
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[log[x]/(1+x^2),{x,0,Infinity}] ==> 0
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[1/(c-x^2),{x,-sqrt[c],sqrt[c]},c>0] ==> integrate[1/(c-x^2), {x, -sqrt[c], sqrt[c]}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[1/sqrt[c-x^2],{x,-2*sqrt[c],2*sqrt[c]},c>0] ==> integrate[1/sqrt[c-x^2], {x, -2sqrt[c], 2sqrt[c]}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[(x-a)^(-1)*(b-x)^(-1),{x,a,b},{element[a,Real],b>a}] ==> integrate[(b-x)^(-1)(x-a)^(-1), {x, a, b}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[(x-a)^(p-1)*(b-x)^(q-1),{x,a,b},{element[a,Real],b>a,p>=0,q>0}] ==> integrate[(b-x)^(q-1)(x-a)^(p-1), {x, a, b}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[(-x+a)^(p-1)*(b-x)^(q-1),{x,a,b},{element[a,Real],b>a,p>0,q>0}] ==> integrate[(a-x)^(p-1)(b-x)^(q-1), {x, a, b}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[exp[-a*x^2]/x,{x,0,Infinity},a>0] ==> integrate[exp[-a x^2]/x, {x, 0, Infinity}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[exp[-a*x^2]/sqrt[x],{x,0,Infinity},a>=0] ==> integrate[exp[-a x^2]/sqrt[x], {x, 0, Infinity}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[exp[-a*x^2]/sqrt[x],{x,0,Infinity}] ==> integrate[exp[-a x^2]/sqrt[x], {x, 0, Infinity}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[x^(s-1)/(1+c*x^2)^p,{x,0,Infinity},{c>0,s>0,2*p>=s}] ==> integrate[x^(s-1)/(1+c x^2)^p, {x, 0, Infinity}]
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[log[x^2],{x,-1,1}] ==> -4
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[1/x,{x,-1,1}] ==> integrate[1/x, {x, -1, 1}]
+
+# @session
+# 定積分，対称性，周期と広義積分。
+dimensions[integrate[{sqrt[x]*exp[-2*x^2],exp[-2*x^2]/sqrt[x]},{x,0,Infinity}]] ==> {2}
+dimensions[integrate[reshape[{}, {0,3}],{x,0,Infinity}]] ==> {0, 3}
+
+# @session --angle Rad
+# 定積分，対称性，周期と広義積分。
+integrate[log[x^2],{x,-1,0}] ==> -2
+integrate[log[x^2],{x,0,1}] ==> -2
+integrate[log[x^2],{x,1,-1}] ==> 4
+integrate[log[x^4],{x,-1,1}] ==> -8
+integrate[log[x^6],{x,-1,1}] ==> -12
+integrate[log[3*x^2],{x,-1,1}] ==> -4+2log[3]
+integrate[log[(x-1)^2],{x,0,2}] ==> -4
+integrate[log[x^2-2*x+1],{x,0,2}] ==> -4
+integrate[log[(2*x-1)^2],{x,0,1}] ==> -2
+integrate[log[(x-1/3)^2],{x,0,1}] ==> -2+log[1/9]/3+2log[4/9]/3
+integrate[x*log[x^2],{x,-1,1}] ==> 0
+integrate[x^2*log[x^2],{x,-1,1}] ==> -4/9
+integrate[log[x^2*(1+x)],{x,-1,1}] ==> -6+2log[2]
+integrate[log[x^2]/x,{x,-1,1}] ==> integrate[log[x^2]/x, {x, -1, 1}]
+integrate[log[-x^2],{x,-1,1}] ==> integrate[log[-x^2], {x, -1, 1}]
+integrate[log[x^2-1],{x,-2,2}] ==> integrate[log[x^2-1], {x, -2, 2}]

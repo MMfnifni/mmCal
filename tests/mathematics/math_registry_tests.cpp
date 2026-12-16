@@ -1,4 +1,4 @@
-// 函数のdomain・逆函数・周期などの数学metadataの回帰テスト
+// Regression tests for math registry.
 #include "math_registry_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"

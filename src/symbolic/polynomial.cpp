@@ -1483,10 +1483,7 @@ namespace {
     return polynomial.degree() == 0 && polynomial.coefficient(0) == one();
 }
 
-struct SquareFreeRationalFactor final {
-    RationalPolynomial polynomial;
-    std::size_t multiplicity = 1;
-};
+} // namespace
 
 [[nodiscard]] std::optional<std::vector<SquareFreeRationalFactor>>
 squareFreeRationalFactorization(const RationalPolynomial& input) {
@@ -1521,6 +1518,8 @@ squareFreeRationalFactorization(const RationalPolynomial& input) {
     }
     return result;
 }
+
+namespace {
 
 using ModPolynomial = std::vector<std::uint32_t>;
 using IntegerPolynomial = std::vector<BigInt>;

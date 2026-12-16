@@ -713,6 +713,43 @@ template <class Encloser>
     }
 }
 
+[[nodiscard]] CertifiedTrigEnclosure encloseRealSinCosInterval(
+    FunctionId function,
+    const RealInterval& argument,
+    std::size_t precisionBits) {
+    if (precisionBits == 0)
+        throw std::invalid_argument("Trigonometric precision must be at least one bit");
+    if (argument.isPoint())
+        return encloseReducedRadian(function, argument.lower().toRational(), precisionBits);
+
+    const Rational lower = argument.lower().toRational();
+    const Rational upper = argument.upper().toRational();
+    // 求積の実区間はprecisionを上げても狭まらない。全実軸の値域を
+    // 保証して導函数の剰余上界へ渡し，必要な細分化は求積器が担当する。
+    if (upper - lower >= rational(2))
+        return {RealInterval::fromRationalBounds(rational(-1), rational(1), precisionBits),
+            0, precisionBits};
+    if ((lower >= rational(-4) && upper <= rational(4))
+        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
+        return encloseFunctionAtRadianInterval(function, argument, precisionBits);
+
+    try {
+        return mapReducedSinCos(function, reduceRadianInterval(argument, precisionBits), precisionBits);
+    }
+    catch (const PrecisionInsufficient&) {
+        // 象限境界を跨ぐ短い区間にもsin/cosは連続で1-Lipschitzである。
+        // exactな中点だけを縮約し，入力半径を足してから既知の値域へ交差する。
+        const auto bits = checkedPrecisionAdd(precisionBits, 16,
+            "Trigonometric interval precision is too large");
+        auto point = encloseReducedRadian(function, (lower + upper) / rational(2), bits);
+        const auto radius = RealInterval::fromRational((upper - lower) / rational(2), bits);
+        const auto expanded = add(point.interval, symmetricInterval(radius.upper()), bits);
+        const auto lo = std::max(rational(-1), expanded.lower().toRational());
+        const auto hi = std::min(rational(1), expanded.upper().toRational());
+        return {RealInterval::fromRationalBounds(lo, hi, precisionBits), point.termsUsed, precisionBits};
+    }
+}
+
 } // namespace
 
 CertifiedTrigEnclosure encloseSinRadian(
@@ -748,40 +785,13 @@ CertifiedTrigEnclosure encloseTanRadian(
 CertifiedTrigEnclosure encloseSinRadianInterval(
     const RealInterval& argument,
     std::size_t precisionBits) {
-    /*
-    旧実装ではpoint interval以外を常に巨大radianのままTaylor評価していた。
-    小さい区間は従来Taylorを維持し、|x|が大きい場合だけPi/2の同一象限を
-    区間全体で証明してから小区間へ縮約する。
-    */
-    if (argument.isPoint())
-        return encloseReducedRadian(
-            FunctionId::Sin, argument.lower().toRational(), precisionBits);
-
-    const Rational lower = argument.lower().toRational();
-    const Rational upper = argument.upper().toRational();
-    if ((lower >= rational(-4) && upper <= rational(4))
-        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
-        return encloseFunctionAtRadianInterval(FunctionId::Sin, argument, precisionBits);
-
-    return mapReducedSinCos(
-        FunctionId::Sin, reduceRadianInterval(argument, precisionBits), precisionBits);
+    return encloseRealSinCosInterval(FunctionId::Sin, argument, precisionBits);
 }
 
 CertifiedTrigEnclosure encloseCosRadianInterval(
     const RealInterval& argument,
     std::size_t precisionBits) {
-    if (argument.isPoint())
-        return encloseReducedRadian(
-            FunctionId::Cos, argument.lower().toRational(), precisionBits);
-
-    const Rational lower = argument.lower().toRational();
-    const Rational upper = argument.upper().toRational();
-    if ((lower >= rational(-4) && upper <= rational(4))
-        || (precisionBits >= 1024 && lower >= rational(-64) && upper <= rational(64)))
-        return encloseFunctionAtRadianInterval(FunctionId::Cos, argument, precisionBits);
-
-    return mapReducedSinCos(
-        FunctionId::Cos, reduceRadianInterval(argument, precisionBits), precisionBits);
+    return encloseRealSinCosInterval(FunctionId::Cos, argument, precisionBits);
 }
 
 CertifiedTrigEnclosure encloseTanRadianInterval(
@@ -815,6 +825,11 @@ CertifiedTrigEnclosure encloseTanRadianInterval(
 
 std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
     const RealInterval& argument, std::size_t precisionBits) {
+    if (!argument.isPoint()
+        && argument.upper().toRational() - argument.lower().toRational() >= rational(2)) {
+        const auto range = encloseRealSinCosInterval(FunctionId::Sin, argument, precisionBits).interval;
+        return {range, range};
+    }
     if (precisionBits >= 1024) {
         const Rational lower = argument.lower().toRational();
         const Rational upper = argument.upper().toRational();
@@ -854,9 +869,15 @@ std::pair<RealInterval, RealInterval> encloseSinCosRadianInterval(
         return {encloseFunctionAtRadianInterval(FunctionId::Sin, argument, precisionBits).interval,
                 encloseFunctionAtRadianInterval(FunctionId::Cos, argument, precisionBits).interval};
 
-    const ReducedRadianInterval reduced = reduceRadianInterval(argument, precisionBits);
-    return {mapReducedSinCos(FunctionId::Sin, reduced, precisionBits).interval,
-            mapReducedSinCos(FunctionId::Cos, reduced, precisionBits).interval};
+    try {
+        const ReducedRadianInterval reduced = reduceRadianInterval(argument, precisionBits);
+        return {mapReducedSinCos(FunctionId::Sin, reduced, precisionBits).interval,
+                mapReducedSinCos(FunctionId::Cos, reduced, precisionBits).interval};
+    }
+    catch (const PrecisionInsufficient&) {
+        return {encloseRealSinCosInterval(FunctionId::Sin, argument, precisionBits).interval,
+                encloseRealSinCosInterval(FunctionId::Cos, argument, precisionBits).interval};
+    }
 }
 
 CertifiedTrigEnclosure encloseSinTurns(

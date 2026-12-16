@@ -4,11 +4,11 @@
 namespace mmcal::mathematics {
 
 std::optional<AngleUnit> AngleSemantics::parseUnit(std::string_view name) noexcept {
-    if (name == "Deg" || name == "deg")
+    if (name == "Deg")
         return AngleUnit::Degree;
-    if (name == "Rad" || name == "rad")
+    if (name == "Rad")
         return AngleUnit::Radian;
-    if (name == "Grad" || name == "grad")
+    if (name == "Grad")
         return AngleUnit::Gradian;
     return std::nullopt;
 }

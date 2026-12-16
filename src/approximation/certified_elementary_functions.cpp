@@ -734,6 +734,10 @@ ComplexInterval enclosePrincipalComplexAsinh(
 ComplexInterval enclosePrincipalComplexAcosh(
     const ComplexInterval& value,
     std::size_t precisionBits) {
+    if (value.isProvablyReal() && value.real().upper().toRational() <= rational(-1)) {
+        // DLMF 4.37.23, the principal value on the negative real cut.
+        return {encloseAcoshReal(negate(value.real()), precisionBits), piInterval(precisionBits)};
+    }
     if (const auto stable = stableAcoshAcrossInteriorCut(value, precisionBits))
         return *stable;
     const ComplexInterval raw = rawPrincipalInverse(
@@ -754,6 +758,14 @@ ComplexInterval enclosePrincipalComplexAtanh(
 ComplexInterval enclosePrincipalComplexAsinRadian(
     const ComplexInterval& value,
     std::size_t precisionBits) {
+    if (value.isProvablyReal()) {
+        const RealInterval& x = value.real();
+        // DLMF 4.23.20-21 on the real cuts, using the principal value.
+        if (x.lower().toRational() >= rational(1))
+            return {halfPiInterval(precisionBits), negate(encloseAcoshReal(x, precisionBits))};
+        if (x.upper().toRational() <= rational(-1))
+            return {negate(halfPiInterval(precisionBits)), encloseAcoshReal(negate(x), precisionBits)};
+    }
     const ComplexInterval raw = rawPrincipalInverse(
         PrincipalInverseKind::Asin, value, precisionBits);
     return tightenPrincipalInverse(
@@ -763,6 +775,14 @@ ComplexInterval enclosePrincipalComplexAsinRadian(
 ComplexInterval enclosePrincipalComplexAcosRadian(
     const ComplexInterval& value,
     std::size_t precisionBits) {
+    if (value.isProvablyReal()) {
+        const RealInterval& x = value.real();
+        // DLMF 4.23.24-25. The real component is identically zero or pi.
+        if (x.lower().toRational() >= rational(1))
+            return {exactReal(0, precisionBits), encloseAcoshReal(x, precisionBits)};
+        if (x.upper().toRational() <= rational(-1))
+            return {piInterval(precisionBits), negate(encloseAcoshReal(negate(x), precisionBits))};
+    }
     const ComplexInterval raw = rawPrincipalInverse(
         PrincipalInverseKind::Acos, value, precisionBits);
     return tightenPrincipalInverse(

@@ -14,6 +14,7 @@
 #include "solver/solution_set.hpp"
 #include "solver/polynomial_solver.hpp"
 #include "solver/transcendental_solver.hpp"
+#include "solver/solver_support.hpp"
 #include "plot/plot_pipeline.hpp"
 #include "plot/plot_program.hpp"
 
@@ -599,12 +600,13 @@ void appendRawVisiblePoint(
         if (!point)
             continue;
         const auto existingX = approximateReal(point->x, kernel);
-        const auto existingY = approximateReal(point->y, kernel);
-        if (existingX && existingY
+        if (point->x == x)
+            return;
+        if (existingX
             && std::abs(*existingX - *xApproximation)
                 <= 1e-11 * std::max(1.0, std::abs(*xApproximation))
-            && std::abs(*existingY - *yApproximation)
-                <= 1e-11 * std::max(1.0, std::abs(*yApproximation)))
+            && solver::certifiedConstantOrder(point->x, x, kernel.builtinRegistry(),
+                kernel.mathRegistry(), kernel.angleSemantics()) == solver::CertifiedOrder::Equal)
             return;
     }
 
@@ -639,12 +641,13 @@ void appendVisiblePoint(
         if (!point)
             continue;
         const auto existingX = approximateReal(point->x, kernel);
-        const auto existingY = approximateReal(point->y, kernel);
-        if (existingX && existingY
+        if (point->x == x)
+            return;
+        if (existingX
             && std::abs(*existingX - *xApproximation)
                 <= 1e-11 * std::max(1.0, std::abs(*xApproximation))
-            && std::abs(*existingY - *yApproximation)
-                <= 1e-11 * std::max(1.0, std::abs(*yApproximation)))
+            && solver::certifiedConstantOrder(point->x, x, kernel.builtinRegistry(),
+                kernel.mathRegistry(), kernel.angleSemantics()) == solver::CertifiedOrder::Equal)
             return;
     }
 
@@ -662,7 +665,8 @@ void appendVisiblePoint(
     double xMinimum,
     double xMaximum,
     double yMinimum,
-    double yMaximum) {
+    double yMaximum,
+    bool* incomplete = nullptr) {
     if (solutions.kind() != solver::SolutionSetKind::Finite || !solutions.conditions().empty())
         return {};
 
@@ -670,11 +674,15 @@ void appendVisiblePoint(
     std::vector<geometry::GeometryValue> result;
 
     for (const solver::SolutionBranch& branch : solutions.branches()) {
-        if (!branch.unconditional())
+        if (!branch.unconditional()) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
         const solver::SolutionBinding* binding = findBinding(branch, variable);
-        if (!binding)
+        if (!binding) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
         if (branch.freeVariables.empty()) {
             appendVisiblePoint(
@@ -684,15 +692,19 @@ void appendVisiblePoint(
         }
 
         if (branch.freeVariables.size() != 1
-            || branch.freeVariables.front().domain != mathematics::NumericDomain::Integer)
+            || branch.freeVariables.front().domain != mathematics::NumericDomain::Integer) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
         const solver::SolverVariable& parameter = branch.freeVariables.front();
         const auto affine = symbolic::toExpressionPolynomial(
             binding->value, parameter.symbol,
             kernel.builtinRegistry(), kernel.mathRegistry(), kernel.angleSemantics());
-        if (!affine || affine->degree() > 1)
+        if (!affine || affine->degree() > 1) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
         const Expr offset = affine->coefficient(0);
         const Expr slope = affine->degree() == 0
@@ -700,10 +712,13 @@ void appendVisiblePoint(
             : affine->coefficient(1);
         const auto offsetApproximation = approximateReal(offset, kernel);
         const auto slopeApproximation = approximateReal(slope, kernel);
-        if (!offsetApproximation || !slopeApproximation)
+        if (!offsetApproximation || !slopeApproximation) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
-        if (std::abs(*slopeApproximation) <= 1e-15) {
+        if (solver::certifiedConstantOrder(slope, integerExpression(0), kernel.builtinRegistry(),
+                kernel.mathRegistry(), kernel.angleSemantics()) == solver::CertifiedOrder::Equal) {
             const Expr x = symbolic::substituteSymbol(
                 binding->value, parameter.symbol, integerExpression(0));
             appendVisiblePoint(
@@ -718,15 +733,19 @@ void appendVisiblePoint(
         const double upper = std::max(k0, k1);
         if (!std::isfinite(lower) || !std::isfinite(upper)
             || lower < static_cast<double>(std::numeric_limits<std::int64_t>::min() / 2)
-            || upper > static_cast<double>(std::numeric_limits<std::int64_t>::max() / 2))
+            || upper > static_cast<double>(std::numeric_limits<std::int64_t>::max() / 2)) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
         // viewport境界がbinary64なので端の丸めだけを吸収する。候補自体は必ず
         // exact kを代入してからcertified approximationでrangeへ再検査する。
         const std::int64_t first = static_cast<std::int64_t>(std::ceil(lower)) - 2;
         const std::int64_t last = static_cast<std::int64_t>(std::floor(upper)) + 2;
-        if (last < first || last - first + 1 > maximumFamilyCandidates)
+        if (last < first || last - first + 1 > maximumFamilyCandidates) {
+            if (incomplete) *incomplete = true;
             continue;
+        }
 
         for (std::int64_t k = first; k <= last; ++k) {
             const Expr x = symbolic::substituteSymbol(
@@ -757,12 +776,13 @@ void appendVisiblePoint(
     double xMinimum,
     double xMaximum,
     double yMinimum,
-    double yMaximum) {
+    double yMaximum,
+    bool* incomplete = nullptr) {
     if (!solved.isSolutionSet())
         return {};
     return solutionPointsInView(
         solved.asSolutionSet(), yExpression, variable, kernel,
-        xMinimum, xMaximum, yMinimum, yMaximum);
+        xMinimum, xMaximum, yMinimum, yMaximum, incomplete);
 }
 
 [[nodiscard]] std::string finiteDoubleSource(double value) {
@@ -780,6 +800,141 @@ void appendVisiblePoint(
     return kernel.parseExpression(finiteDoubleSource(value));
 }
 
+// 対話的な問合せでは一般solveの予算を狭め，未対応・予算超過なら数値経路へ戻す。
+// 例外が起きても次の要求へこの局所上限を持ち越さない。
+class FormulaEvaluationLimits final {
+public:
+    explicit FormulaEvaluationLimits(kernel::KernelSession& kernel)
+        : kernel_(kernel), previous_(kernel.evaluationLimits()) {
+        auto limits = previous_;
+        limits.maxEvaluationSteps = std::min(limits.maxEvaluationSteps, std::size_t{200'000});
+        limits.maxGeneratedNodes = std::min(limits.maxGeneratedNodes, std::size_t{100'000});
+        limits.maxSimplificationCandidates = std::min(limits.maxSimplificationCandidates, std::size_t{20'000});
+        limits.maxSolverBranches = std::min(limits.maxSolverBranches, std::size_t{2'000});
+        limits.maxCertifiedRefinements = std::min(limits.maxCertifiedRefinements, std::size_t{5'000});
+        limits.maxAlgebraicDegree = std::min(limits.maxAlgebraicDegree, std::size_t{16});
+        limits.maxAlgebraicRefinements = std::min(limits.maxAlgebraicRefinements, std::size_t{4'000});
+        kernel_.setEvaluationLimits(limits);
+    }
+    ~FormulaEvaluationLimits() { kernel_.setEvaluationLimits(previous_); }
+    FormulaEvaluationLimits(const FormulaEvaluationLimits&) = delete;
+    FormulaEvaluationLimits& operator=(const FormulaEvaluationLimits&) = delete;
+private:
+    kernel::KernelSession& kernel_;
+    evaluation::EvaluationLimits previous_;
+};
+
+[[nodiscard]] std::optional<Expr> solveFormulaRelation(
+    kernel::KernelSession& kernel, const Expr& relation,
+    const expression::Symbol& variable,
+    const evaluation::EvaluationCancellationToken* cancellation) {
+    if (solver::expressionNodeCount(relation, 256) > 256)
+        return std::nullopt;
+    FormulaEvaluationLimits limits{kernel};
+    try {
+        const std::string source = "solve[" + formatting::formatExpr(relation) + ","
+            + formatting::formatExpr(Expr{variable}) + ",Real]";
+        Expr result = cancellation ? kernel.evaluate(source, *cancellation) : kernel.evaluate(source);
+        if (result.isSolutionSet())
+            return result;
+    }
+    catch (...) {
+        // 条件付き解や証明予算の停止を，解なしと解釈しない。
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] bool enumerableFormulaSolutions(const Expr& solved) {
+    if (!solved.isSolutionSet() || !solved.asSolutionSet().conditions().empty())
+        return false;
+    const auto& solutions = solved.asSolutionSet();
+    if (solutions.kind() == solver::SolutionSetKind::Empty)
+        return true;
+    return solutions.kind() == solver::SolutionSetKind::Finite
+        && std::all_of(solutions.branches().begin(), solutions.branches().end(), [](const auto& branch) {
+            return branch.unconditional() && (branch.freeVariables.empty()
+                || (branch.freeVariables.size() == 1
+                    && branch.freeVariables.front().domain == mathematics::NumericDomain::Integer));
+        });
+}
+
+// 分子方程式は候補生成だけに使う。後で元の導函数へ代入し，消えた分母を再検査する。
+struct FormulaFraction final { Expr numerator; Expr denominator; };
+
+[[nodiscard]] FormulaFraction formulaFraction(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins) {
+    const auto one = integerExpression(1);
+    if (!expression.isCall())
+        return {expression, one};
+    const auto& arguments = expression.asCall().arguments;
+    if (builtinCallIs(expression, builtins, evaluation::BuiltinId::Negate) && arguments.size() == 1) {
+        auto fraction = formulaFraction(arguments.front(), builtins);
+        fraction.numerator = exactNegate(std::move(fraction.numerator), builtins);
+        return fraction;
+    }
+    const bool add = builtinCallIs(expression, builtins, evaluation::BuiltinId::Add);
+    const bool subtract = builtinCallIs(expression, builtins, evaluation::BuiltinId::Subtract);
+    const bool multiply = builtinCallIs(expression, builtins, evaluation::BuiltinId::Multiply);
+    const bool divide = builtinCallIs(expression, builtins, evaluation::BuiltinId::Divide);
+    if ((add || subtract || multiply || divide) && !arguments.empty()) {
+        auto fraction = formulaFraction(arguments.front(), builtins);
+        for (std::size_t i = 1; i < arguments.size(); ++i) {
+            auto next = formulaFraction(arguments[i], builtins);
+            if (multiply) {
+                fraction.numerator = exactMultiply(fraction.numerator, next.numerator, builtins);
+                fraction.denominator = exactMultiply(fraction.denominator, next.denominator, builtins);
+            }
+            else if (divide) {
+                fraction.numerator = exactMultiply(fraction.numerator, next.denominator, builtins);
+                fraction.denominator = exactMultiply(fraction.denominator, next.numerator, builtins);
+            }
+            else {
+                const auto left = exactMultiply(fraction.numerator, next.denominator, builtins);
+                const auto right = exactMultiply(next.numerator, fraction.denominator, builtins);
+                fraction.numerator = subtract ? exactSubtract(left, right, builtins) : exactAdd(left, right, builtins);
+                fraction.denominator = exactMultiply(fraction.denominator, next.denominator, builtins);
+            }
+        }
+        return fraction;
+    }
+    return {expression, one};
+}
+
+// 非滑らかな内部点や閉じた枝端点は，導函数の零点だけでは網羅できない。
+// その場合は従来の定義域解析と数値的特徴点の経路を使う。
+[[nodiscard]] bool smoothFormulaInterior(
+    const Expr& expression, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!symbolic::containsSymbol(expression, variable))
+        return true;
+    if (expression.isSymbol())
+        return expression.asSymbol().sameIdentity(variable);
+    if (!expression.isCall())
+        return false;
+    const auto* definition = builtins.find(expression.asCall().head);
+    if (!definition)
+        return false;
+    switch (definition->id) {
+    case evaluation::BuiltinId::Add: case evaluation::BuiltinId::Subtract:
+    case evaluation::BuiltinId::Negate: case evaluation::BuiltinId::Multiply:
+    case evaluation::BuiltinId::Divide: case evaluation::BuiltinId::Sin:
+    case evaluation::BuiltinId::Cos: case evaluation::BuiltinId::Tan:
+    case evaluation::BuiltinId::Sinh: case evaluation::BuiltinId::Cosh:
+    case evaluation::BuiltinId::Tanh: case evaluation::BuiltinId::Exp:
+    case evaluation::BuiltinId::Log: break;
+    case evaluation::BuiltinId::Power: {
+        const auto& arguments = expression.asCall().arguments;
+        const auto exponent = arguments.size() == 2 ? exactRationalValue(arguments[1]) : std::nullopt;
+        if (!exponent || !exponent->isInteger())
+            return false;
+        break;
+    }
+    default: return false;
+    }
+    return std::all_of(expression.asCall().arguments.begin(), expression.asCall().arguments.end(),
+        [&](const auto& argument) { return smoothFormulaInterior(argument, variable, builtins); });
+}
+
 // 特徴点の問合せは表示範囲に限定する。同じ横座標へ近づく別の区間がない場合だけ，
 // 一点の集合を定義域の孤立点とする。floor[x]などの通常の跳躍端点は除外する。
 [[nodiscard]] std::vector<geometry::GeometryValue> formulaFeaturePoints(
@@ -795,7 +950,7 @@ void appendVisiblePoint(
     if (!variableExpression.isSymbol())
         throw ProtocolError{"Feature query variable must be a symbol"};
     const auto variable = variableExpression.asSymbol();
-    const Expr expression = kernel.parseExpression(source);
+    const Expr expression = kernel.preparePlotExpression(source, variable, &cancellation);
     const auto* infinity = kernel.symbolRegistry().find("Infinity");
     if (!infinity)
         throw ProtocolError{"Infinity symbol is unavailable"};
@@ -1135,21 +1290,26 @@ void appendVisiblePoint(
         return points;
     }
 
-    // 有理係数の二次式には停留点がちょうど一つあり，
-    // 標本点の精密化を行わず座標を有理式のまま保てる。
+    // 実数係数の二次式では，先頭係数の符号を保証して厳密な頂点を返す。
     const auto polynomial = symbolic::toExpressionPolynomial(
         expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
         kernel.angleSemantics(), {.maximumDegree = 2, .maximumTerms = 16});
     if (polynomial && polynomial->degree() == 2) {
-        const auto a = exactRationalValue(polynomial->coefficient(2));
-        const auto b = exactRationalValue(polynomial->coefficient(1));
-        const auto c = exactRationalValue(polynomial->coefficient(0));
-        if (a && b && c && !a->isZero()) {
-            const bool maximum = a->numerator().isNegative();
+        const Expr& a = polynomial->coefficient(2);
+        const Expr& b = polynomial->coefficient(1);
+        const Expr& c = polynomial->coefficient(0);
+        const auto sign = solver::certifiedConstantOrder(a, integerExpression(0),
+            kernel.builtinRegistry(), kernel.mathRegistry(), kernel.angleSemantics());
+        if ((sign == solver::CertifiedOrder::Less || sign == solver::CertifiedOrder::Greater)
+            && mathematics::inferValueFacts(a, kernel.builtinRegistry(), kernel.mathRegistry()).exact
+            && mathematics::inferValueFacts(b, kernel.builtinRegistry(), kernel.mathRegistry()).exact
+            && mathematics::inferValueFacts(c, kernel.builtinRegistry(), kernel.mathRegistry()).exact
+            && approximateReal(b, kernel) && approximateReal(c, kernel)) {
+            const bool maximum = sign == solver::CertifiedOrder::Less;
             if (operation == GeometryQueryOperation::FormulaExtremum
                 || (operation == GeometryQueryOperation::FormulaMaximum) == maximum) {
-                const numeric::Rational two{numeric::BigInt{2}};
-                appendVisiblePoint(points, exactRationalExpression(-*b / (two * *a)),
+                appendVisiblePoint(points, exactDivide(exactNegate(b, kernel.builtinRegistry()),
+                    exactMultiply(integerExpression(2), a, kernel.builtinRegistry()), kernel.builtinRegistry()),
                     expression, variable, kernel,
                     xMinimum, xMaximum, yMinimum, yMaximum);
             }
@@ -1158,30 +1318,29 @@ void appendVisiblePoint(
         }
     }
 
-    // 低次数の有理係数多項式では，f'(x)=0を解いて停留点の厳密な横座標を得る。
+    // 導函数の次数を小さく保てる実数係数多項式では，停留点を厳密に解く。
     // 最初の非零の高階導函数で，狭義の極値か停留変曲点かを判定する。
     const auto exactPolynomial = symbolic::toExpressionPolynomial(
         expression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
-        kernel.angleSemantics(), {.maximumDegree = 4, .maximumTerms = 24});
+        kernel.angleSemantics(), {.maximumDegree = 9, .maximumTerms = 32});
     if (exactPolynomial && exactPolynomial->degree() >= 3
-        && exactPolynomial->degree() <= 4) {
-        bool rationalCoefficients = true;
+        && exactPolynomial->degree() <= 9) {
+        bool realCoefficients = true;
         for (std::size_t degree = 0; degree <= exactPolynomial->degree(); ++degree)
-            rationalCoefficients &= exactRationalValue(exactPolynomial->coefficient(degree)).has_value();
-        if (rationalCoefficients) {
+            realCoefficients &= mathematics::inferValueFacts(exactPolynomial->coefficient(degree),
+                kernel.builtinRegistry(), kernel.mathRegistry()).exact
+                && approximateReal(exactPolynomial->coefficient(degree), kernel).has_value();
+        if (realCoefficients) {
             const auto& builtins = kernel.builtinRegistry();
             const Expr derivative = symbolic::differentiateExpression(
                 expression, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics());
             const Expr stationaryEquation = Expr::call(
                 builtins.symbol(evaluation::BuiltinId::Equal),
                 {derivative, integerExpression(0)});
-            const solver::SolutionSet solved = solver::solveUnivariatePolynomialRelation(
-                stationaryEquation, variable, builtins,
-                kernel.mathRegistry(), kernel.angleSemantics());
-            if (solved.kind() == solver::SolutionSetKind::Finite
-                && solved.conditions().empty()) {
+            const auto solved = solveFormulaRelation(kernel, stationaryEquation, variable, &cancellation);
+            if (solved && enumerableFormulaSolutions(*solved)) {
                 const auto candidates = solutionPointsInView(
-                    solved, expression, variable, kernel,
+                    *solved, expression, variable, kernel,
                     xMinimum, xMaximum, yMinimum, yMaximum);
                 Expr higherDerivative = derivative;
                 std::vector<Expr> derivatives;
@@ -1207,16 +1366,17 @@ void appendVisiblePoint(
                         const Expr atRoot = symbolic::substituteSymbol(
                             derivatives[index], variable, point->x);
                         const Expr evaluated = kernel.evaluate(formatting::formatExpr(atRoot));
-                        const auto value = exactRationalValue(evaluated);
-                        if (!value) {
+                        const auto value = solver::certifiedConstantOrder(evaluated, integerExpression(0),
+                            builtins, kernel.mathRegistry(), kernel.angleSemantics());
+                        if (value == solver::CertifiedOrder::Unknown) {
                             classified = false;
                             break;
                         }
-                        if (value->isZero())
+                        if (value == solver::CertifiedOrder::Equal)
                             continue;
                         resolved = true;
                         if (index % 2 == 0) {
-                            const bool maximum = value->numerator().isNegative();
+                            const bool maximum = value == solver::CertifiedOrder::Less;
                             if (operation == GeometryQueryOperation::FormulaExtremum
                                 || (operation == GeometryQueryOperation::FormulaMaximum) == maximum)
                                 points.push_back(candidate);
@@ -1233,7 +1393,7 @@ void appendVisiblePoint(
                     approximate = false;
                     return points;
                 }
-                points.clear();
+                // 分類できた厳密点は保ち，残りだけ数値的な候補で補う。
             }
         }
     }
@@ -1281,7 +1441,7 @@ void appendVisiblePoint(
                         || !solved->conditions().empty())
                         return std::nullopt;
                     return solutionPointsInView(*solved, expression, variable, kernel,
-                        xMinimum, xMaximum, yMinimum, yMaximum);
+                        xMinimum, xMaximum, yMinimum, yMaximum, &incomplete);
                 };
                 const auto peaks = zeros(complement);
                 const auto minimaAtZero = evenPower ? zeros(function->id) :
@@ -1324,14 +1484,89 @@ void appendVisiblePoint(
                             return approximateReal(x1, kernel).value_or(0.0)
                                 < approximateReal(x2, kernel).value_or(0.0);
                         });
-                        incomplete = points.size() > maximumCandidates;
-                        if (incomplete)
+                        incomplete |= points.size() > maximumCandidates;
+                        if (points.size() > maximumCandidates)
                             points.erase(points.begin() + maximumCandidates, points.end());
                         approximate = false;
                         return points;
                     }
                     points.clear();
                 }
+            }
+        }
+    }
+
+    // 滑らかな函数の停留点を既存D/solveへ接続する。裸の三角函数に限らず，
+    // 定数倍・定数加算，実数の位相係数，指数函数と有理式の複合も扱う。
+    if (solver::expressionNodeCount(expression, 128) <= 128
+        && smoothFormulaInterior(expression, variable, kernel.builtinRegistry())) {
+        const auto& builtins = kernel.builtinRegistry();
+        const Expr derivative = symbolic::differentiateExpression(
+            expression, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics());
+        const Expr equation = Expr::call(builtins.symbol(evaluation::BuiltinId::Equal),
+            {derivative, integerExpression(0)});
+        auto solved = solveFormulaRelation(kernel, equation, variable, &cancellation);
+        if (!solved || !enumerableFormulaSolutions(*solved)) {
+            const auto fraction = formulaFraction(derivative, builtins);
+            if (solver::expressionNodeCount(fraction.numerator, 512) <= 512) {
+                const auto numerator = symbolic::toExpressionPolynomial(
+                    fraction.numerator, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics(),
+                    {.maximumDegree = 16, .maximumTerms = 64});
+                if (numerator) {
+                    const Expr collected = symbolic::expressionPolynomialToCollectedExpr(
+                        *numerator, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics());
+                    solved = solveFormulaRelation(kernel,
+                        Expr::call(builtins.symbol(evaluation::BuiltinId::Equal), {collected, integerExpression(0)}),
+                        variable, &cancellation);
+                }
+            }
+        }
+        if (solved && enumerableFormulaSolutions(*solved)) {
+            bool enumerationIncomplete = false;
+            const auto candidates = solutionPointsInView(*solved, expression, variable, kernel,
+                xMinimum, xMaximum, yMinimum, yMaximum, &enumerationIncomplete);
+            std::vector<geometry::GeometryValue> classifiedPoints;
+            bool classified = true;
+            std::vector<Expr> derivatives;
+            Expr higher = derivative;
+            for (std::size_t order = 2; order <= 6; ++order) {
+                higher = symbolic::differentiateExpression(
+                    higher, variable, builtins, kernel.mathRegistry(), kernel.angleSemantics());
+                if (solver::expressionNodeCount(higher, 512) > 512)
+                    break;
+                derivatives.push_back(higher);
+            }
+            for (const auto& candidate : candidates) {
+                const auto& point = std::get<geometry::ExactPoint2D>(candidate);
+                // 分子の解から生成した候補を元の導函数へ戻す。消した分母が零なら除外する。
+                if (!approximateReal(symbolic::substituteSymbol(derivative, variable, point.x), kernel))
+                    continue;
+                bool resolved = false;
+                for (std::size_t index = 0; index < derivatives.size(); ++index) {
+                    const Expr evaluated = kernel.evaluate(formatting::formatExpr(
+                        symbolic::substituteSymbol(derivatives[index], variable, point.x)), cancellation);
+                    const auto sign = solver::certifiedConstantOrder(evaluated, integerExpression(0),
+                        builtins, kernel.mathRegistry(), kernel.angleSemantics());
+                    if (sign == solver::CertifiedOrder::Unknown)
+                        break;
+                    if (sign == solver::CertifiedOrder::Equal)
+                        continue;
+                    resolved = true;
+                    const bool maximum = sign == solver::CertifiedOrder::Less;
+                    if (index % 2 == 0 && (operation == GeometryQueryOperation::FormulaExtremum
+                        || (operation == GeometryQueryOperation::FormulaMaximum) == maximum))
+                        classifiedPoints.push_back(candidate);
+                    break;
+                }
+                classified &= resolved;
+            }
+            if (classified) {
+                points = std::move(classifiedPoints);
+                incomplete = enumerationIncomplete || points.size() > maximumCandidates;
+                if (points.size() > maximumCandidates)
+                    points.erase(points.begin() + maximumCandidates, points.end());
+                approximate = false;
+                return points;
             }
         }
     }
@@ -1361,6 +1596,10 @@ void appendVisiblePoint(
     incomplete = result.output->analyses.front().domain.coverage
         != plot::PlotDomainCoverage::Complete;
     std::vector<double> acceptedX;
+    for (const auto& value : points)
+        if (const auto* point = std::get_if<geometry::ExactPoint2D>(&value))
+            if (const auto x = approximateReal(point->x, kernel))
+                acceptedX.push_back(*x);
     for (const auto& segment : result.output->curves.front().segments) {
         const auto& samples = segment.samples;
         // 実際の定義域の閉端点は，sqrt[x]のx=0のように片側の局所極値となる場合がある。
@@ -1482,6 +1721,7 @@ void appendVisiblePoint(
     options.intersections.maxIntersections = 512;
     options.intersections.minimumRefinementSpanMm = 1.0e-9;
     options.intersections.maximumSnapDistanceMm = 0.01;
+    options.intersections.requiredResidualBits = 40;
 
     const auto* infinity = kernel.symbolRegistry().find("Infinity");
     if (!infinity)
@@ -1492,8 +1732,12 @@ void appendVisiblePoint(
     if (!result || !result.output || result.output->curves.empty())
         return {};
 
+    plot::BigFloatPlotExecutor firstExecutor{
+        result.output->programs[0], 96, kernel.angleSemantics()};
+    plot::BigFloatPlotExecutor secondExecutor{
+        result.output->programs[1], 96, kernel.angleSemantics()};
     std::vector<geometry::GeometryValue> intersections;
-    std::vector<double> acceptedX;
+    std::vector<numeric::BigFloat> acceptedX;
     for (const auto& segment : result.output->curves.front().segments) {
         for (const auto& sample : segment.samples) {
             if (!sample.finite()
@@ -1504,15 +1748,41 @@ void appendVisiblePoint(
             if (!inClosedRange(x, xMinimum, xMaximum)
                 || !inClosedRange(y, yMinimum, yMaximum))
                 continue;
-            const double tolerance = 1e-12 * std::max(1.0, std::abs(x));
-            if (std::any_of(acceptedX.begin(), acceptedX.end(), [&](double existing) {
-                    return std::abs(existing - x) <= tolerance;
-                }))
+            if (std::find(acceptedX.begin(), acceptedX.end(), sample.x) != acceptedX.end())
                 continue;
-            acceptedX.push_back(x);
+            acceptedX.push_back(sample.x);
+            Expr coordinateX = kernel.evaluate(finiteDoubleSource(x));
+            Expr coordinateY = exactDecimalFromDouble(y, kernel);
+            const auto rationalX = exactRationalValue(coordinateX);
+            if (!rationalX)
+                continue;
+            const auto materializedX = numeric::BigFloat::fromRational(
+                *rationalX, 96, numeric::RoundingMode::NearestEven);
+            const auto firstValue = firstExecutor.evaluate(materializedX);
+            const auto secondValue = secondExecutor.evaluate(materializedX);
+            bool preservePrecision = !firstValue.finite() || !secondValue.finite();
+            if (!preservePrecision) {
+                const auto residual = numeric::subtract(firstValue.value, secondValue.value,
+                    96, numeric::RoundingMode::NearestEven);
+                const auto absolute = [](const numeric::BigFloat& value) {
+                    return value.isNegative() ? -value : value;
+                };
+                auto scale = numeric::BigFloat::fromBigInt(numeric::BigInt{1}, 96);
+                if (scale < absolute(firstValue.value)) scale = absolute(firstValue.value);
+                if (scale < absolute(secondValue.value)) scale = absolute(secondValue.value);
+                const auto tolerance = numeric::multiply(scale,
+                    numeric::BigFloat::fromDyadic(numeric::BigInt{1}, -40, 96),
+                    96, numeric::RoundingMode::NearestEven);
+                preservePrecision = absolute(residual) > tolerance;
+            }
+            // doubleへの丸めで残差条件を失う急勾配の根は，精密化したdyadic座標を保つ。
+            // これは数値的な近似座標であり，問合せの近似フラグは外さない。
+            if (preservePrecision) {
+                coordinateX = exactRationalExpression(sample.x.toRational());
+                coordinateY = exactRationalExpression(sample.y.toRational());
+            }
             intersections.emplace_back(geometry::ExactPoint2D{
-                exactDecimalFromDouble(x, kernel),
-                exactDecimalFromDouble(y, kernel)});
+                std::move(coordinateX), std::move(coordinateY)});
         }
     }
     return intersections;
@@ -1606,13 +1876,15 @@ fastLowDegreeFormulaIntersections(
     double xMaximum,
     double yMinimum,
     double yMaximum,
-    bool* approximate = nullptr) {
+    bool* approximate = nullptr,
+    const evaluation::EvaluationCancellationToken* cancellation = nullptr,
+    bool* incomplete = nullptr) {
     const Expr variableExpression = kernel.parseExpression(variableSource);
     if (!variableExpression.isSymbol())
         throw ProtocolError{"Formula intersection variable must be a symbol"};
     const expression::Symbol variable = variableExpression.asSymbol();
-    const Expr firstExpression = kernel.parseExpression(firstSource);
-    const Expr secondExpression = kernel.parseExpression(secondSource);
+    const Expr firstExpression = kernel.preparePlotExpression(firstSource, variable, cancellation);
+    const Expr secondExpression = kernel.preparePlotExpression(secondSource, variable, cancellation);
     const auto& builtins = kernel.builtinRegistry();
 
     const auto firstPolynomial = symbolic::toExpressionPolynomial(
@@ -1687,30 +1959,15 @@ fastLowDegreeFormulaIntersections(
             xMinimum, xMaximum, yMinimum, yMaximum);
     }
 
-    // 定数との周期函数等は既存のsymbolic solveがexactな整数parameter族を返せる。
-    // ここだけは一般solveを許可し，得られたx=a*k+bをviewport内へexact展開する。
-    const bool firstConstant = firstPolynomial && firstPolynomial->degree() == 0;
-    const bool secondConstant = secondPolynomial && secondPolynomial->degree() == 0;
-    if (firstConstant || secondConstant) {
-        try {
-            const std::string solveSource = "solve[(" + std::string{firstSource} + ")==((" +
-                std::string{secondSource} + "))," + std::string{variableSource} + ",Real]";
-            const Expr solved = kernel.evaluate(solveSource);
-            auto exact = solutionPointsInView(
-                solved, firstExpression, variable, kernel,
-                xMinimum, xMaximum, yMinimum, yMaximum);
-            if (!exact.empty())
-                return exact;
-            if (solved.isSolutionSet()) {
-                const auto kind = solved.asSolutionSet().kind();
-                if (kind == solver::SolutionSetKind::Empty
-                    || kind == solver::SolutionSetKind::Universal)
-                    return {};
-            }
-        }
-        catch (...) {
-            // 次のbounded numeric refinementへ落とす。
-        }
+    // 定数との交点に限らず，有理式・根号・初等函数どうしにも既存solveを使う。
+    // 元の等式を渡すことで，約分した分母や根号の枝条件をsolverへ引き継ぐ。
+    if (const auto solved = solveFormulaRelation(kernel, relation, variable, cancellation)) {
+        if (enumerableFormulaSolutions(*solved))
+            return solutionPointsInView(*solved, firstExpression, variable, kernel,
+                xMinimum, xMaximum, yMinimum, yMaximum, incomplete);
+        if (solved->asSolutionSet().kind() == solver::SolutionSetKind::Universal
+            && solved->asSolutionSet().conditions().empty())
+            return {};
     }
 
     // exact solverが有限列挙できない場合の第二経路。
@@ -1747,7 +2004,7 @@ fastLowDegreeFormulaIntersections(
     if (!variableExpression.isSymbol())
         throw ProtocolError{"Formula tangent variable must be a symbol"};
     const expression::Symbol variable = variableExpression.asSymbol();
-    const Expr formulaExpression = kernel.parseExpression(formulaSource);
+    const Expr formulaExpression = kernel.preparePlotExpression(formulaSource, variable);
     const auto& builtins = kernel.builtinRegistry();
     const Expr derivative = symbolic::differentiateExpression(
         formulaExpression, variable,
@@ -1834,7 +2091,7 @@ fastLowDegreeFormulaIntersections(
     if (!variableExpression.isSymbol())
         throw ProtocolError{"Formula tangent variable must be a symbol"};
     const expression::Symbol variable = variableExpression.asSymbol();
-    const Expr formulaExpression = kernel.parseExpression(formulaSource);
+    const Expr formulaExpression = kernel.preparePlotExpression(formulaSource, variable);
     const auto polynomial = symbolic::toExpressionPolynomial(
         formulaExpression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
         kernel.angleSemantics(), {.maximumDegree = 1, .maximumTerms = 64});
@@ -3623,7 +3880,7 @@ bool validateExactGeneratedCandidates(
         throw ProtocolError{"Formula intersection variable must be a symbol"};
     const expression::Symbol variable = variableExpression.asSymbol();
 
-    const Expr formulaExpression = kernel.parseExpression(formulaSource);
+    const Expr formulaExpression = kernel.preparePlotExpression(formulaSource, variable);
     const auto polynomial = symbolic::toExpressionPolynomial(
         formulaExpression, variable, kernel.builtinRegistry(), kernel.mathRegistry(),
         kernel.angleSemantics(), {.maximumDegree = 64, .maximumTerms = 256});
@@ -4103,6 +4360,9 @@ Frame GeometryService::query(
                 responseFlags |= 0x0001; // 計算量を制限した数値的な精密化。厳密な定義域の分割が完全でも，有限の標本点からは他の極値がないことを証明できない。
                 responseFlags |= 0x0002;
             }
+            else if (incomplete) {
+                responseFlags |= 0x0008; // 座標は厳密だが，列挙上限等で候補の網羅は未保証である。
+            }
         }
         else if (operation == GeometryQueryOperation::FormulaPointAtX) {
             const std::string expressionSource = reader.readString();
@@ -4121,10 +4381,21 @@ Frame GeometryService::query(
             const Expr variable = kernel_.parseExpression(variableSource);
             if (!variable.isSymbol())
                 throw ProtocolError{"Point on curve variable must be a symbol"};
-            const Expr expression = kernel_.parseExpression(expressionSource);
-            const Expr x = kernel_.parseExpression(coordinateSource);
-            appendVisiblePoint(candidates, x, expression, variable.asSymbol(), kernel_,
-                xMinimum, xMaximum, yMinimum, yMaximum);
+            const Expr expression = kernel_.preparePlotExpression(
+                expressionSource, variable.asSymbol(), &cancellation);
+            const Expr x = kernel_.preparePlotExpression(
+                coordinateSource, variable.asSymbol(), &cancellation);
+            const Expr y = kernel_.evaluatePlotPoint(expression, variable.asSymbol(), x, &cancellation);
+            const auto xApproximation = approximateReal(x, kernel_);
+            const auto yApproximation = approximateReal(y, kernel_);
+            if (xApproximation && yApproximation
+                && inClosedRange(*xApproximation, xMinimum, xMaximum)
+                && inClosedRange(*yApproximation, yMinimum, yMaximum)) {
+                candidates.emplace_back(geometry::ExactPoint2D{x, y});
+                if (!mathematics::inferValueFacts(x, kernel_.builtinRegistry(), kernel_.mathRegistry()).exact
+                    || !mathematics::inferValueFacts(y, kernel_.builtinRegistry(), kernel_.mathRegistry()).exact)
+                    responseFlags |= 0x0001; // 有限精度の入力を厳密な座標へ昇格させない。
+            }
         }
         else if (operation == GeometryQueryOperation::FormulaIntersection) {
             const std::string firstExpression = reader.readString();
@@ -4142,11 +4413,14 @@ Frame GeometryService::query(
                 || !(xMinimum < xMaximum) || !(yMinimum < yMaximum))
                 throw ProtocolError{"Formula intersection requires finite increasing x/y ranges"};
             bool approximate = false;
+            bool incomplete = false;
             candidates = formulaIntersections(
                 kernel_, firstExpression, secondExpression, variable,
-                xMinimum, xMaximum, yMinimum, yMaximum, &approximate);
+                xMinimum, xMaximum, yMinimum, yMaximum, &approximate, &cancellation, &incomplete);
             if (approximate)
                 responseFlags |= 0x0001 | 0x0002;
+            else if (incomplete)
+                responseFlags |= 0x0008;
         }
         else if (operation == GeometryQueryOperation::FormulaGeometryIntersection) {
             const std::string formulaExpression = reader.readString();
@@ -4271,7 +4545,8 @@ Frame GeometryService::query(
                     if (!variableExpression.isSymbol())
                         throw ProtocolError{"Formula tangent variable must be a symbol"};
                     const expression::Symbol variable = variableExpression.asSymbol();
-                    const Expr formulaExpression = kernel_.parseExpression(formulaSource);
+                    const Expr formulaExpression = kernel_.preparePlotExpression(
+                        formulaSource, variable, &cancellation);
                     const Expr derivative = symbolic::differentiateExpression(
                         formulaExpression, variable,
                         kernel_.builtinRegistry(), kernel_.mathRegistry(), kernel_.angleSemantics());
@@ -4451,7 +4726,8 @@ Frame GeometryService::query(
                             "Formula tangent variable must be a symbol",
                             0});
                     }
-                    const Expr formulaExpression = kernel_.parseExpression(formulaSource);
+                    const Expr formulaExpression = kernel_.preparePlotExpression(
+                        formulaSource, variableExpression.asSymbol(), &cancellation);
                     auto compiled = plot::compilePlotProgram(
                         formulaExpression,
                         variableExpression.asSymbol(),

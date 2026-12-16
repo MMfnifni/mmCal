@@ -1,5 +1,6 @@
 // 構文解析perser
 #include "parser.hpp"
+#include "builtins/names.hpp"
 
 #include "error/error_message.hpp"
 #include "symbols/symbol_registry.hpp"
@@ -26,7 +27,7 @@ ParserOptions ParserOptions::defaults() {
         constants,
         constants,
         {},
-        {"Deg", "Rad", "Grad", "deg", "rad", "grad", "mm", "cm", "m", "inch"}
+        {"Deg", "Rad", "Grad"}
     };
 }
 
@@ -135,11 +136,11 @@ SyntaxNodePtr Parser::parseRule() {
     const auto depthGuard = budget_->enter(current().span);
     std::vector<SyntaxNodePtr> operands;
     std::size_t operationCount = 0;
-    operands.push_back(parseComparison());
+    operands.push_back(parseConjunction());
 
     while (match(TokenKind::RuleArrow)) {
         budget_->checkOperatorChain(++operationCount, previous().span);
-        operands.push_back(parseComparison());
+        operands.push_back(parseConjunction());
     }
 
     // Ruleは右結合。再帰せず末尾から組み立て，長いa->b->...でも
@@ -153,6 +154,40 @@ SyntaxNodePtr Parser::parseRule() {
             BinarySyntax{BinaryOperator::Rule, std::move(left), std::move(value)});
     }
     return value;
+}
+
+bool Parser::wordAt(std::size_t offset, std::string_view word) const noexcept {
+    return offset < tokens_.size() - index_ && tokens_[index_ + offset].kind == TokenKind::Identifier
+        && tokenText(tokens_[index_ + offset]) == word;
+}
+
+bool Parser::domainAt(std::size_t offset) const noexcept {
+    return wordAt(offset, "Integer") || wordAt(offset, "Real")
+        || wordAt(offset, "Rational") || wordAt(offset, "Complex");
+}
+
+bool Parser::multiplicityAhead() const noexcept {
+    if (!check(TokenKind::LParen) || !wordAt(1, "multiplicity") || index_ + 2 >= tokens_.size())
+        return false;
+    const auto count = tokens_[index_ + 2].kind;
+    return count == TokenKind::Number || count == TokenKind::Identifier;
+}
+
+bool Parser::conditionAhead() const noexcept {
+    return wordAt(0, "if") && tokens_[index_ + 1].kind != TokenKind::LBracket;
+}
+
+SyntaxNodePtr Parser::parseConjunction() {
+    SyntaxNodePtr first = parseComparison();
+    if (!check(TokenKind::LogicalAnd))
+        return first;
+    std::vector<SyntaxNodePtr> terms{first};
+    while (match(TokenKind::LogicalAnd)) {
+        budget_->checkOperatorChain(terms.size(), previous().span);
+        terms.push_back(parseComparison());
+    }
+    const auto span = combinedSpan(first, terms.back());
+    return makeNode(span, CallSyntax{std::string{builtins::names::logicalAnd}, std::move(terms)});
 }
 
 SyntaxNodePtr Parser::parseComparison() {
@@ -176,6 +211,14 @@ SyntaxNodePtr Parser::parseComparison() {
         operands.push_back(parseExpression());
     }
 
+    if (operations.empty() && wordAt(0, "in") && domainAt(1)) {
+        ++index_;
+        const Token domain = current();
+        ++index_;
+        auto name = makeNode(domain.span, IdentifierSyntax{std::string{tokenText(domain)}});
+        const auto span = combinedSpan(operands.front(), name);
+        return makeNode(span, CallSyntax{std::string{builtins::names::element}, {operands.front(), name}});
+    }
     if (operations.empty())
         return operands.front();
 
@@ -236,6 +279,23 @@ SyntaxNodePtr Parser::parseTerm() {
             continue;
         }
 
+        // A condition after an entire set qualifies the set, including the empty
+        // and universal cases. Keep the ordinary cases[value if guard] delimiter.
+        if (conditionAhead() && !branchDelimiters_ && !casesIfDelimiter_) {
+            const auto* id = std::get_if<IdentifierSyntax>(&left->data);
+            const auto* call = std::get_if<CallSyntax>(&left->data);
+            if (std::holds_alternative<ArrayLiteralSyntax>(left->data)
+                || std::holds_alternative<CasesSyntax>(left->data)
+                || (call && (call->name == builtins::names::solutionSet || call->name == "UnresolvedSolutionSet"))
+                || (id && id->name == "All")) {
+                ++index_;
+                const auto guard = parseConjunction();
+                const auto span = combinedSpan(left, guard);
+                left = makeNode(span, CallSyntax{std::string{builtins::names::solutionSet},
+                    {makeNode(span, IdentifierSyntax{"Automatic"}), left, guard}});
+                continue;
+            }
+        }
         if (!canStartImplicitFactor())
             break;
 
@@ -391,17 +451,67 @@ SyntaxNodePtr Parser::parseArray() {
     const Token opening = consume(TokenKind::LBrace, "Expected '{'");
     std::vector<SyntaxNodePtr> elements;
 
+    const bool previousDelimiters = branchDelimiters_;
+    branchDelimiters_ = true;
+    bool hasDecoratedBranch = false;
     if (!check(TokenKind::RBrace)) {
         do {
-            elements.push_back(parseAssignment());
+            SyntaxNodePtr value = parseAssignment();
+            std::vector<SyntaxNodePtr> parameters;
+            const bool hasWhere = wordAt(0, "where");
+            if (hasWhere) {
+                ++index_;
+                do {
+                    parameters.push_back(parseComparison());
+                    budget_->checkArrayElements(parameters.size(), parameters.back()->span);
+                    if (!check(TokenKind::Comma) || !wordAt(2, "in") || !domainAt(3))
+                        break;
+                    ++index_;
+                } while (true);
+            }
+            const bool hasCondition = conditionAhead();
+            if (hasWhere || hasCondition || multiplicityAhead()) {
+                hasDecoratedBranch = true;
+                const auto isDomainDeclaration = [](const SyntaxNodePtr& node) {
+                    const auto* call = std::get_if<CallSyntax>(&node->data);
+                    return call && call->name == builtins::names::element;
+                };
+                // In a region, "x in Real, y in Real if guard" is one branch.
+                if (!hasWhere && isDomainDeclaration(value)) {
+                    auto first = elements.end();
+                    while (first != elements.begin() && isDomainDeclaration(*(first - 1))) --first;
+                    parameters.assign(first, elements.end());
+                    elements.erase(first, elements.end());
+                }
+                std::vector<SyntaxNodePtr> args{value,
+                    makeNode(value->span, ArrayLiteralSyntax{std::move(parameters)})};
+                if (hasCondition) {
+                    ++index_;
+                    args.push_back(parseConjunction());
+                }
+                if (multiplicityAhead()) {
+                    if (!hasCondition)
+                        args.push_back(makeNode(value->span, IdentifierSyntax{"True"}));
+                    index_ += 2;
+                    const Token number = consume(TokenKind::Number, "Expected positive integer multiplicity");
+                    args.push_back(makeNode(number.span, NumberLiteralSyntax{std::string{tokenText(number)}}));
+                    consume(TokenKind::RParen, "Expected ')' after multiplicity");
+                }
+                const source::SourceSpan span{value->span.begin, previous().span.end};
+                value = makeNode(span, CallSyntax{std::string{builtins::names::solutionBranch}, std::move(args)});
+            }
+            elements.push_back(std::move(value));
             budget_->checkArrayElements(elements.size(), elements.back()->span);
         } while (match(TokenKind::Comma));
     }
-
+    branchDelimiters_ = previousDelimiters;
     const Token closing = consume(TokenKind::RBrace, "Expected '}' after array elements");
-    return makeNode(
-        source::SourceSpan{opening.span.begin, closing.span.end},
-        ArrayLiteralSyntax{std::move(elements)});
+    const source::SourceSpan span{opening.span.begin, closing.span.end};
+    auto contents = makeNode(span, ArrayLiteralSyntax{std::move(elements)});
+    if (!hasDecoratedBranch)
+        return contents;
+    return makeNode(span, CallSyntax{std::string{builtins::names::solutionSet},
+        {makeNode(span, IdentifierSyntax{"Automatic"}), contents}});
 }
 
 SyntaxNodePtr Parser::parseHistoryReference() {
@@ -462,9 +572,12 @@ SyntaxNodePtr Parser::parseIdentifierOrCall() {
         TokenKind::RBracket,
         "Expected ']' after function arguments");
 
-    return makeNode(
-        source::SourceSpan{identifier.span.begin, closing.span.end},
-        CallSyntax{name, std::move(arguments)});
+    const source::SourceSpan span{identifier.span.begin, closing.span.end};
+    auto call = makeNode(span, CallSyntax{name, std::move(arguments)});
+    if (name == "UnresolvedSolutionSet")
+        return makeNode(span, CallSyntax{std::string{builtins::names::solutionSet},
+            {makeNode(span, IdentifierSyntax{"Automatic"}), call}});
+    return call;
 }
 
 SyntaxNodePtr Parser::parseCasesCall(const Token& identifier) {
@@ -543,6 +656,11 @@ SyntaxNodePtr Parser::parseGroup() {
 }
 
 bool Parser::canStartImplicitFactor() const noexcept {
+    if (wordAt(0, "in") && domainAt(1))
+        return false;
+    if (branchDelimiters_ && ((wordAt(0, "where") && wordAt(2, "in"))
+            || conditionAhead() || multiplicityAhead()))
+        return false;
     if (casesIfDelimiter_ && check(TokenKind::Identifier) && tokenText(current()) == "if")
         return false;
 

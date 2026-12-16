@@ -101,7 +101,9 @@ constexpr std::size_t maximumCertifiedRecursionDepth = 48;
 }
 
 
-[[nodiscard]] bool containsApproximateProvenance(
+} // namespace
+
+bool containsApproximateProvenance(
     const Expr& root,
     const evaluation::BuiltinRegistry& builtins) {
     std::vector<const Expr*> pending{&root};
@@ -143,6 +145,8 @@ constexpr std::size_t maximumCertifiedRecursionDepth = 48;
     }
     return false;
 }
+
+namespace {
 
 [[nodiscard]] bool exceedsCertifiedExpressionDepth(const Expr& root) {
     struct Pending final {
@@ -487,33 +491,6 @@ void requireNoPointSingularity(
     }};
 }
 
-struct AngleOperand final {
-    Expr value;
-    AngleUnit unit = AngleUnit::Radian;
-};
-
-[[nodiscard]] std::optional<AngleOperand> splitAngleOperand(
-    const Expr& expression,
-    const evaluation::BuiltinRegistry& builtins,
-    const mathematics::AngleSemantics& angleSemantics) {
-    const auto* definition = expression.isCall()
-        ? builtins.find(expression.asCall().head)
-        : nullptr;
-
-    if (!definition || definition->id != BuiltinId::UnitApplied)
-        return AngleOperand{expression, angleSemantics.defaultUnit()};
-
-    const auto& arguments = expression.asCall().arguments;
-    if (arguments.size() != 2 || !arguments[1].isString())
-        return std::nullopt;
-
-    const auto unit = mathematics::AngleSemantics::parseUnit(arguments[1].asString());
-    if (!unit)
-        return std::nullopt;
-
-    return AngleOperand{arguments[0], *unit};
-}
-
 [[nodiscard]] CertifiedValue scaleValueByReal(
     const CertifiedValue& value,
     const RealInterval& factor,
@@ -744,8 +721,10 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
                 : certified;
             if (!information)
                 return std::nullopt;
-            if (const auto materialized = finalizeCertifiedApproximation(
-                    *certified, *information, digits))
+            const auto materialized = needsSeparateInformation
+                ? finalizeCertifiedApproximation(*certified, *information, digits)
+                : finalizeExactInputApproximation(*certified, digits);
+            if (materialized)
                 return encloseBound(
                     *materialized, precisionBits, bindings, enclosureKind, recursionDepth + 1);
 
@@ -840,6 +819,13 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
         const auto rhs = encloseArgument(1);
         if (!lhs || !rhs)
             return std::nullopt;
+        if (rhs->isReal() ? rhs->asReal().containsZero() : rhs->asComplex().containsZero()) {
+            const bool finite = containsApproximateProvenance(call.arguments[1], builtins_);
+            throw PrecisionInsufficient{"Division denominator cannot be certified nonzero",
+                finite && (enclosureKind == EnclosureKind::Information
+                        || intervalIsExactZero(rhs->toComplex()))
+                    ? PrecisionInsufficientKind::InputInformation : PrecisionInsufficientKind::Refinable};
+        }
         return divideCertifiedValues(*lhs, *rhs, precisionBits);
     }
 
@@ -1897,6 +1883,13 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
             if (!negative)
                 return result;
 
+            if (result.isReal() ? result.asReal().containsZero() : result.asComplex().containsZero()) {
+                const bool finite = containsApproximateProvenance(call.arguments[0], builtins_);
+                throw PrecisionInsufficient{"Negative power needs a base certified away from zero",
+                    finite && (enclosureKind == EnclosureKind::Information
+                            || intervalIsExactZero(base->toComplex()))
+                        ? PrecisionInsufficientKind::InputInformation : PrecisionInsufficientKind::Refinable};
+            }
             const CertifiedValue one{RealInterval::fromRational(rational(1), precisionBits)};
             return divideCertifiedValues(one, result, precisionBits);
         }
@@ -2103,7 +2096,7 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
             }
         }
 
-        const auto angleOperand = splitAngleOperand(argument, builtins_, angleSemantics_);
+        const auto& angleOperand = realAngle;
         if (!angleOperand)
             return std::nullopt;
         if (angleOperand->unit == AngleUnit::Radian && angleOperand->value.isNumber()
@@ -2380,6 +2373,17 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
         const auto hi = encloseArgument(2);
         if (!x || !lo || !hi || !x->isReal() || !lo->isReal() || !hi->isReal())
             return std::nullopt;
+        if (call.arguments[1] == call.arguments[2]
+            && !containsApproximateProvenance(call.arguments[1], builtins_))
+            return lo;
+        if (hi->asReal().upper() < lo->asReal().lower()) {
+            // A hidden point inside finite input cannot establish invalid ordering.
+            if (enclosureKind == EnclosureKind::Information
+                || (!containsApproximateProvenance(call.arguments[1], builtins_)
+                    && !containsApproximateProvenance(call.arguments[2], builtins_)))
+                throw std::domain_error("clamp requires lower bound <= upper bound");
+            throw PrecisionInsufficient{"clamp bounds are not certified to be in ascending order"};
+        }
         if (hi->asReal().lower() < lo->asReal().upper())
             throw PrecisionInsufficient{"clamp bounds cannot yet be ordered"};
         const auto clampValue = [](const numeric::BigFloat& value,
@@ -2486,6 +2490,9 @@ std::optional<CertifiedValue> CertifiedEvaluator::encloseCall(
     case BuiltinId::UnitApplied:
     case BuiltinId::Factorial:
     case BuiltinId::Derivative:
+    case BuiltinId::ImplicitDerivative:
+    case BuiltinId::InverseDerivative:
+    case BuiltinId::ParametricDerivative:
     case BuiltinId::SymbolicIntegral:
     case BuiltinId::Limit:
     case BuiltinId::Series:

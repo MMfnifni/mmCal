@@ -12,6 +12,10 @@
 
 namespace mmcal::approximation {
 
+// Covers stored approximate numbers and held N calls with an explicit precision.
+[[nodiscard]] bool containsApproximateProvenance(
+    const expression::Expr& root, const evaluation::BuiltinRegistry& builtins);
+
 // Expr全体をcertifiedな実/複素区間へ写す数値評価器。
 
 // 通常Evaluatorが exact simplification を担当し、このクラスは N[...] が明示されたときだけ呼ばれる。

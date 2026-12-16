@@ -198,6 +198,10 @@ void appendExpr(std::string& output, const Expr& expression) {
         break;
     case expression::ExprKind::Call:
         appendField(output, expression.asCall().head.name());
+        if (expression.asCall().plotAngleUnit) {
+            output.push_back('u');
+            appendUnsigned(output, static_cast<unsigned>(*expression.asCall().plotAngleUnit));
+        }
         appendUnsigned(output, expression.asCall().arguments.size());
         for (const Expr& argument : expression.asCall().arguments)
             appendExpr(output, argument);

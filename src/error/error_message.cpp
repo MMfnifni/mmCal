@@ -13,24 +13,30 @@ namespace {
     if (sourceText.empty() || span.begin.offset > sourceText.size())
         return {};
 
-    const std::size_t searchOffset = span.begin.offset == 0 ? 0 : span.begin.offset - 1;
-    const std::size_t lineStart = sourceText.rfind('\n', searchOffset);
+    const std::size_t lineStart = sourceText.substr(0, span.begin.offset).rfind('\n');
     const std::size_t start = lineStart == std::string_view::npos ? 0 : lineStart + 1;
     const std::size_t lineEnd = sourceText.find('\n', span.begin.offset);
     const std::size_t end = lineEnd == std::string_view::npos ? sourceText.size() : lineEnd;
     const std::string_view line = sourceText.substr(start, end - start);
 
-    const std::size_t caretOffset = std::min(span.begin.offset - start, line.size());
-    std::size_t caretLength = 1;
-    if (span.end.offset > span.begin.offset)
-        caretLength = std::min(span.end.offset - span.begin.offset, line.size() - caretOffset);
-
     std::string result;
-    result.reserve(line.size() + caretOffset + caretLength + 4);
-    result.append(line);
+    std::string indent;
+    std::size_t carets = 0;
+    for (std::size_t i = 0; i < line.size();) {
+        const auto bytes = source::utf8ScalarLength(line.substr(i));
+        if (bytes)
+            result.append(line.substr(i, bytes));
+        else
+            result.append("\xef\xbf\xbd");
+        if (start + i < span.begin.offset)
+            indent.push_back(line[i] == '\t' ? '\t' : ' ');
+        else if (start + i < span.end.offset)
+            ++carets;
+        i += std::max<std::size_t>(bytes, 1);
+    }
     result.push_back('\n');
-    result.append(caretOffset, ' ');
-    result.append(std::max<std::size_t>(caretLength, 1), '^');
+    result += indent;
+    result.append(std::max<std::size_t>(carets, 1), '^');
     return result;
 }
 

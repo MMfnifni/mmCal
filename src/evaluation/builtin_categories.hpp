@@ -4,6 +4,11 @@
 
 namespace mmcal::evaluation {
 
+[[nodiscard]] constexpr bool isCurveDerivativeBuiltin(BuiltinId id) noexcept {
+    return id == BuiltinId::ImplicitDerivative || id == BuiltinId::InverseDerivative
+        || id == BuiltinId::ParametricDerivative;
+}
+
 // BuiltinIdのfamily判定を各subsystemのswitchへ複製しないための共通predicate。
 // 新しい同系函数を追加した場合は，registryとこの分類だけを更新すればよい。
 [[nodiscard]] constexpr bool isStatisticBuiltin(BuiltinId id) noexcept {

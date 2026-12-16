@@ -117,6 +117,28 @@ using numeric::Number;
     return expression.isNumber() && expression.asNumber().isZero();
 }
 
+// Only replace an unbound variable by an independently known exact value.
+// In particular, reciprocal assumptions such as x == y, y == x cannot recurse.
+[[nodiscard]] std::optional<Expr> assumedExactValue(
+    const Expr& variable, const AssumptionSet& assumptions,
+    const evaluation::BuiltinRegistry& builtins, const MathRegistry& mathematics) {
+    if (!variable.isSymbol() || mathematics.findConstant(variable.asSymbol()))
+        return std::nullopt;
+    for (const auto& predicate : assumptions.predicates()) {
+        const auto* equality = std::get_if<RelationPredicate>(&predicate);
+        if (!equality || equality->relation != RelationKind::Equal)
+            continue;
+        const Expr* value = nullptr;
+        if (equality->lhs == variable) value = &equality->rhs;
+        else if (equality->rhs == variable) value = &equality->lhs;
+        if (value && (value->isNumber()
+                || (value->isSymbol() && mathematics.findConstant(value->asSymbol()))
+                || (value->isCall() && symbolic::exactAlgebraicValue(*value, builtins, mathematics))))
+            return *value;
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] TruthValue proveSignRelation(
     RelationKind relation,
     const ValueFacts& facts,
@@ -325,6 +347,11 @@ ValueFacts KnowledgeContext::facts(const Expr& expression) const {
 
 TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
     if (const auto* domain = std::get_if<DomainPredicate>(&predicate)) {
+        if (const auto value = assumedExactValue(domain->expression, assumptions_, builtins_, mathematics_)) {
+            const auto truth = prove(elementOf(*value, domain->domain));
+            if (truth != TruthValue::Unknown)
+                return truth;
+        }
         // 明示Assumptionより恒久的な数学知識を優先する。 例えば I ∈ Real という矛盾したAssumptionで、Iの非実性を上書きしない。
         const ValueFacts permanentFacts = inferValueFacts(
             domain->expression, builtins_, mathematics_);
@@ -355,11 +382,20 @@ TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
     }
 
     const auto& relationPredicate = std::get<RelationPredicate>(predicate);
+    const auto lhs = assumedExactValue(relationPredicate.lhs, assumptions_, builtins_, mathematics_);
+    const auto rhs = assumedExactValue(relationPredicate.rhs, assumptions_, builtins_, mathematics_);
+    if (lhs || rhs) {
+        const auto truth = prove(relation(relationPredicate.relation,
+            lhs.value_or(relationPredicate.lhs), rhs.value_or(relationPredicate.rhs)));
+        if (truth != TruthValue::Unknown)
+            return truth;
+    }
     if (relationPredicate.lhs == relationPredicate.rhs) {
-        if (relationPredicate.relation == RelationKind::Equal
-            || relationPredicate.relation == RelationKind::LessEqual
-            || relationPredicate.relation == RelationKind::GreaterEqual)
+        if (relationPredicate.relation == RelationKind::Equal)
             return TruthValue::True;
+        if (relationPredicate.relation == RelationKind::LessEqual
+            || relationPredicate.relation == RelationKind::GreaterEqual)
+            return facts(relationPredicate.lhs).isProvablyReal() ? TruthValue::True : TruthValue::Unknown;
         if (relationPredicate.relation == RelationKind::NotEqual
             || relationPredicate.relation == RelationKind::Less
             || relationPredicate.relation == RelationKind::Greater)
@@ -438,6 +474,16 @@ TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
             return relationPredicate.relation == RelationKind::NotEqual
                 ? TruthValue::True
                 : TruthValue::False;
+        for (const auto& premise : assumptions_.predicates()) {
+            const auto* domain = std::get_if<DomainPredicate>(&premise);
+            if (!domain)
+                continue;
+            const Expr* other = nullptr;
+            if (domain->expression == relationPredicate.lhs) other = &relationPredicate.rhs;
+            else if (domain->expression == relationPredicate.rhs) other = &relationPredicate.lhs;
+            if (other && prove(elementOf(*other, domain->domain)) == TruthValue::False)
+                return boolTruth(relationPredicate.relation == RelationKind::NotEqual);
+        }
     }
 
     // 数値・構造だけで確定できない命題に限って、明示Assumptionを採用する。
@@ -450,7 +496,7 @@ TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
 
     // a-b relation 0 は a relation b へexactに正規化できる。ordered relationでは
     // 再帰先がReal性まで証明できた場合だけTrue/Falseになるため，Complex順序を捏造しない。
-    auto differenceRelation = [&](const Expr& difference) -> std::optional<TruthValue> {
+    auto differenceRelation = [&](const Expr& difference, RelationKind comparison) -> std::optional<TruthValue> {
         if (!difference.isCall())
             return std::nullopt;
         const auto* definition = builtins_.find(difference.asCall().head);
@@ -458,17 +504,16 @@ TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
             || difference.asCall().arguments.size() != 2)
             return std::nullopt;
         const auto& arguments = difference.asCall().arguments;
-        return prove(relation(
-            relationPredicate.relation, arguments[0], arguments[1]));
+        return prove(relation(comparison, arguments[0], arguments[1]));
     };
 
     if (isZero(relationPredicate.rhs)) {
-        if (const auto normalized = differenceRelation(relationPredicate.lhs))
+        if (const auto normalized = differenceRelation(relationPredicate.lhs, relationPredicate.relation))
             if (*normalized != TruthValue::Unknown)
                 return *normalized;
     }
     if (isZero(relationPredicate.lhs)) {
-        if (const auto normalized = differenceRelation(relationPredicate.rhs))
+        if (const auto normalized = differenceRelation(relationPredicate.rhs, reverseRelation(relationPredicate.relation)))
             if (*normalized != TruthValue::Unknown)
                 return *normalized;
     }
@@ -500,6 +545,20 @@ TruthValue KnowledgeContext::prove(const Predicate& predicate) const {
             relationPredicate.relation,
             facts(relationPredicate.rhs),
             false);
+
+    // Reuse the strict/inclusive affine bounds already collected by value facts.
+    // For instance, under x > 2 the sign of x - 1 proves that x < 1 is false.
+    const auto symbolAndReal = [](const Expr& variable, const Expr& bound) {
+        return variable.isSymbol() && bound.isNumber() && bound.asNumber().isReal();
+    };
+    if (!assumptions_.empty() && (symbolAndReal(relationPredicate.lhs, relationPredicate.rhs)
+            || symbolAndReal(relationPredicate.rhs, relationPredicate.lhs))) {
+        const Expr difference = Expr::call(builtins_.symbol(evaluation::BuiltinId::Subtract),
+            {relationPredicate.lhs, relationPredicate.rhs});
+        const ValueFacts differenceFacts = facts(difference);
+        if (differenceFacts.isProvablyReal())
+            return proveSignRelation(relationPredicate.relation, differenceFacts, true);
+    }
 
     return TruthValue::Unknown;
 }

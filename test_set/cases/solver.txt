@@ -1,0 +1,165 @@
+# mmCal public CLI回帰検査：求解，解の定義域と解の抽出。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 求解，解の定義域と解の抽出。
+solve[x==root[{-2,0,1},2],x,Rational] ==> {}
+solve[x==root[{-2,0,1},2],x,Real] ==> {x == root[{-2, 0, 1}, 2]}
+solve[x==sqrt[2],x,Rational] ==> {}
+solve[x==sqrt[2],x,Real] ==> {x == sqrt[2]}
+solve[x==Phi,x,Rational] ==> {}
+solve[x==Phi,x,Real] ==> {x == Phi}
+
+# @session
+# 求解，解の定義域と解の抽出。
+solve[ellipticF[x,0]==2,x] ==> {x == 2}
+solve[ellipticE[x,0]==3,x] ==> {x == 3}
+solve[ellipticPi[0,x,0]==4,x] ==> {x == 4}
+solve[hypergeometric2F1[0,2,3,x]==1,x] ==> All
+
+# @session
+# 求解，解の定義域と解の抽出。
+# Solveは空の解，有限の解，条件付きの解を区別する。
+solve[x==1,x] ==> {x == 1}
+solve[x^2==1,x] ==> {x == 1,x == -1}
+solve[x^2+1==0,x,Real] ==> {}
+solve[x^2+1==0,x,Complex] ==> {x == I,x == -I}
+solve[2x+3==7,x] ==> {x == 2}
+solve[x^2<4,x] ==> {x in Real if x > -2 && x < 2}
+solve[exp[x]==2,x,Real] ==> {x == log[2]}
+solve[tanh[x]==1/2,x,Real] ==> {x == atanh[1/2]}
+solve[tanh[x]==2,x,Real] ==> {}
+# 実数の周期的な解族には，整数の形式パラメータを明示する。
+solve[sin[x]==0,x,Real] ==> {x == Pi k where k in Integer}
+solve[cos[x]==0,x,Real] ==> {x == Pi/2+Pi k where k in Integer}
+solve[tan[x]==1,x,Real] ==> {x == Pi/4+Pi k where k in Integer}
+solve[sin[2x+1]==0,x,Real] ==> {x == -(1-Pi k)/2 where k in Integer}
+solve[sin[x]==1,x,Real] ==> {x == Pi/2+2Pi k where k in Integer}
+solve[sin[x]==2,x,Real] ==> {}
+solve[sin[x]==x,x,Real] ==> {x == 0}
+solve[sin[x^2]==0,x,Real] ==> UnresolvedSolutionSet[x]
+# 実数の一次指数式と主値の自己冪をLambert Wへ帰着する。
+solve[2^x==x,x,Real] ==> {}
+solve[(4/3)^x==x,x,Real] ==> {x == -lambertw[-log[4/3]]/log[4/3], x == -lambertw[-1, -log[4/3]]/log[4/3]}
+solve[(1/2)^x==x,x,Real] ==> {x == -lambertw[-log[1/2]]/log[1/2]}
+solve[exp[x]==x+2,x,Real] ==> {x == -lambertw[-exp[-2]]-2, x == -lambertw[-1, -exp[-2]]-2}
+solve[x^x==1,x,Real] ==> {x == 1}
+solve[x^x==2,x,Real] ==> {x == exp[lambertw[log[2]]]}
+solve[x^x==-1,x,Real] ==> {x == -1}
+solve[x^x==1/4,x,Real] ==> UnresolvedSolutionSet[x]
+# 実数の絶対値の関係式。明示的なRealの定義域がなければ等式は未解決のまま保つ。
+solve[abs[x]<2,x] ==> {x in Real if x > -2 && x < 2}
+solve[abs[x-1]>=3,x] ==> {x in Real if x <= -2, x in Real if x >= 4}
+solve[abs[2x-1]<=3,x] ==> {x in Real if x >= -1 && x <= 2}
+solve[abs[x]==2,x,Real] ==> {x == 2, x == -2}
+solve[abs[x]==-2,x,Real] ==> {}
+solve[abs[x]!=2,x,Real] ==> {x in Real if x != 2 && x != -2}
+solve[abs[x]==2,x] ==> UnresolvedSolutionSet[x]
+solve[abs[1/x]>=0,x] ==> All if x != 0
+solve[abs[log[x]]>=0,x] ==> All if x != 0
+solve[x^5-x+1==0,x,Real] ==> {x == root[{1, -1, 0, 0, 0, 1}, 1]}
+solve[(x^2-2)^2==0,x,Real] ==> {x == -sqrt[2] (multiplicity 2), x == sqrt[2] (multiplicity 2)}
+solve[x^4+1==0,x,Real] ==> {}
+solve[(x^2-2)*(x^2-3)==0,x,Real] ==> {x == -sqrt[3], x == -sqrt[2], x == sqrt[2], x == sqrt[3]}
+solve[x^5-x+1==0,x] ==> {x == root[{1, -1, 0, 0, 0, 1}, 1, Complex], x == root[{1, -1, 0, 0, 0, 1}, 1], x == root[{1, -1, 0, 0, 0, 1}, 3, Complex], x == root[{1, -1, 0, 0, 0, 1}, 4, Complex], x == root[{1, -1, 0, 0, 0, 1}, 5, Complex]}
+solve[x^6-3x^5-x^4+2x^3+2x^2-2x-1==0,x] ==> {x == root[{-1, -2, 2, 2, -1, -3, 1}, 1, Complex], x == root[{-1, -2, 2, 2, -1, -3, 1}, 2, Complex], x == root[{-1, -2, 2, 2, -1, -3, 1}, 1], x == root[{-1, -2, 2, 2, -1, -3, 1}, 4, Complex], x == root[{-1, -2, 2, 2, -1, -3, 1}, 5, Complex], x == root[{-1, -2, 2, 2, -1, -3, 1}, 2]}
+solve[(x^3-x-1)*(x^3+x+1)==0,x] ==> {x == root[{1, 1, 0, 1}, 1, Complex], x == root[{-1, -1, 0, 1}, 1, Complex], x == root[{1, 1, 0, 1}, 1], x == root[{-1, -1, 0, 1}, 2, Complex], x == root[{-1, -1, 0, 1}, 1], x == root[{1, 1, 0, 1}, 3, Complex]}
+solve[x^16+x+1==0,x] ==> {x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 1, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 2, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 3, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 4, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 5, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 6, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 7, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 8, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 9, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 10, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 11, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 12, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 13, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 14, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 15, Complex], x == root[{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 16, Complex]}
+N[solve[x^64-4x-1==x^2,x,Real],12] ==> {x == -0.267949192431, x == 1.02885112459}
+
+# @session
+# 求解，解の定義域と解の抽出。
+# 求解器の定義域の略記，指数函数が非零である知識，Lambert Wの実分岐。
+solve[x^2==4,Real] ==> {x == 2, x == -2}
+solve[1.1^x==0,Real] ==> {}
+solve[1.1^x==0,x,Real] ==> {}
+solve[1.1^x==x^2,Real] ==> {x == -2lambertw[log[11/10]/2]/log[11/10], x == -2lambertw[-log[11/10]/2]/log[11/10], x == -2lambertw[-1, -log[11/10]/2]/log[11/10]}
+solve[3^x==x^2,Real] ==> {x == -2lambertw[log[3]/2]/log[3]}
+solve[(1/2)^x==x^2,Real] ==> {x == -2lambertw[-log[1/2]/2]/log[1/2], x == -2lambertw[log[1/2]/2]/log[1/2], x == -2lambertw[-1, log[1/2]/2]/log[1/2]}
+solve[a*x==1,Real] ==> TypeError: solve[equation, domain] requires exactly one unknown symbol; multiple candidates were found
+solve[x==1,Pi] ==> TypeError: solve variable must be an unprotected user symbol
+solve[exp[x]==x,x,Real] ==> {}
+solve[log[x]==x,x,Real] ==> {}
+solve[x+log[x]==0,x,Real] ==> {x == lambertw[1]}
+solve[exp[x]+x==0,x,Real] ==> {x == -lambertw[1]}
+solve[exp[x]==x+1,x,Real] ==> {x == 0}
+solve[exp[x]-x+5==0,x,Real] ==> {}
+solve[erf[x]==0,x,Real] ==> {x == 0}
+solve[erf[x]==1,x,Real] ==> {}
+solve[erfc[x]==1,x,Real] ==> {x == 0}
+solve[erfc[x]==0,x,Real] ==> {}
+solve[erfc[x]==2,x,Real] ==> {}
+solve[erf[x^2-1]==0,x,Real] ==> {x == 1, x == -1}
+solve[sqrt[x]==2,x] ==> {x == 4}
+solve[sqrt[x]==-2,x] ==> {}
+solve[sqrt[x]==I,x] ==> {x == -1}
+solve[sqrt[x]==y,x] ==> {x == y^2 if re[y] > 0, x == y^2 if re[y] == 0 && im[y] >= 0}
+solve[sqrt[-x]==y,x] ==> {x == -y^2 if re[y] > 0, x == -y^2 if re[y] == 0 && im[y] >= 0}
+solve[sqrt[x]==-I,x] ==> {}
+solve[sqrt[x]==-2+3I,x] ==> {}
+solve[sqrt[x]==2-3I,x] ==> {x == (2-3I)^2}
+solve[sqrt[x+1]==x-1,x] ==> {x == 3}
+solve[log2[x]==y,x,Real] ==> {x == 2^y if y in Real}
+solve[log10[x]==y,x,Real] ==> {x == 10^y if y in Real}
+solve[asin[x]==Pi/2,x,Real] ==> {x == 1}
+solve[asin[x]==-Pi/2,x,Real] ==> {x == -1}
+solve[asin[x]==2,x,Real] ==> {}
+solve[acos[x]==Pi,x,Real] ==> {x == -1}
+solve[atan[x]==Pi/2,x,Real] ==> {}
+solve[atan[x]==Pi/4,x,Real] ==> {x == 1}
+solve[acosh[x]==y,x,Real] ==> {x == cosh[y] if y in Real && y >= 0, x == cosh[y] if y in Complex && re[y] == 0 && im[y] > 0 && im[y] < Pi, x == cosh[y] if y in Complex && im[y] == Pi && re[y] >= 0}
+solve[cbrt[x]==2,x] ==> {x == 8}
+solve[cbrt[x+1]==x-1,x] ==> {x == root[{-2, 2, -3, 1}, 1]}
+N[solve[1.1^x==x^2,x,Real],20] ==> {x == -0.95548727594562198165, x == 1.0513800237472769374, x == 95.716830168405222740}
+# 二変数の零次元多項式系は，もう一方の辞書式射影を再試行できる。
+N[solve[{x^3-3x^2-y+1==0,-x^2+y^2-1==0},{x,y}],10] ==> {{x == -0.7746228995, y == -1.264927127}, {x == 0.0, y == 1.0}, {x == 1.185885346, y == -1.551233076}, {x == 2.360409337, y == -2.563499998}, {x == 3.228328216, y == 3.37966020}}
+N[solve[{x^3-3x^2-y+1==0,-x^2+y^2-1==0},{x,y},Real],10] ==> {{x == -0.7746228995, y == -1.264927127}, {x == 0.0, y == 1.0}, {x == 1.185885346, y == -1.551233076}, {x == 2.360409337, y == -2.563499998}, {x == 3.228328216, y == 3.37966020}}
+# の有理函数Solve。以前の指数範囲±64を，生成する次数の安全性で置き換える。
+solve[(x+1)^-65>0,x,Real] ==> {x in Real if x > -1}
+solve[(x+1)^-100>0,x,Real] ==> {x in Real if x < -1, x in Real if x > -1}
+solve[(x+1)^-4097>0,x,Real] ==> UnresolvedSolutionSet[x]
+
+# @session
+# 求解，解の定義域と解の抽出。
+solve[D[integrate[(t-1)*exp[-t^2],{t,0,x}],x]==0,x,Real] ==> {x == 1}
+
+# @session
+# 求解，解の定義域と解の抽出。
+# 第7段階：求解に安全な正規化，否定的な定義域の知識，構造を保つN，診断，Lambert W計算基盤の分類。
+solve[E^x==8,x,Real] ==> {x == log[8]}
+solve[exp[x]==8,x,Real] ==> {x == log[8]}
+solve[2^x==8,x,Real] ==> {x == 3}
+solve[2^(2x+1)==8,x,Real] ==> {x == 1}
+solve[2^x==-1,x,Real] ==> {}
+solve[(1/2)^x==4,x,Real] ==> {x == -2}
+solve[1^x==1,x,Real] ==> All
+solve[1^x==2,x,Real] ==> {}
+solve[ln[x]==2,x,Real] ==> {x == exp[2]}
+solve[log[x]==2,x,Real] ==> {x == exp[2]}
+solve[log2[x]==3,x,Real] ==> {x == 8}
+solve[log10[x]==2,x,Real] ==> {x == 100}
+solve[x==1/2,x,Integer] ==> {}
+solve[x==Pi,x,Integer] ==> {}
+
+# @session
+# Complement the zeros only within the source domain, also after substitution.
+solve[1/x!=1,x,Real] ==> {x in Real if x != 1 && x != 0}
+solve[(x-1)/(x-1)!=0,x,Real] ==> All if x != 1
+solve[1/x!=0,x,{Real,x==0}] ==> {}
+solve[{x==1,1/(x-1)!=0},x,Real] ==> {}
+solve[x==1,x,{Real,1/(x-1)!=0}] ==> {}
+solve[{x==2,1/(x-1)!=0},x,Real] ==> {x == 2}
+solve[1/(1/x)==0,x] ==> {}
+solve[(x^2-4)/(x+2)==-4,x,Real] ==> {}
+savedRationalEquation:=x/(x+2)==1/(x+2) ==> x/(x+2) == 1/(x+2)
+solve[savedRationalEquation,x] ==> {x == 1}
+solve[savedRationalEquation,x,{Real,x==-2}] ==> {}
+solve[x/(x+2)!=1/(x+2),x,{Real,x==-2}] ==> {}
+
+# @session
+solve[x^6-4x+x==0,x,Real] ==> {x == 0, x == 3^(1/5)}
+at[%,1,x]^5 ==> 3
+solve[(x-2)^2*(x^5-3)==0,x,Real] ==> {x == 3^(1/5), x == 2 (multiplicity 2)}
+solve[x^5+3==0,x,Real] ==> {x == -3^(1/5)}
+solve[x^4-2==0,x,Real] ==> {x == -2^(1/4), x == 2^(1/4)}
+solve[x^6-4x+x==0,x,Rational] ==> {x == 0}

@@ -1,4 +1,4 @@
-// 構文木からExprへのloweringの回帰テスト
+// Regression tests for lowerer.
 #include "lowerer_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -191,8 +191,16 @@ void runLowererTests(TestRunner& tests) {
         "output history reference depth is preserved");
     tests.expectEqual(lowerAndFormat("@"), std::string{"In[-1]"},
         "input history shorthand lowers to the formal relative reference");
-    tests.expectEqual(lowerAndFormat("30deg"), std::string{"30 deg"},
+    tests.expectEqual(lowerAndFormat("30Deg"), std::string{"30 Deg"},
         "unit suffix is represented explicitly");
+    for (const std::string_view name : {"m", "mm", "cm", "inch", "deg", "rad", "grad"}) {
+        const std::string expression = "2*" + std::string{name} + "^2";
+        const std::string formatted = lowerAndFormat(expression);
+        tests.expectEqual(lowerAndFormat(formatted), formatted,
+            "retired unit symbol multiplication round-trips through the formatter");
+        tests.expectEqual(lowerAndFormat("2" + std::string{name} + "^2"), formatted,
+            "retired unit symbols support implicit multiplication without changing powers");
+    }
     tests.expectEqual(lowerAndFormat("\"a\\nb\""), std::string{"\"a\\nb\""},
         "string literal round trip");
     tests.expectEqual(lowerAndFormat("{{1, 2}, {3, 4}}"), std::string{"{{1, 2}, {3, 4}}"},
@@ -204,7 +212,7 @@ void runLowererTests(TestRunner& tests) {
         [] { static_cast<void>(lower("2#102")); },
         "lowerer rejects a digit outside the radix");
 
-    // formatterが出した式をparser/lowererへ戻し、再formatして固定点になることを生成式で検証する。
+    // Generate expressions to check that formatter output reaches a fixed point after parser/lowerer reentry and formatting.
     auto& symbolTable = symbols::defaultSymbolTable();
     const auto builtins = evaluation::BuiltinRegistry::defaults(symbolTable);
     DeterministicGenerator random;
@@ -215,9 +223,9 @@ void runLowererTests(TestRunner& tests) {
         const expression::Expr generated = generatedExpression(random, 4, builtins, symbolTable);
         const std::string formatted = formatting::formatExpr(generated);
         try {
-            // 表示用の多項式順序は，意図的に非標準とした生成ASTを最初の解析で標準化する場合がある。
-            // 合成した全ての生ASTが最初から標準であることを要求せず，
-            // 正規化した文字列が再解析の不動点になることを要求する。
+            // The first parse may canonicalize display polynomial order in deliberately noncanonical generated ASTs.
+            // Do not require every constructed raw AST to start canonical;
+            // require the normalized string to be a fixed point of reparsing.
             const std::string normalized = formatting::formatExpr(lower(formatted));
             const std::string reformatted = formatting::formatExpr(lower(normalized));
             if (reformatted != normalized) {

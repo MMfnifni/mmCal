@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 
 def write_fft_sine_matrix(
     filename,
@@ -31,9 +32,12 @@ def write_fft_sine_matrix(
             if i != rows - 1:
                 f.write(",")
 
-        f.write("})")
+        f.write("}")
 
     print(f"Written: {filename}")
 
 
-write_fft_sine_matrix("fft_sin_16.txt", 16, 16)
+if __name__ == "__main__":
+    directory = Path(__file__).resolve().parents[2] / "test_results" / "fft"
+    directory.mkdir(parents=True, exist_ok=True)
+    write_fft_sine_matrix(directory / "fft_sin_16.txt", 16, 16)

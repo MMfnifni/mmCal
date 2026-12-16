@@ -1,4 +1,5 @@
 import random
+from pathlib import Path
 
 def write_fft_random_matrix(filename, rows, cols, seed=1234):
     random.seed(seed)
@@ -22,4 +23,7 @@ def write_fft_random_matrix(filename, rows, cols, seed=1234):
     print(f"Written: {filename}")
 
 
-write_fft_random_matrix("fft_random_1536.txt", 1536, 1536)
+if __name__ == "__main__":
+    directory = Path(__file__).resolve().parents[2] / "test_results" / "fft"
+    directory.mkdir(parents=True, exist_ok=True)
+    write_fft_random_matrix(directory / "fft_random_1536.txt", 1536, 1536)

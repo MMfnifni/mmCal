@@ -1,37 +1,40 @@
-import numpy as np
+import argparse
+import datetime
 import re
 import time
-import datetime
+
+import numpy as np
 
 
 def load_array(path):
-    with open(path, "r", encoding="utf-8") as f:
-        text = f.read()
+    with open(path, "r", encoding="utf-8-sig") as f:
+        text = f.read().strip()
 
-    text = text.replace("{", "[")
-    text = text.replace("}", "]")
+    # 要素数だけから行列の形を推定すると，異なる形の入力が同一と判定される。
+    if text.startswith("[") and "{" not in text and "}" not in text:
+        text = text.replace("[", "{").replace("]", "}")
+    if not (text.startswith("{") and text.endswith("}")):
+        raise ValueError(f"{path} must contain one matrix")
+    body = text[1:-1].strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        raise ValueError(f"{path} must contain a nonempty list of rows")
+    rows = []
+    for index, row in enumerate(re.split(r"\}\s*,\s*\{", body[1:-1]), 1):
+        # 複素数の符号の前後だけ空白を取り除く。区切りを欠く数値同士は連結しない。
+        row = re.sub(r"\s*([+-])\s*", r"\1", row.replace("I", "j"))
+        try:
+            values = np.asarray(row.split(","), dtype=np.complex128)
+        except ValueError as error:
+            raise ValueError(f"{path} has an invalid number in row {index}") from error
+        if not np.isfinite(values).all():
+            raise ValueError(f"{path} has a nonfinite number in row {index}")
+        if rows and values.size != rows[0].size:
+            raise ValueError(f"{path} row {index} has width {values.size}, expected {rows[0].size}")
+        rows.append(values)
+    return np.stack(rows)
 
-    # I → j
-    text = text.replace("I", "j")
 
-    # Float表記整理
-    text = re.sub(r"\+ ", "+", text)
-    text = re.sub(r"\- ", "-", text)
-
-    # numpy直接パース
-    arr = np.fromstring(
-        text.replace("[", "").replace("]", ""),
-        dtype=np.complex128,
-        sep=","
-    )
-
-    # 形状復元（正方行列前提）
-    size = int(np.sqrt(len(arr)))
-    arr = arr.reshape((size, size))
-
-    return arr
-
-
+@np.errstate(over="raise", invalid="raise", divide="raise")
 def compare_arrays(file1, file2, eps=1e-15):
     now = datetime.datetime.now()
     today = now.strftime("'%y/%m/%d/%H:%M:%S")
@@ -39,10 +42,10 @@ def compare_arrays(file1, file2, eps=1e-15):
 
     start = time.perf_counter()
     a = load_array(file1)
-    print("Loaded: " + file1)
+    print(f"Loaded: {file1}")
     b = load_array(file2)
     load_end = time.perf_counter()
-    print("Loaded: " + file2)
+    print(f"Loaded: {file2}")
     print(f"Load time: {load_end - start:.6f}[s]")
 
     if a.shape != b.shape:
@@ -93,10 +96,11 @@ def compare_arrays(file1, file2, eps=1e-15):
 
 
 if __name__ == "__main__":
-    print("===================================")
-    print("Matrix Validator  -mmKreutzef")
-    print("===================================")
-    compare_arrays(
-        "FFT_tool\\fft_sin_512.txt",
-        "FFT_tool\\out.txt"
-    )
+    parser = argparse.ArgumentParser(description="Compare two numeric matrix files.")
+    parser.add_argument("first")
+    parser.add_argument("second")
+    args = parser.parse_args()
+    try:
+        compare_arrays(args.first, args.second)
+    except (OSError, ValueError, FloatingPointError) as error:
+        parser.error(str(error))

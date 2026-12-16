@@ -1,4 +1,4 @@
-// 指数・対数・特殊値のexact計算の回帰テスト
+// Regression tests for exact transcendental.
 #include "exact_transcendental_tests.hpp"
 
 #include "error/error_message.hpp"

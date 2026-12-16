@@ -1,130 +1,74 @@
-# mmCal ブラックボックステスト
+# mmCal 公開CLIのblack box
 
-このディレクトリは，mmCal の public CLI を介して exact arithmetic，symbolic evaluation，certified numerical evaluation，calculus，special functions，matrix/statistics，definedness/error semantics を横断確認するブラックボックステスト集合である。
+[English](README.en.md) / [内部検査・必要性と不足の点検](../docs/testing.ja.md)
 
-テストファイルは10本へ整理しており，v1.6.1時点では合計2762ケースである。certified numerical audit，performance/capability監査，微積分・仮定推論，exact FFT等で見つかった回帰を継続して追加する。
+公開構文，厳密値の表示，数値，エラー，定義と履歴を検査する。実行対象は `suites.json` に登録した `cases/` 内のファイルである。各スイートの最新の入力数とセッション数は `--list` で確認できる。
 
-## 実行方法
+## 実行
 
-`test_set` ディレクトリで実行する。
-
-```powershell
-py tester.py --exe "..\..\build\x64\Release\mmCal.exe"
-```
-
-実行ファイルを省略した場合は，`MMCAL_EXE` 環境変数と一般的なbuild出力先を順に探索する。
-
-CLI自動処理contractは，通常の対話protocolとは別に検証する。
+リポジトリのルートから実行する。
 
 ```powershell
-py cli_automation_tests.py --exe "..\..\build\x64\Release\mmCal.exe"
+py test_set/tester.py --list
+py test_set/tester.py --exe .\build\x64\Release\mmCal.exe
+py test_set/tester.py --exe .\build\x64\Release\mmCal.exe --group calculus --timings
+py test_set/tester.py --exe .\build\x64\Release\mmCal.exe --suite integration_definite
+py test_set/runner_tests.py
+py test_set/cli_automation_tests.py --exe .\build\x64\Release\mmCal.exe
 ```
 
-このtestは `--eval`，`--batch`，`--version`，stdout/stderr分離，held-result Warning，終了code，batchのsession保持とerror後継続，巨大Parser入力が `ResourceLimitError` で安全に停止することを確認する。
+一覧は実際の入力から件数とセッション数を計算する。`--list`には実行ファイルが不要である。`--group`と`--suite`の複数指定は和集合を1回ずつ実行する。登録名の誤りと，登録されたファイルの欠落は終了code 2となる。
 
-## ファイル構成
+入力ファイルやglobを直接指定することもできる。この指定と群・スイート選択は併用しない。
 
-| ファイル | 主な対象 | ケース数 |
-|---|---|---:|
-| `test00_legacy_scalar.txt` | 旧fixed表示，syntax，実数，複素数 | 425 |
-| `test01_legacy_numeric.txt` | statistics，matrix/linear algebra | 353 |
-| `test02_legacy_errors.txt` | 旧error/exception回帰 | 165 |
-| `test03_language_runtime.txt` | core syntax，angle mode，numeric lexer，history，iteration，variables | 182 |
-| `test04_exact_arithmetic_algebra.txt` | BigInt/Rational，exact complex/algebraic，number theory，number fields，cyclotomic FFT | 270 |
-| `test05_approximation_certification.txt` | `N`，Precision/Accuracy，explain，InformationEnclosure，branch/backend audit | 171 |
-| `test06_calculus_solver.txt` | symbolic/numerical calculus，Solve，Lambert W，Series / toNormal，Plot/Rule/記号和積 | 509 |
-| `test07_special_functions.txt` | gamma系，hypergeometric，elliptic，polylog等 | 142 |
-| `test08_boundary_errors.txt` | 詳細なdomain/boundary/error message contract | 86 |
-| `test09_semantics_audit.txt` | semantic coherence，definedness-preserving simplification，横断audit | 459 |
-
-合計は2762ケースである。v1.6.1のLinux Release（GCC，LTO off）検証では2762 / 2762 PASSを確認した。内部回帰5526 / 5526，CLI automation 22 / 22も通過した。
-
-## `# @session` と隔離性
-
-物理ファイルを統合しても，従来の「テストファイルごとに新しいmmCal processを起動する」隔離性は失わない。`tester.py` は次のdirectiveを認識する。
-
-```text
-# @session
+```powershell
+py test_set/tester.py --exe .\build\x64\Release\mmCal.exe 'test_set/cases/integration_*.txt'
 ```
 
-これ以降を新しいmmCal processで実行する。起動引数も同時に指定できる。
+実行ファイルは `--exe`，`MMCAL_EXE`，一般的なビルド出力先の順に探す。Linux の CMake ビルドでは `build/mmCal.out` も検索する。`--timeout` はプロセスごとの制限時間を秒で指定する。
+
+各 mmCal プロセスは専用の一時ディレクトリで実行する。`Export` に相対パスを指定した場合，出力ファイルはプロセス終了時に一時ディレクトリとともに削除される。呼び出し元と同名のファイルがあっても，テスト結果と混在しない。
+
+## 構成
+
+| スイート・ファイル名（`cases/名前.txt`） | 群 |
+|---|---|
+| `language_runtime` | `language` |
+| `arithmetic_algebra` | `algebra` |
+| `arrays_linear_algebra` | `algebra` |
+| `statistics` | `functions` |
+| `approximation_certification` | `certification` |
+| `differentiation` | `calculus` |
+| `integration_primitives` | `calculus` |
+| `integration_definite` | `calculus` |
+| `numerical_calculus` | `calculus` |
+| `limits_series` | `calculus` |
+| `solver` | `algebra` |
+| `special_functions` | `functions` |
+| `plot_geometry` | `geometry` |
+| `domain_semantics` | `semantics` |
+| `errors` | `language` |
+| `composition` | `session` |
+
+複数機能を保存・再評価する一連の操作は`composition`へ置く。単なる函数名の検索だけでケースを分割しない。新しいケースは責務に合うファイルへ追加し，必要なら独立したセッションを作る。新しいファイルは`suites.json`へも登録する。既定実行はこの登録集合だけを使用する。
+
+## セッションと比較
 
 ```text
-# @session --fix 15 --angle deg
-```
-
-したがって，変数定義，`angleMode`，history，diagnostics等は隣のsessionへ漏れない。
-
-従来形式の
-
-```text
-# @args --fix 15 --angle deg
-```
-
-も互換性のため引き続き利用可能である。ただし，そのsession内でテストケースが始まる前に置く必要がある。ケース開始後に別の起動条件へ切り替える場合は `# @session` を使う。
-
-## テスト記法
-
-```text
+# @session --fix 15 --angle Deg
 expression ==> expected
-expression =>  expected
+expression => expected
 expression =>> expected
 ```
 
-`==>` は正規化後のexact比較，`=>` はstrict numeric比較，`=>>` はloose numeric比較である。`Error` または具体的な `DomainError` 等も既存どおり利用できる。
+`# @session` ごとに新しい mmCal プロセスを起動する。セッション内の入力順，代入，履歴，角度設定は保持する。`# @args` はケース開始前に限り使用できる。`==>` は字句ごとに照合し，表示上の空白や改行を許容する。積 `a b` と変数 `ab`，文字列内の空白は区別する。`=>` と `=>>` は数値比較で，それぞれの相対許容値は 1e-10 と 1e-6，絶対許容値はともに 1e-10 である。
 
-## 追加したcertification回帰
+`# @session --eval` では，各式を独立したプロセスに渡す。閉じ括弧や引用符が欠けた式にも入力末尾が確定し，構文エラーの文面と終了コードを検証できる。
 
-今回の整理では，単なるファイル結合だけでなく，直近のcertified numerical auditで実際に発見された欠陥をblack-box側にも固定した。
+`DomainError`等の種類，または`DomainError: message`形式で分類・メッセージを固定できる。汎用`Error`も使用できるが，`InternalError`は受理しない。現在のデータに汎用`Error`期待値はない。入力の不正記法，空ファイル，activeケースがない選択，プロセス異常終了，REPL protocol不一致は成功にしない。expectedの`skip`は評価対象から外れるため，後続の状態を作るsetup行へ使わない。
 
-- `N[Ci[120+I],20]` のwhole-complex precision certification
-- finite-precision negative-real `digamma` / `trigamma` のcomplex recurrence
-- finite-precision negative-real `Ci` のprincipal complex value
-- negative/complex `li` のprincipal backend
-- closed `N[...]` を含む `diff` / `nintegrate` のprecision provenance
-- inverse-function branchから安全に離れた領域でのmean-value enclosure精度
-- complex `z` に対するterminating `1F1` / `2F1` のexact polynomial化
-- exact `2F1` principal-cut pointのcomplex continuation
-- approximate terminating valueの `0.0` / `2.0` 表示contract
-- Gaussian `nintegrate`の`[-1,1]`，`[-5,5]`，`[-10,10]` certified corpus
-- generic Gammaの600桁境界
-- resource／backend上限で保持された`expand` / `isprime`のcanonical値
+`--timings [N]`はファイルとセッションの遅い順を表示する。結果の正しさと速度は別に確認する。CLI automationは対話REPLと別に，eval/batch，stdout/stderr，終了code，held warning，error後継続，資源停止を検査する。
 
-branch ambiguityそのものの `N::precision` / `N::unsupported` 分類は，public CLIの文字列表現だけでなく内部diagnostic codeを検査する必要があるため，C++ unit testと `mmCal.Benchmarks --certification-boundaries` が主たるoracleである。black-box testでは値・保持式・precision metadataとして安定して観測できるものを固定する。
+## 期待値の更新
 
-## shape・全体健全性監査
-
-`test09_semantics_audit.txt`に空配列・可変長返値の横断ケースを追加した。brace literal / `table` / `map`の結果一致，最長共通次元，空次元を保持する`D` / `N` / `integrate` / Series，副作用の実行回数，iterator復元，巨大な空shapeの予算・表示，`toNormal`の保存後安定性を確認する。内部回帰では，深さ4までの全90個の空shapeに対して表示再入力と5種類の変換を検査し，高rankの空metadataも再入力可能であることを確認する。
-
-全体検査では既存のランダム算術・数値460ケース，文法生成式512ケース（最大深さ8），数値保証境界128ケース（seed `20261003`）も通過した。Engine実行ファイルではhandshake，shape正規化，error後復元，終了を含む8応答を検査した。旧boundary期待値の負の微分次数は，現行実装のnumeric domain違反に合わせて`DomainError`とする。型・構造が不正な微分指定の`TypeError`検査は維持する。
-
-## 性能監査
-
-black-boxのPASS/FAILとは独立に，遅い物理test fileを確認する場合は次を使用する。
-
-```powershell
-py tester.py --exe "..\..\build\x64\Release\mmCal.exe" --timings 10
-```
-
-`--timings`だけなら上位10ファイル，`--timings N`なら上位Nファイルについて，同一物理ファイル内の全isolated sessionのmmCal process wall timeを合算して表示する。これはoptimization対象を探すためのprofiling signalであり，test結果やtimeout判定には影響しない。
-
-個別ファイルだけ実行する場合は通常どおり指定する。
-
-```powershell
-py tester.py --exe "..\..\build\x64\Release\mmCal.exe" test05_approximation_certification.txt
-```
-
-## 旧ファイルからの対応
-
-| 新ファイル | 統合した旧ファイル |
-|---|---|
-| `test00_legacy_scalar.txt` | 425 |
-| `test01_legacy_numeric.txt` | 353 |
-| `test02_legacy_errors.txt` | 165 |
-| `test03_language_runtime.txt` | 161 |
-| `test04_exact_arithmetic_algebra.txt` | 225 |
-| `test05_approximation_certification.txt` | 170 |
-| `test06_calculus_solver.txt` | 238 |
-| `test07_special_functions.txt` | 139 |
-| `test08_boundary_errors.txt` | 86 |
-| `test09_semantics_audit.txt` | 202 |
+入力中のexpectedを実測値で一括更新しない。値・必要な定義域・保持理由を確認し，表示が変わっただけの場合も数学的同値性と再入力後の振る舞いを確認する。詳細な必要性・残る不足・内部とEngineの検証は[テスト全体の点検](../docs/testing.ja.md)に記す。

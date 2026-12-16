@@ -19,6 +19,7 @@
 #include "solver/solver_support.hpp"
 #include "symbolic/differentiation.hpp"
 #include "symbolic/polynomial.hpp"
+#include "symbolic/series.hpp"
 #include "symbolic/substitution.hpp"
 
 #include <algorithm>
@@ -299,6 +300,28 @@ void addLandmark(
     return value && *value == Rational{BigInt{-1}};
 }
 
+[[nodiscard]] bool containsDiscontinuousBuiltin(
+    const Expr& expression,
+    const evaluation::BuiltinRegistry& builtins) {
+    if (!expression.isCall())
+        return false;
+    const auto* definition = builtins.find(expression.asCall().head);
+    if (definition) {
+        switch (definition->id) {
+        case BuiltinId::Floor: case BuiltinId::Ceil: case BuiltinId::Trunc:
+        case BuiltinId::Round: case BuiltinId::Frac: case BuiltinId::Sign:
+        case BuiltinId::Cases:
+            return true;
+        default:
+            break;
+        }
+    }
+    return std::any_of(expression.asCall().arguments.begin(),
+        expression.asCall().arguments.end(), [&](const Expr& argument) {
+            return containsDiscontinuousBuiltin(argument, builtins);
+        });
+}
+
 // Plotのdomain分割は既にexactに証明済みなので，境界の意味分類のためだけに
 // 一般Limitを走らせない。深い合成函数ではLimitが描画本体より桁違いに重くなるため，
 // 構造からcheapに証明できるvertical asymptote / poleだけを追加する。
@@ -316,6 +339,64 @@ void classifyBoundaryCheap(
     if (!definition)
         return;
     const auto& arguments = request.expression.asCall().arguments;
+
+    // 一次位相の三角函数の極は，外側の商や積でも同じ境界へ伝える。
+    if ((definition->id == BuiltinId::Tan || definition->id == BuiltinId::Sec
+            || definition->id == BuiltinId::Cot || definition->id == BuiltinId::Csc)
+        && arguments.size() == 1) {
+        const auto phase = symbolic::toExpressionPolynomial(
+            arguments[0], request.variable, builtins, mathematics, angles,
+            {.maximumDegree = 1, .maximumTerms = 8});
+        if (!phase || phase->degree() != 1)
+            return;
+        const BuiltinId zeroFunction = definition->id == BuiltinId::Tan
+                || definition->id == BuiltinId::Sec
+            ? BuiltinId::Cos : BuiltinId::Sin;
+        const Expr zeroExpression = Expr::call(builtins.symbol(zeroFunction), {arguments[0]});
+        const auto atPoint = simplifiedAtPoint(
+            zeroExpression, request.variable, point, builtins, mathematics, angles, assumptions);
+        if (atPoint && exactZero(*atPoint)) {
+            addLandmark(analysis, point, PlotLandmarkKind::Pole);
+            addLandmark(analysis, point, PlotLandmarkKind::VerticalAsymptote);
+        }
+        return;
+    }
+
+    if (definition->id == BuiltinId::Multiply || definition->id == BuiltinId::Divide) {
+        const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
+        std::optional<PlotAnalysis> divergent;
+        for (std::size_t i = 0; i < arguments.size(); ++i) {
+            const auto atPoint = simplifiedAtPoint(
+                arguments[i], request.variable, point, builtins, mathematics, angles, assumptions);
+            // 不連続函数の点値を周囲の非零な極限とみなさない。
+            if (atPoint && !containsDiscontinuousBuiltin(arguments[i], builtins)
+                && knowledge.facts(*atPoint).isProvablyReal()
+                && knowledge.prove(mathematics::relation(
+                    RelationKind::NotEqual, *atPoint, integerExpr(0))) == TruthValue::True)
+                continue;
+            // 分母自身が発散する場合や複数の発散因子は，相殺の次数を別途証明する。
+            if (divergent || (definition->id == BuiltinId::Divide && i == 1)) {
+                divergent.reset();
+                break;
+            }
+            PlotRequest inner = request;
+            inner.expression = arguments[i];
+            PlotAnalysis child;
+            classifyBoundaryCheap(child, inner, point, builtins, mathematics, angles, assumptions);
+            if (!std::any_of(child.landmarks.begin(), child.landmarks.end(), [](const auto& item) {
+                    return item.kind == PlotLandmarkKind::VerticalAsymptote;
+                })) {
+                divergent.reset();
+                break;
+            }
+            divergent = std::move(child);
+        }
+        if (divergent) {
+            for (const auto& landmark : divergent->landmarks)
+                addLandmark(analysis, point, landmark.kind);
+            return;
+        }
+    }
 
     // 有限な加数は単独の極の発散を相殺できない。有理函数を1/x+100のように移動しても分類を保ち，
     // PlotPointsに依存せず標本点を極へ近づける。
@@ -396,6 +477,11 @@ void classifyBoundaryCheap(
     }
 
     if (definition->id != BuiltinId::Divide || arguments.size() != 2)
+        return;
+
+    // sign等は点値と左右の値が異なるため，代入だけでは商の発散を証明できない。
+    if (containsDiscontinuousBuiltin(arguments[0], builtins)
+        || containsDiscontinuousBuiltin(arguments[1], builtins))
         return;
 
     const auto numerator = simplifiedAtPoint(
@@ -2769,7 +2855,7 @@ PlotAnalysis makeInitialPlotAnalysis(const PlotRequest& request) {
     return PlotAnalysis{std::move(domain), {}};
 }
 
-PlotAnalysis analyzePlotRequest(
+static PlotAnalysis analyzePlotRequestImpl(
     const PlotRequest& request,
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
@@ -2929,6 +3015,176 @@ PlotAnalysis analyzePlotRequest(
         || !splitDomainAtStepDiscontinuities(
             result, std::move(stepCuts), builtins, mathematics, angles, realAssumptions))
         result.samplingSafety = PlotSamplingSafety::UnsupportedDiscontinuity;
+    return result;
+}
+
+PlotAnalysis analyzePlotRequest(
+    const PlotRequest& request,
+    const evaluation::BuiltinRegistry& builtins,
+    const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,
+    const expression::Symbol& infinitySymbol,
+    const mathematics::AssumptionSet& assumptions) {
+    PlotAnalysis result = analyzePlotRequestImpl(
+        request, builtins, mathematics, angles, infinitySymbol, assumptions);
+    if (result.samplingSafety != PlotSamplingSafety::Safe)
+        return result;
+    const auto realAssumptions = solver::withRealVariable(assumptions, request.variable);
+
+    // 周期的な子式で全体の定義域が未確定でも，代数的な分母の零点は除外できる。
+    // tan[x]/xの原点を，周期的な極の列挙に埋もれさせない。
+    if (result.domain.coverage != PlotDomainCoverage::Complete) {
+        std::vector<PeriodicUndefinedPoint> cuts;
+        const auto collect = [&](const auto& self, const Expr& node) -> bool {
+            if (!node.isCall())
+                return true;
+            const auto& arguments = node.asCall().arguments;
+            const Expr* denominator = nullptr;
+            if (builtins.isCallTo(node, BuiltinId::Divide) && arguments.size() == 2)
+                denominator = &arguments[1];
+            else if (builtins.isCallTo(node, BuiltinId::Power) && arguments.size() == 2) {
+                const auto exponent = expression::exact::realRational(arguments[1]);
+                if (exponent && exponent->isInteger() && exponent->numerator() <= BigInt{0})
+                    denominator = &arguments[0];
+            }
+            if (denominator) {
+                const auto polynomial = symbolic::toExpressionPolynomial(
+                    *denominator, request.variable, builtins, mathematics, angles,
+                    {.maximumDegree = 8, .maximumTerms = 32});
+                if (polynomial && polynomial->degree() > 0) {
+                    const auto roots = finitePolynomialLevelRoots(
+                        *denominator, integerExpr(0), request, builtins, mathematics,
+                        angles, realAssumptions, true);
+                    if (roots)
+                        for (const Expr& root : *roots)
+                            if (!mergePeriodicUndefinedPoint(cuts, root,
+                                    builtins, mathematics, angles, realAssumptions))
+                                return false;
+                }
+            }
+            for (const Expr& argument : arguments)
+                if (!self(self, argument))
+                    return false;
+            return true;
+        };
+        if (!collect(collect, request.expression)
+            || !splitDomainAtOpenCuts(result, std::move(cuts),
+                builtins, mathematics, angles, realAssumptions)) {
+            result.samplingSafety = PlotSamplingSafety::UnsupportedDiscontinuity;
+            return result;
+        }
+    }
+
+    std::vector<Expr> boundaries;
+    for (const auto& landmark : result.landmarks)
+        if (landmark.kind == PlotLandmarkKind::UndefinedPoint
+            && std::find(boundaries.begin(), boundaries.end(), landmark.position) == boundaries.end())
+            boundaries.push_back(landmark.position);
+
+    // 有限次数のLaurent展開だけを使う。負冪の実係数を証明できた場合に限り，
+    // 分子と分母がともに零となる商を極として認識する。振動・本質的特異点は推測しない。
+    const auto boundedExpression = [&](const auto& self, const Expr& node, std::size_t& remaining) -> bool {
+        if (remaining == 0)
+            return false;
+        --remaining;
+        if (!node.isCall())
+            return true;
+        const auto* definition = builtins.find(node.asCall().head);
+        if (!definition)
+            return false;
+        switch (definition->id) {
+        case BuiltinId::Add: case BuiltinId::Subtract: case BuiltinId::Multiply:
+        case BuiltinId::Divide: case BuiltinId::Negate:
+        case BuiltinId::Sin: case BuiltinId::Cos: case BuiltinId::Tan:
+        case BuiltinId::Cot: case BuiltinId::Sec: case BuiltinId::Csc:
+        case BuiltinId::Exp: case BuiltinId::Expm1:
+            break;
+        case BuiltinId::Power: {
+            if (node.asCall().arguments.size() != 2)
+                return false;
+            const Expr& base = node.asCall().arguments[0];
+            const auto* e = mathematics.findConstant(mathematics::ConstantId::E);
+            if (e && base.isSymbol() && base.asSymbol().sameIdentity(e->symbol))
+                break;
+            const auto exponent = expression::exact::realRational(node.asCall().arguments[1]);
+            if (!exponent || !exponent->isInteger()
+                || exponent->numerator() < BigInt{-8} || exponent->numerator() > BigInt{8})
+                return false;
+            break;
+        }
+        default:
+            return false;
+        }
+        for (const Expr& argument : node.asCall().arguments)
+            if (!self(self, argument, remaining))
+                return false;
+        return true;
+    };
+    std::size_t remaining = 64;
+    std::size_t seriesOrder = 0;
+    if (builtins.isCallTo(request.expression, BuiltinId::Divide)
+        && request.expression.asCall().arguments.size() == 2
+        && boundedExpression(boundedExpression, request.expression, remaining)) {
+        const auto denominator = symbolic::toExpressionPolynomial(
+            request.expression.asCall().arguments[1], request.variable,
+            builtins, mathematics, angles, {.maximumDegree = 8, .maximumTerms = 32});
+        if (denominator && denominator->degree() > 1)
+            seriesOrder = static_cast<std::size_t>(denominator->degree());
+    }
+    for (const Expr& point : boundaries) {
+        const auto classified = [&] {
+            return std::any_of(result.landmarks.begin(), result.landmarks.end(), [&](const auto& item) {
+                return item.position == point && (item.kind == PlotLandmarkKind::VerticalAsymptote
+                    || item.kind == PlotLandmarkKind::RemovableSingularity);
+            });
+        };
+        if (classified())
+            continue;
+        classifyBoundaryCheap(result, request, point, builtins, mathematics, angles, realAssumptions);
+        if (classified() || seriesOrder == 0)
+            continue;
+        try {
+            const auto& arguments = request.expression.asCall().arguments;
+            const auto numerator = simplifiedAtPoint(arguments[0], request.variable, point,
+                builtins, mathematics, angles, realAssumptions);
+            const auto denominator = simplifiedAtPoint(arguments[1], request.variable, point,
+                builtins, mathematics, angles, realAssumptions);
+            if (!numerator || !denominator || !exactZero(*numerator) || !exactZero(*denominator))
+                continue;
+            // 商の必要次数を分母の次数から上に抑える。低次数の打切りだけで，
+            // exp[x]-1-x等の相殺後の係数を取り落とさない。
+            const auto expanded = symbolic::seriesExpression(
+                request.expression, request.variable, point, seriesOrder,
+                builtins, mathematics, angles, realAssumptions);
+            if (!expanded)
+                continue;
+            const auto series = symbolic::parseSeriesData(*expanded, builtins);
+            if (!series || series->exponentDenominator != 1 || !series->logarithmicCoefficients.empty())
+                continue;
+            for (std::size_t i = 0; i < series->coefficients.size(); ++i) {
+                if (series->minimumExponent + static_cast<std::int64_t>(i) >= 0)
+                    break;
+                const Expr& coefficient = series->coefficients[i];
+                if (exactZero(coefficient))
+                    continue;
+                const mathematics::KnowledgeContext knowledge{builtins, mathematics, realAssumptions};
+                if (knowledge.prove(mathematics::relation(
+                        RelationKind::NotEqual, coefficient, integerExpr(0))) == TruthValue::True
+                    && compareExact(coefficient, integerExpr(0),
+                        builtins, mathematics, angles, realAssumptions)) {
+                    addLandmark(result, point, PlotLandmarkKind::Pole);
+                    addLandmark(result, point, PlotLandmarkKind::VerticalAsymptote);
+                }
+                break;
+            }
+        }
+        catch (const error::CalcError& exception) {
+            if (exception.type() == error::CalcErrorType::ResourceLimit
+                || exception.type() == error::CalcErrorType::Internal)
+                throw;
+            // 特異点への代入や未対応の展開は，描画の定義域を変更しない。
+        }
+    }
     return result;
 }
 

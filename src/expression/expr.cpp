@@ -617,8 +617,9 @@ Expr Expr::list(std::vector<Expr> elements) {
 Expr Expr::call(
     Symbol head,
     std::vector<Expr> arguments,
-    std::shared_ptr<const symbolic::AlgebraicNumber> algebraicValue) {
-    CallExpr call{std::move(head), std::move(arguments), std::move(algebraicValue)};
+    std::shared_ptr<const symbolic::AlgebraicNumber> algebraicValue,
+    std::optional<mathematics::AngleUnit> plotAngleUnit) {
+    CallExpr call{std::move(head), std::move(arguments), std::move(algebraicValue), plotAngleUnit};
     return Expr{std::make_shared<TypedNode<ExprKind::Call, CallExpr>>(
         std::move(call))};
 }
@@ -628,7 +629,7 @@ Expr Expr::rebuildCall(
     std::vector<Expr> arguments) {
     auto algebraicValue = source.arguments == arguments
         ? source.algebraicValue : nullptr;
-    return call(source.head, std::move(arguments), std::move(algebraicValue));
+    return call(source.head, std::move(arguments), std::move(algebraicValue), source.plotAngleUnit);
 }
 
 ExprKind Expr::kind() const noexcept {

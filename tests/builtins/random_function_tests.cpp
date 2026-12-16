@@ -1,4 +1,4 @@
-// random・functionの回帰テスト
+// Regression tests for random function.
 #include "random_function_tests.hpp"
 
 #include "error/error_message.hpp"

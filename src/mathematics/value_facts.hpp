@@ -9,6 +9,11 @@ namespace mmcal::mathematics {
 
 class AssumptionSet;
 
+// Check exact single-variable intervals, exclusions, and explicit integer domains.
+[[nodiscard]] bool hasInconsistentAffineBounds(
+    const AssumptionSet& assumptions, const evaluation::BuiltinRegistry& builtins,
+    const MathRegistry& mathematics);
+
 struct ValueFacts final {
     NumericDomain domain = NumericDomain::Unknown;
     RealSign sign = RealSign::Unknown;

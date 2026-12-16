@@ -1,0 +1,759 @@
+# mmCal public CLI回帰検査：保存した結果，状態復元と複数機能の合成。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# Retired unit suffixes are ordinary symbols; canonical angle units remain available.
+D[2m^2,m] ==> 4m
+D[2mm^2,mm] ==> 4mm
+D[2cm^2,cm] ==> 4cm
+D[2inch^2,inch] ==> 4inch
+D[2deg^2,deg] ==> 4deg
+D[2rad^2,rad] ==> 4rad
+D[2grad^2,grad] ==> 4grad
+grad[x^2+y^2,{x,y}] ==> {2x,2y}
+sin[30 Deg] ==> 1/2
+sin[Pi/6 Rad] ==> 1/2
+sin[100 Grad] ==> 1
+m:=3 ==> 3
+2m ==> 6
+2*m ==> 6
+mm:=3 ==> 3
+2mm ==> 6
+2*mm ==> 6
+cm:=3 ==> 3
+2cm ==> 6
+2*cm ==> 6
+inch:=3 ==> 3
+2inch ==> 6
+2*inch ==> 6
+deg:=3 ==> 3
+2deg ==> 6
+2*deg ==> 6
+rad:=3 ==> 3
+2rad ==> 6
+2*rad ==> 6
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+Clear[] => "Cleared"
+D[x^3+2x,x] => 3x^2+2
+D[sin[x],x] => cos[x]
+D[sin[x Deg],x] => Pi cos[x Deg]/180
+diff[x^2,x,3] => 6.0000000000000000
+diff[sin[x],x,0,20] => 1.00000000000000000000
+nintegrate[x^2,{x,0,1},12] => 0.333333333333
+nintegrate[sin[x],{x,0,Pi},12] => 2.000000000000
+nintegrate[sin[x Deg],{x,0,180},12] => 114.591559026165
+nintegrate[exp[-x^2],{x,-1,1},30] => 1.493648265624854050798934872264
+nintegrate[exp[-x^2],{x,-5,5},12] => 1.772453850903
+nintegrate[exp[-x^2],{x,-10,10},12] => 1.772453850906
+nintegrate[x^2,{x,1,0},12] => -0.333333333333
+nintegrate[x^2,{x,1,1}] => 0
+integrate[x^2,x] => x^3/3
+integrate[x^2,{x,0,1}] => 1/3
+integrate[log[x]^65,{x,0,1}]==-65! ==> True
+integrate[E^x cos[x],x] => (cos[x]+sin[x])exp[x]/2
+D[integrate[f[x],x],x] => f[x]
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 保持された記号演算子で，明示的な履歴参照を解決する。
+D[E^x cos[x],x] => cos[x]exp[x]-exp[x]sin[x]
+integrate[Out[1],x] => cos[x]exp[x]
+integrate[In[1],x] => cos[x]exp[x]
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 保持引数の局所束縛と有限列frontendの合成。
+table[D[x^i,x],{i,1,3}] ==> {1, 2x, 3x^2}
+table[integrate[x^i,x],{i,1,3}] ==> {x^2/2, x^3/3, x^4/4}
+table[limit[sin[i x]/x,x,0],{i,1,3}] ==> {1, 2, 3}
+table[solve[x==i,x],{i,1,3}] ==> {{x == 1}, {x == 2}, {x == 3}}
+table[D[x^2,{x,i}],{i,1,2}] ==> {2x, 2}
+D[table[x^i,{i,1,3}],x] ==> {1, 2x, 3x^2}
+D[map[sin,{x,2x}],x] ==> {cos[x], 2cos[2x]}
+D[sum[i x,{i,1,3}],x] ==> 6
+D[prod[x+i,{i,1,2}],x] ==> 2x+3
+D[at[table[x^i,{i,1,3}],1],x] ==> 2x
+solve[table[x==i,{i,1,2}],x] ==> {}
+solve[table[x^i==1,{i,1,2}],x] ==> {x == 1}
+limit[table[sin[i x]/x,{i,1,3}],x,0] ==> {1, 2, 3}
+D[cases[log[0] if False;x^2],x] ==> 2x
+D[if[False,log[0],x^2],x] ==> 2x
+f[t]:=D[x^t,x] ==> f[t]:=D[x^t, x]
+table[f[i],{i,1,3}] ==> {1, 2x, 3x^2}
+a:=2 ==> 2
+i:=99 ==> 99
+x:=7 ==> 7
+table[D[a x^i,x],{i,1,3}] ==> {2, 4x, 6x^2}
+i ==> 99
+x ==> 7
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# の逆連鎖律と，一つの指数生成元に関する有理函数。
+integrate[(1+log[x])*exp[x*log[x]],x] ==> exp[x log[x]]
+integrate[3*(1+log[x])*exp[x*log[x]],x] ==> 3*exp[x log[x]]
+integrate[exp[x]/(1+exp[x]+exp[2*x]),x] ==> 2atan[(1+2*exp[x])/sqrt[3]]sqrt[3]/3
+integrate[(1+exp[x]-x*exp[x])/(1+exp[x])^2,x] ==> x/(1+exp[x])
+integrate[exp[x]*(x-1)/(x+exp[x])^2,x] ==> -x/(x+exp[x])
+integrate[-(1+exp[x])/(x+exp[x])^2,x] ==> 1/(x+exp[x])
+integrate[(1+exp[x])/(1+x^2+2*x*exp[x]+exp[2*x]),x] ==> atan[x+exp[x]]
+integrate[(1+exp[x])/(x^2-2+2*x*exp[x]+exp[2*x]),x] ==> -atanh[(x+exp[x])/sqrt[2]]sqrt[2]/2
+# 原始函数を積分の由来なしで直接再解析する。
+D[x/(1+exp[x]),x] ==> (1+exp[x]-x exp[x])/(1+exp[x])^2
+D[1/(x+exp[x]),x] ==> -(1+exp[x])/(x+exp[x])^2
+D[atan[x+exp[x]],x] ==> (1+exp[x])/(1+(x+exp[x])^2)
+integrate[exp[x]/(1+exp[x])^2,{x,0,1}] ==> 1/2-1/(E+1)
+integrate[{exp[x]/(1+exp[x])^2,-(1+exp[x])/(x+exp[x])^2},x] ==> {-1/(1+exp[x]), 1/(x+exp[x])}
+map[integrate,{exp[x]/(1+exp[x])^2,-(1+exp[x])/(x+exp[x])^2},{x}] ==> {-1/(1+exp[x]), 1/(x+exp[x])}
+i:=99 ==> 99
+integrate[table[exp[x]/(1+exp[x])^i,{i,{2,3}}],x] ==> {-1/(1+exp[x]), -1/(2(1+(2+exp[x])exp[x]))}
+i ==> 99
+dimensions[integrate[reshape[{}, {0,3}],x]] ==> {0, 3}
+integrate[1/(x+exp[x]),x] ==> integrate[1/(x+exp[x]), x]
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# の二段のlog/expと，二次代数的微分体。
+integrate[(exp[x]*log[x]-exp[x]/x)/log[x]^2,x] ==> exp[x]/log[x]
+integrate[1/(x*(1+exp[x]))-log[x]*exp[x]/(1+exp[x])^2,x] ==> log[x]/(1+exp[x])
+integrate[((1+log[x])*(x/x+log[x])*exp[x*log[x]]-exp[x*log[x]]/x)/(1+log[x])^2,x] ==> exp[x log[x]]/(1+log[x])
+integrate[(x^3+3x^2-x-1)/(2*(x+1)^2*sqrt[x^3+x+1]),x] ==> sqrt[x^3+x+1]/(x+1)
+integrate[log[1+exp[x]],x] ==> -polylog[2, -exp[x]]
+integrate[log[1+3*exp[2*x+1]],x] ==> -polylog[2, -3*exp[2x+1]]/2
+integrate[(1+exp[x]-x*exp[2x])/(1+exp[x])^2,x] ==> 2x-x/(1+exp[x])-x log[1+exp[x]]-2log[1+exp[x]]-polylog[2, -exp[x]]
+D[polylog[2,-exp[2*x]],x] ==> -2log[1+exp[2x]]
+D[polylog[2,-3*exp[2*x+1]],x] ==> -2log[1+3*exp[2x+1]]
+D[polylog[2,-exp[x]],{x,2}] ==> -exp[x]/(1+exp[x])
+i:=99 ==> 99
+dimensions[integrate[table[(exp[x]*log[x]-exp[x]/x)/log[x]^2,{i,{1,2}}],x]] ==> {2}
+i ==> 99
+dimensions[integrate[reshape[{}, {0,3}],x]] ==> {0, 3}
+integrate[1/(log[x]+exp[x]),x] ==> integrate[1/(exp[x]+log[x]), x]
+integrate[exp[x]/log[x],x] ==> integrate[exp[x]/log[x], x]
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 未確定の分岐間に逆行列の定義域を漏らさない。
+s:=D[cases[trace[inverse[{{x,1},{0,1}}]] if y>0;x^2],x] ==> cases[cases[-1/x^2 if x != 0] if y > 0; 2x]
+x:=0 ==> 0
+y:=-1 ==> -1
+s ==> 0
+y:=1 ==> 1
+s ==> Indeterminate
+limit[gamma[x-256],x,0] ==> limit[gamma[x-256], x, 0]
+limit[{x*gamma[x],digamma[x]+1/x,trigamma[x]-1/x^2},x,0] ==> {1, digamma[1], Pi^2/6}
+limit[{{x*gamma[x]},digamma[x]+1/x},x,0] ==> {{1}, digamma[1]}
+limit[{gamma[0],x*gamma[x]},x,0] ==> {limit[gamma[0], x, 0], 1}
+limit[table[x*gamma[k*x],{k,1,3}],x,0] ==> {1, 1/2, 1/3}
+dimensions[limit[reshape[{}, {0,3}],x,0]] ==> {0, 3}
+N[limit[digamma[x]+1/x,x,0],30] ==> -0.577215664901532860606512090082
+N[limit[trigamma[x]-1/x^2,x,0],30] ==> 1.64493406684822643647241516665
+N[limit[{x*gamma[x],digamma[x]+1/x,trigamma[x]-1/x^2},x,0],20] ==> {1, -0.57721566490153286061, 1.6449340668482264365}
+N[limit[gamma[x],x,0],20] ==> limit[gamma[x], x, 0]
+limit[integrate[trigamma[t],{t,1,x}],x,1] ==> 0
+integrate[trigamma[x],{x,0,1}] ==> integrate[trigamma[x], {x, 0, 1}]
+limit[(exp[x]-(1+x+x^2/2+x^3/6+x^4/24+x^5/120+x^6/720))/x^7,x,0] ==> 1/5040
+limit[(sin[x]-(x-x^3/6+x^5/120))/x^7,x,0] ==> -1/5040
+limit[((exp[x]-(1+x+x^2/2+x^3/6+x^4/24+x^5/120+x^6/720))/x^3)/x^4,x,0] ==> 1/5040
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# expの有限パラメータ積分はa=0でも値と傾きを保持する。
+p:=D[integrate[exp[a*t],{t,0,1}],a,element[a,Real]] ==> cases[1/2 if a == 0; 1/a^2+(a exp[a]-exp[a])/a^2 if a != 0]
+a:=0 ==> 0
+p ==> 1/2
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+x:=99 ==> 99
+prove[x^2>=0,{x,-1,1}] ==> True
+integralBounds[x^2,{x,0,1}] ==> {0, 1}
+x ==> 99
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+p:=integrate[sin[x]^n*log[sin[x]],{x,0,Pi/2},n>-1] ==> (-digamma[1/2+(n+1)/2]+digamma[(n+1)/2])beta[(n+1)/2, 1/2]/4
+n:=2 ==> 2
+N[p,20] => -0.15169744087717637782
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 束縛の保護と零始点の多項式和。
+x:=7 ==> 7
+n:=3 ==> 3
+areaBetween[x,x^2,{x,0,1}] ==> 1/6
+limit[sum[(k/n)^2/n,{k,1,n}],n,Infinity] ==> 1/3
+sum[(k/n)^4/n,{k,0,n-1}] ==> 17/243
+x ==> 7
+n ==> 3
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/(a*x^2+b),{x,0,1},{a>0,b>0}] ==> atan[sqrt[a]/sqrt[b]]/(sqrt[a]sqrt[b])
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 0.279535444073460780559542262367
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi c/4+Pi c/4
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Deg
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/(a*x^2+b),{x,0,1},{a>0,b>0}] ==> Pi atan[sqrt[a]/sqrt[b]]/(180sqrt[a]sqrt[b])
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 0.279535444073460780559542262367
+
+# @session --angle Deg
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi/2+Pi/2
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Deg
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi c/4+Pi c/4
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Grad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/(a*x^2+b),{x,0,1},{a>0,b>0}] ==> Pi atan[sqrt[a]/sqrt[b]]/(200sqrt[a]sqrt[b])
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 0.279535444073460780559542262367
+
+# @session --angle Grad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi/2+Pi/2
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Grad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[c-x^2],{x,-sqrt[c],sqrt[c]},c>0] ==> Pi c/4+Pi c/4
+c:=2 ==> 2
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[a*x^2+b],{x,0,1},{a>0,b>0}] ==> asinh[sqrt[a]/sqrt[b]]/sqrt[a]
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 0.52714680040717098487068131210
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[a*x^2+b],{x,1,0},{a>0,b>0}] ==> -asinh[sqrt[a]/sqrt[b]]/sqrt[a]
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => -0.52714680040717098487068131210
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[a*x^2+b],{x,0,1},{a>0,b>0}] ==> (b asinh[sqrt[a]/sqrt[b]]/sqrt[a]+sqrt[a+b])/2
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 1.90875418936065132551060880252
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[a*x^2+b],{x,1,0},{a>0,b>0}] ==> -(b asinh[sqrt[a]/sqrt[b]]/sqrt[a]+sqrt[a+b])/2
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => -1.90875418936065132551060880252
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/sqrt[c-(x-h)^2],{x,h-sqrt[c],h+sqrt[c]},{c>0,element[h,Real]}] ==> Pi
+c:=2 ==> 2
+h:=1/3 ==> 1/3
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[(x-a)^(p-1)*(b-x)^(q-1),{x,a,b},{element[a,Real],b>a,p>0,q>0}] ==> (b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => 3.50272035334267355487873809256
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[(x-a)^(p-1)*(b-x)^(q-1),{x,b,a},{element[a,Real],b>a,p>0,q>0}] ==> -(b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => -3.50272035334267355487873809256
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/((x-a)^(1-p)*(b-x)^(1-q)),{x,a,b},{element[a,Real],b>a,p>0,q>0}] ==> (b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => 3.50272035334267355487873809256
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/((x-a)^(1-p)*(b-x)^(1-q)),{x,b,a},{element[a,Real],b>a,p>0,q>0}] ==> -(b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => -3.50272035334267355487873809256
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[(2*x-2*a)^(p-1)*(3*b-3*x)^(q-1),{x,a,b},{element[a,Real],b>a,p>0,q>0}] ==> 2^(p-1)3^(q-1)(b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => 1.19071995416741483549066013121
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[(2*x-2*a)^(p-1)*(3*b-3*x)^(q-1),{x,b,a},{element[a,Real],b>a,p>0,q>0}] ==> -2^(p-1)3^(q-1)(b-a)^(-1+p+q)beta[p, q]
+a:=-1 ==> -1
+b:=2 ==> 2
+p:=1/2 ==> 1/2
+q:=1/3 ==> 1/3
+N[auditValue,30] => -1.19071995416741483549066013121
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[1/(sqrt[x-a]*sqrt[b-x]),{x,a,b},{element[a,Real],b>a}] ==> Pi
+a:=-2 ==> -2
+b:=3 ==> 3
+N[auditValue,30] => 3.14159265358979323846264338328
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[x-a]*sqrt[b-x],{x,a,b},{element[a,Real],b>a}] ==> Pi*(b-a)^2/8
+a:=-2 ==> -2
+b:=3 ==> 3
+N[auditValue,30] => 9.81747704246810387019576057275
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[x]*exp[-a*x^2],{x,0,Infinity},a>0] ==> gamma[3/4]/(2a^(3/4))
+a:=2 ==> 2
+N[auditValue,30] => 0.364318565353690433982653838728
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[exp[-a*x^2]/sqrt[x],{x,0,Infinity},a>0] ==> gamma[1/4]/(2a^(1/4))
+a:=2 ==> 2
+N[auditValue,30] => 1.52438118746607584251742856052
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[x*sqrt[x]*exp[-a*x^2],{x,0,Infinity},a>0] ==> gamma[5/4]/(2a^(5/4))
+a:=2 ==> 2
+N[auditValue,30] => 0.190547648433259480314678570065
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[exp[-a*sqrt[x]]/sqrt[x],{x,0,Infinity},a>0] ==> 1/(a/2)
+a:=2 ==> 2
+N[auditValue,30] => 1
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cbrt[x]*exp[-a*x],{x,0,Infinity},a>0] ==> gamma[4/3]/a^(4/3)
+a:=2 ==> 2
+N[auditValue,30] => 0.354379154012768787808662929423
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[x]/exp[a*x^2],{x,0,Infinity},a>0] ==> gamma[3/4]/(2a^(3/4))
+a:=2 ==> 2
+N[auditValue,30] => 0.364318565353690433982653838728
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[x^(s-1)/exp[a*x],{x,0,Infinity},{s>0,a>0}] ==> gamma[s]/a^s
+a:=2 ==> 2
+s:=1/3 ==> 1/3
+N[auditValue,30] => 2.12627492407661272685197757654
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[x^(s-1)/(1+c*x^2)^p,{x,0,Infinity},{c>0,s>0,2*p>s}] ==> beta[s/2, p-s/2]/(2c^(s/2))
+c:=2 ==> 2
+s:=3/2 ==> 3/2
+p:=2 ==> 2
+N[auditValue,30] => 0.330219250073882719913744025107
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^129,{x,0,Pi/2}] ==> 170141183460469231731687303715884105728/1544848919704361344865745411576545587875
+N[auditValue,30] => 0.110134513019583333135684862117
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^129,{x,0,Pi}] ==> 340282366920938463463374607431768211456/1544848919704361344865745411576545587875
+N[auditValue,30] => 0.220269026039166666271369724233
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^256,{x,0,Pi/2}] ==> beta[257/2, 1/2]/2
+N[auditValue,30] => 0.0782556748918800862475254831243
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^256,{x,0,Pi}] ==> beta[257/2, 1/2]
+N[auditValue,30] => 0.156511349783760172495050966249
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^257,{x,0,Pi/2}] ==> beta[129, 1/2]/2
+N[auditValue,30] => 0.0781035748861284360281825324731
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^257,{x,0,Pi}] ==> beta[129, 1/2]
+N[auditValue,30] => 0.156207149772256872056365064946
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^400,{x,0,Pi/2}] ==> beta[401/2, 1/2]/2
+N[auditValue,30] => 0.0626265530766024893186103205686
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^400,{x,0,Pi}] ==> beta[401/2, 1/2]
+N[auditValue,30] => 0.125253106153204978637220641137
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^512,{x,0,Pi/2}] ==> beta[513/2, 1/2]/2
+N[auditValue,30] => 0.0553621439603805604003155909566
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^512,{x,0,Pi}] ==> beta[513/2, 1/2]
+N[auditValue,30] => 0.110724287920761120800631181913
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^513,{x,0,Pi/2}] ==> beta[257, 1/2]/2
+N[auditValue,30] => 0.0553082110772476828261643306725
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^513,{x,0,Pi}] ==> beta[257, 1/2]
+N[auditValue,30] => 0.110616422154495365652328661345
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[cos[x]^2026,{x,0,Pi/2}] ==> beta[2027/2, 1/2]/2
+N[auditValue,30] => 0.0278411152344800245349961200904
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sin[x]^2026,{x,0,Pi}] ==> beta[2027/2, 1/2]
+N[auditValue,30] => 0.0556822304689600490699922401808
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[abs[cases[x if x<0;-2*x]],{x,-1,1}] ==> 3/2
+N[auditValue,30] => 1.50
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[sqrt[(x-a)^2],{x,0,1},{a>0,a<1}] ==> a^2/2+(1-a)^2/2
+a:=1/3 ==> 1/3
+N[auditValue,30] => 0.277777777777777777777777777778
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+auditValue:=integrate[(exp[-a*x]-exp[-b*x])/x,{x,0,Infinity},{a>0,b>0}] ==> log[b/a]
+a:=2 ==> 2
+b:=3 ==> 3
+N[auditValue,30] => 0.405465108108164381978013115464
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# パラメータ0への保存後の微分とshape。
+auditPrimitive:=integrate[log[1-a*x]/x,x,element[a,Real]] ==> -polylog[2, a x]
+auditDerivative:=D[auditPrimitive,x,x>0] ==> cases[a log[1-a x]/(a x) if a x != 0; -a if a x == 0]
+a:=0 ==> 0
+x:=1 ==> 1
+N[auditDerivative,40] => 0
+
+# @session --angle Rad
+# 保存した結果，状態復元と複数機能の合成。
+boundaryPrimitive:=integrate[log[x^2],x] ==> x log[x^2]-2x
+x:=0 ==> 0
+boundaryPrimitive ==> DomainError
+log[x^2] ==> DomainError
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+Clear[] => "Cleared"
+# スカラーのcasesを直接扱う際の評価，微積分，極限の伝播。
+cases[1/0 if False;2 if True] ==> 2
+cases[1 if False;3] ==> 3
+cases[1 if x>0;2 if x<=0] ==> cases[1 if x > 0; 2 if x <= 0]
+simplify[cases[1/x if x!=0;0 if x==0],x!=0] ==> 1/x
+N[cases[Pi if x!=0;E if x==0],20] ==> cases[3.1415926535897932385 if x != 0; 2.7182818284590452354 if x == 0]
+D[cases[x^2 if a>0;sin[x] if a<=0],x] ==> cases[2x if a > 0; cos[x] if a <= 0]
+D[cases[x^2 if x>0;sin[x] if x<=0],x] ==> cases[D[cases[x^2 if x > 0; sin[x] if x <= 0], x] if x == 0; 2x if x > 0; cos[x] if x <= 0]
+D[cases[x if x>0;-x if x<0;0],x] ==> cases[D[cases[x if x > 0; -x if x < 0; 0], x] if x == 0; 1 if x > 0; -1 if x < 0]
+simplify[sqrt[x^2],x>1] ==> x
+fullSimplify[1/(1-x)-1/(1-x),x<1] ==> 0
+simplify[sqrt[x^2],2-3x>5] ==> -x
+integrate[cases[x if a>0;x^2 if a<=0],x] ==> cases[x^2/2 if a > 0; x^3/3 if a <= 0]
+integrate[cases[x if x>0;x^2 if x<=0],x] ==> integrate[cases[x if x > 0; x^2 if x <= 0], x]
+limit[cases[sin[x]/x if a>0;(1-cos[x])/x^2 if a<=0],x,0] ==> cases[1 if a > 0; 1/2 if a <= 0]
+limit[cases[sin[x]/x if x>0;(1-cos[x])/x^2 if x<=0],x,0] ==> Indeterminate
+limit[cases[1/x if a>0;x if a<=0],x,0,1] ==> cases[Infinity if a > 0; 0 if a <= 0]
+# 微分による逆確認。実装した原始函数は，微分すると厳密に元へ戻る必要がある。
+fullSimplify[D[integrate[x^5+3x^2-7,x],x]-(x^5+3x^2-7)] ==> 0
+fullSimplify[D[integrate[sin[x]^6,x],x]-sin[x]^6] ==> 0
+fullSimplify[D[integrate[exp[x],x],x]-exp[x]] ==> 0
+D[integrate[1/(1+x^5),x],x] ==> 1/(x^5+1)
+D[integrate[exp[x]/x,x],x] ==> exp[x]/x
+D[integrate[sin[x]/x,x],x] ==> sin[x]/x
+D[integrate[cos[x]/x,x],x] ==> cos[x]/x
+D[integrate[1/log[x],x],x] ==> 1/log[x]
+D[integrate[log[1-x]/x,x],x] ==> log[1-x]/x
+D[integrate[log[log[x]],x],x] ==> log[log[x]]
+D[integrate[1/sqrt[1-(1/3)sin[x]^2],x],x] ==> 1/sqrt[1-sin[x]^2/3]
+fullSimplify[D[integrate[sqrt[1-(1/3)sin[x]^2],x],x]-sqrt[1-(1/3)sin[x]^2]] ==> 0
+D[integrate[1/((1-(1/5)sin[x]^2)*sqrt[1-(1/3)sin[x]^2]),x],x] ==> 1/((1-sin[x]^2/5)sqrt[1-sin[x]^2/3])
+D[integrate[lambertw[x],x],x] ==> lambertw[x]
+D[integrate[sinc[x Rad],x],x] ==> sinc[x Rad]
+D[integrate[digamma[x],x],x] ==> digamma[x]
+# 振動と主値分岐の特殊点を含む，厳密な極限の検査一覧。
+limit[sin[x]/x,x,0] ==> 1
+limit[(1-cos[x])/x^2,x,0] ==> 1/2
+limit[1/x,x,0,1] ==> Infinity
+limit[1/x,x,0,-1] ==> -Infinity
+limit[abs[x]/x,x,0,1] ==> 1
+limit[abs[x]/x,x,0,-1] ==> -1
+limit[atan[x],x,Infinity] ==> Pi/2
+limit[exp[-x],x,Infinity] ==> 0
+limit[sin[1/x],x,0] ==> Indeterminate
+limit[sin[1/x],x,0,1] ==> Indeterminate
+limit[x sin[1/x],x,0] ==> 0
+limit[Ei[x],x,0] ==> -Infinity
+limit[Ei[x],x,Infinity] ==> Infinity
+limit[Ei[x],x,-Infinity] ==> 0
+limit[Ci[x],x,0] ==> -Infinity
+limit[Ci[x],x,Infinity] ==> 0
+limit[Ci[x],x,-Infinity] ==> I Pi
+limit[li[x],x,0] ==> 0
+limit[li[x],x,1] ==> -Infinity
+limit[li[x],{x,1,1}] ==> -Infinity
+limit[li[x],x,Infinity] ==> Infinity
+limit[li[x],x,-Infinity] ==> ComplexInfinity
+# 一般のQ[x1,...,xn]の多項式イデアルと，公開の項順序。
+groebnerBasis[{x y-1,y^2-x},{x,y},Lex] ==> {x-y^2,y^3-1}
+groebnerBasis[{x y-1,y^2-x},{x,y},GrLex] ==> {-y+x^2,-1+x y,-x+y^2}
+groebnerBasis[{x y-1,y^2-x},{x,y},GrevLex] ==> {-y+x^2,-1+x y,-x+y^2}
+groebnerBasis[{x y-1,y^2-x},{x,y}] ==> {-y+x^2,-1+x y,-x+y^2}
+polynomialReduce[x^2+y^2,{x-y,y^2-1},{x,y},Lex] ==> {{x+y,2},2}
+polynomialReduce[x^2-y^2,{x-y},{x,y},Lex] ==> {{x+y},0}
+polynomialReduce[x y-1,groebnerBasis[{x y-1,y^2-x},{x,y},Lex],{x,y},Lex] ==> {{y,1},0}
+groebnerBasis[groebnerBasis[{x y-1,y^2-x},{x,y},Lex],{x,y},Lex] ==> {x-y^2,y^3-1}
+groebnerBasis[{x-y,y-z,z^2-1},{x,y,z},Lex] ==> {x-z,y-z,z^2-1}
+groebnerBasis[{x-y,y-z,z^2-1},{x,y,z},GrevLex] ==> {z^2-1,x-z,y-z}
+groebnerBasis[{x+y-1,x+y-2},{x,y},Lex] ==> {1}
+groebnerBasis[{2x+2y-2,3x-3y},{x,y},Lex] ==> {x-1/2,y-1/2}
+groebnerBasis[{x/2+y/3-1,x-y},{x,y},Lex] ==> {x-6/5,y-6/5}
+polynomialReduce[x^3-y^3,{x-y},{x,y},Lex] ==> {{x y+x^2+y^2},0}
+# Gröbner基底による非線形求解と，厳密な代数的代替処理。
+solve[{x+y==3,x y==2},{x,y}] ==> {{x == 1,y == 2},{x == 2,y == 1}}
+solve[{x-y==0,y-z==0,z^2==1},{x,y,z}] ==> {{x == 1,y == 1,z == 1},{x == -1,y == -1,z == -1}}
+solve[{x+y==1,x+y==2},{x,y}] ==> {}
+solve[{x^2==2,y-x==0},{x,y}] ==> {{x == sqrt[2],y == sqrt[2]},{x == -sqrt[2],y == -sqrt[2]}}
+solve[{x y==0},{x,y}] ==> {x == 0 where y in Complex, y == 0 where x in Complex}
+solve[{x y==1},{x,y},Real] ==> {y == 1/x where x in Real if x != 0}
+solve[{x^2+y^2==1},{x,y},Real] ==> {y == sqrt[1-x^2] where x in Real if x >= -1 && x <= 1, y == -sqrt[1-x^2] where x in Real if x >= -1 && x <= 1}
+solve[{y^2-x==0},{x,y},Real] ==> {y == sqrt[x] where x in Real if x >= 0, y == -sqrt[x] where x in Real if x >= 0}
+solve[{z-x-y==0,x^2+y^2==1},{x,y,z},Real] ==> {{y == sqrt[1-x^2],z == x+sqrt[1-x^2]} where x in Real if x >= -1 && x <= 1,{y == -sqrt[1-x^2],z == x-sqrt[1-x^2]} where x in Real if x >= -1 && x <= 1}
+solve[{z==x+y,x*y==1},{x,y,z},Real] ==> {{y == 1/x,z == x+1/x} where x in Real if x != 0}
+solve[x^5-x-1==0,x] ==> {x == root[{-1,-1,0,0,0,1},1,Complex],x == root[{-1,-1,0,0,0,1},2,Complex],x == root[{-1,-1,0,0,0,1},3,Complex],x == root[{-1,-1,0,0,0,1},1],x == root[{-1,-1,0,0,0,1},5,Complex]}
+# 第5段階の複素digamma/trigammaの保証と，漸化式の恒等性。
+N[digamma[1+I],20] => 0.094650320622476977272+1.0766740474685811741I
+N[trigamma[1+I],20] => 0.4630000966227637863-0.79423354275931886558I
+N[digamma[-1/2],20] => 0.036489973978576520559
+N[trigamma[-1/2],20] => 8.9348022005446793094
+N[digamma[10+20I],20] => 3.0974040398479920216+1.1272820831385623569I
+N[trigamma[10+20I],20] => 0.019385328960904373004-0.040797337395151259789I
+N[digamma[2+I]-digamma[1+I]-1/(1+I),20] => 0
+N[trigamma[2+I]-trigamma[1+I]+1/(1+I)^2,20] => 0
+trigamma[2] ==> Pi^2/6-1
+D[gamma[x],x] ==> digamma[x]gamma[x]
+D[lgamma[x],x] ==> digamma[x]
+D[digamma[x],x] ==> trigamma[x]
+digamma[0] => DomainError
+trigamma[-1] => DomainError
+# 計算量の上限は計算基盤の制限として分類し，値を作ってはならない。
+N[Ei[96],20] => 5.1831746110039680653e39
+N[Ei[97],20] => 13942532424263388810000000000000000000000.0
+N[Si[96],20] => 1.5725687465291300355
+N[Si[97],20] => 1.5802915860056074271
+N[Ci[96],20] => 0.010263050345143993865
+N[Ci[97],20] => 0.0040109142844998040983
+N[polylog[2,49/50],20] => 1.5457997120314656097
+N[polylog[2,99/100],20] ==> 1.5886254480763753270
+N[hypergeometric1F1[1/2,5/4,160],20] =>> 3.4978276269386186e67
+N[hypergeometric1F1[1/2,5/4,161],20] => 94636147547763363460000000000000000000000000000000000000000000000000.0
+N[hypergeometric2F1[1/2,1/3,5/4,9/10],20] => 1.2540597304760187485
+N[hypergeometric2F1[1/2,1/3,5/4,19/20],20] ==> 1.3068052887857217891
+N[hypergeometric2F1[1/2,1/3,5/4,1],20] ==> 1.4908745724194916165
+N[ellipticF[1/2,9/10],20] => 0.51976394243782869496
+N[ellipticF[1/2,19/20],20] => 0.52099294480389383536
+N[zeta[1/2],20] ==> -1.4603545088095868129
+N[zeta[1/2+I],20] ==> 0.14393642707718906032-0.72209974353167308913I
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 合成監査7/8：数値統計と，構造を明示した取出し。
+median[table[sqrt[i],{i,1,3}]] ==> sqrt[2]
+var[{sqrt[2],-sqrt[2]}] ==> 2
+rms[table[sqrt[i],{i,1,3}]] ==> sqrt[2]
+var[N[range[3],10]] ==> 0.666666667
+map[var,table[{sqrt[i],-sqrt[i]},{i,1,3}],1] ==> {1, 2, 3}
+median[{N[1,2],N[1001/1000,2]}] ==> median[{1.0, 1.0}]
+var[{I,1}] ==> TypeError
+geomean[{-sqrt[2],2}] ==> DomainError
+solutionValues[solve[x^2==1,x]] ==> {1, -1}
+median[solutionValues[solve[x^2==2,x]]] ==> 0
+solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] ==> {{1, 2}}
+solutionValues[solve[(x-1)^2==0,x]] ==> {1}
+solutionValues[solve[x^2+1==0,x,Real]] ==> {}
+dimensions[solutionValues[solve[x^2+1==0,x,Real],{x}]] ==> {0, 1}
+dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] ==> {2, 2}
+map[solutionValues,table[solve[x^2==i,x],{i,1,2}]] ==> {{1, -1}, {sqrt[2], -sqrt[2]}}
+seriesCoefficients[series[x^2,{x,0,4}]] ==> {0, 0, 1, 0, 0}
+at[seriesCoefficients[series[sin[x],{x,0,5}]],5] ==> 1/120
+sum[seriesCoefficients[series[(1+x)^3,{x,0,5}]]] ==> 8
+map[seriesCoefficients,table[series[x^i,{x,0,3}],{i,1,2}]] ==> {{0, 1, 0, 0}, {0, 0, 1, 0}}
+seriesTerms[series[1/x+x^2,{x,0,3}]] ==> {{-1, 0, 1}, {2, 0, 1}}
+seriesTerms[series[sqrt[x],{x,0,2}]] ==> {{1/2, 0, 1}}
+seriesTerms[series[log[x]^2+x,{x,0,2}]] ==> {{1, 0, 1}, {0, 2, 1}}
+dimensions[seriesTerms[series[0,{x,0,2}]]] ==> {0, 3}
+D[sum[seriesCoefficients[series[x^2,{x,0,2}]]],x] ==> 0
+seriesCoefficients[normal[series[x,{x,0,2}]]] ==> TypeError
+savedSolutions:=solve[x^2==1,x] ==> {x == 1, x == -1}
+x:=9 ==> 9
+solutionValues[savedSolutions,x] ==> {1, -1}
+solutionValues[savedSolutions,{x}] ==> {{1}, {-1}}
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 観測値の形状と数値の証明を共有し，tableをShowへ合成する。
+min[table[sqrt[i],{i,2,4}]] ==> sqrt[2]
+max[table[-sqrt[i],{i,2,4}]] ==> -sqrt[2]
+min[{Pi,4,sqrt[2]}] ==> sqrt[2]
+Pi<4 ==> True
+Pi<=3 ==> False
+sin[1]<1 ==> True
+min[{N[1,2],N[1001/1000,2],0}] ==> 0
+max[{N[1,2],N[1001/1000,2],3}] ==> 3
+min[{N[1,2],N[1001/1000,2]}] ==> min[{1.0, 1.0}]
+mean[{{1,2},{3,4}}] ==> TypeError
+min[{{1,2},{3,4}}] ==> TypeError
+max[{{1,2},{3,4}}] ==> TypeError
+sum[{{1,2},{3,4}}] ==> 10
+prod[{{1,2},{3,4}}] ==> 24
+sum[{{1,2},{3}}] ==> TypeError
+map[mean,{{1,2},{3,4}},1] ==> {3/2, 7/2}
+map[mean,transpose[{{1,2},{3,4}}],1] ==> {2, 3}
+mean[reshape[{{1,2},{3,4}},{4}]] ==> 5/2
+var[reshape[{{1,2},{3,4}},{4}]] ==> 5/4
+Show[table[Plot[i*x,{x,0,1}],{i,1,3}]] ==> Show[Plot[x, {x, 0, 1}], Plot[2x, {x, 0, 1}], Plot[3x, {x, 0, 1}]]
+Show[{Plot[x,{x,0,1}],{Plot[x^2,{x,0,1}],{}}}] ==> Show[Plot[x, {x, 0, 1}], Plot[x^2, {x, 0, 1}]]
+Show[{}] ==> TypeError
+Show[{Plot[x,{x,0,1}],1}] ==> TypeError
+x:=7 ==> 7
+i:=99 ==> 99
+Show[table[Plot[i*x,{x,0,1}],{i,1,2}]] ==> Show[Plot[x, {x, 0, 1}], Plot[2x, {x, 0, 1}]]
+i ==> 99
+x ==> 7
+
+# @session
+# 保存した結果，状態復元と複数機能の合成。
+# 波括弧のリテラルと函数の合成にまたがる，空または可変の返値の形状規約。
+{range[0],range[1],range[2]} ==> {{}, {1}, {1, 2}}
+table[range[n],{n,0,2}] ==> {{}, {1}, {1, 2}}
+map[range,{0,1,2}] ==> {{}, {1}, {1, 2}}
+{identity[1],2} ==> {{{1}}, 2}
+{identity[1],identity[2]} ==> {{{1}}, {{1, 0}, {0, 1}}}
+{7,zeros[0,3]} ==> {7, reshape[{}, {0, 3}]}
+dimensions[{zeros[0,3],zeros[0,3]}] ==> {2, 0, 3}
+dimensions[{zeros[0,3],zeros[0,4]}] ==> {2, 0}
+arrayRank[{zeros[0,3],zeros[0,4]}] ==> 2
+dimensions[{{{1},{2}},{{3,4},{5,6}}}] ==> {2, 2}
+arrayRank[{{{1},{2}},{{3,4},{5,6}}}] ==> 2
+at[{{{1},{2}},{{3,4},{5,6}}},1,1,0] ==> 5
+{{range[1],range[2]},{3,4}} ==> {{{1}, {1, 2}}, {3, 4}}
+{{range[0],range[0]},{range[1],range[2]}} ==> {{{}, {}}, {{1}, {1, 2}}}
+map[length,{range[0],range[2]},1] ==> {0, 2}
+map[length,{factorint[2],factorint[6]},1] ==> {1, 2}
+dimensions[map[sin,reshape[{}, {2,0,3}]]] ==> {2, 0, 3}
+map[length,reshape[{}, {2,0,3}],1] ==> {0, 0}
+dimensions[map[length,reshape[{}, {2,0,3}],2]] ==> {2, 0, 3}
+dimensions[map[length,zeros[0,3],1]] ==> {0, 3}
+map[length,zeros[0,3],0] ==> 0
+dimensions[table[zeros[0,3],{i,2}]] ==> {2, 0, 3}
+dimensions[table[table[log[0],{j,0}],{i,2}]] ==> {2, 0}
+table[log[0],{{i,0},{j,log[0]}}] ==> {}
+dimensions[table[zeros[0,3],{i,0}]] ==> {0}
+D[{range[1],range[2]},x] ==> {{0}, {0, 0}}
+D[zeros[0,3],x] ==> reshape[{}, {0, 3}]
+D[identity[2],x] ==> {{0, 0}, {0, 0}}
+D[{{x,1},{2,3}},x] ==> {{1, 0}, {0, 0}}
+D[{range[1],range[2]},{x,1000000}] ==> {{0}, {0, 0}}
+D[reshape[{x,1},{2,1}],x] ==> {{1}, {0}}
+integrate[{table[i*x,{i,1}],table[i*x,{i,2}]},x] ==> {{x^2/2}, {x^2/2, x^2}}
+{seriesCoefficients[series[x,{x,0,1}]],seriesCoefficients[series[x,{x,0,2}]]} ==> {{0, 1}, {0, 1, 0}}
+{solutionValues[solve[x==1,x]],solutionValues[solve[x^2==4,x]]} ==> {{1}, {2, -2}}
+N[{range[1],range[2]},8] ==> {{1}, {1, 2}}
+dimensions[normal[series[reshape[{}, {2,0,3}],{x,0,2}]]] ==> {2, 0, 3}
+dimensions[transpose[zeros[0,3]]] ==> {3, 0}
+at[reshape[{}, {2,0,3}],1] ==> reshape[{}, {0, 3}]
+reshape[{}, {10000000000,10000000000,0}] ==> reshape[{}, {10000000000, 10000000000, 0}]
+dimensions[map[sin,reshape[{}, {10000000000,10000000000,0}]]] ==> {10000000000, 10000000000, 0}
+dimensions[map[length,reshape[{}, {10000000000,10000000000,0}],3]] ==> {10000000000, 10000000000, 0}
+zeros[10000000000,0] ==> reshape[{}, {10000000000, 0}]
+map[length,zeros[10000000000,0],1] ==> ResourceLimitError
+savedShapes:={range[0],range[1],range[2]} ==> {{}, {1}, {1, 2}}
+savedShapes ==> {{}, {1}, {1, 2}}
+counter:=0 ==> 0
+varying[n]:=table[counter:=counter+1,{j,n}] ==> varying[n]:=table[counter:=counter+1, {j, n}]
+{varying[0],varying[1],varying[2]} ==> {{}, {1}, {2, 3}}
+counter ==> 3
+counter:=0 ==> 0
+map[varying,reshape[{}, {2,0,3}]] ==> reshape[{}, {2, 0, 3}]
+counter ==> 0
+i:=99 ==> 99
+table[if[i==0,{},log[0]],{i,0,1}] ==> DomainError
+i ==> 99
+map[length,{range[0],range[2]},1] ==> {0, 2}
+dimensions[toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]]] ==> {2, 2, 2}
+storedCoordinates:=toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4}}]]] ==> {{{0, 1}, {1, 2}}, {{0, 3}, {1, 4}}}
+dimensions[storedCoordinates] ==> {2, 2, 2}
+length[storedCoordinates] ==> 2
+dimensions[toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]]] ==> {2}
+map[length,toNormal[Show[ListPlot[{{0,1},{1,2}}],ListPlot[{{0,3},{1,4},{2,5}}]]],1] ==> {2, 3}

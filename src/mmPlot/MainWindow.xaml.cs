@@ -117,6 +117,22 @@ public partial class MainWindow : Window
     private bool _suppressDirtyTracking;
     private bool _closingConfirmed;
     private bool _historyRestoring;
+    private int _activeDocumentOperations;
+
+    // UIスレッド上で，Engine応答の反映と履歴の記録が終わるまで同じ文書を保持する。
+    // 復元のように入れ子になる操作や，連続した編集があっても最後の完了を待つ。
+    private sealed class ActiveDocumentOperation : IDisposable
+    {
+        private readonly MainWindow _owner;
+
+        public ActiveDocumentOperation(MainWindow owner)
+        {
+            _owner = owner;
+            ++owner._activeDocumentOperations;
+        }
+
+        public void Dispose() => --_owner._activeDocumentOperations;
+    }
     private readonly ConstructionAxisReferenceItem _xAxisReference =
         new(ulong.MaxValue - 1, ConstructionAxisKind.X);
     private readonly ConstructionAxisReferenceItem _yAxisReference =
@@ -151,6 +167,7 @@ public partial class MainWindow : Window
     private bool _loadingCircleEditor;
     private bool _loadingCircleRadiusCenterPicker;
     private bool _plotBusy;
+    private bool _forceReplotPending;
     private bool _engineRestarting;
     private bool _exportInProgress;
     private RepeatableCommandKind _lastRepeatableCommand = RepeatableCommandKind.None;
@@ -213,20 +230,20 @@ public partial class MainWindow : Window
 
     private async Task PrepareForDocumentSwitchAsync()
     {
-        CommitEditor();
-        SaveActiveDocumentUiState();
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         ++_commandQueryGeneration;
+
+        // 時間切れで切り替えると，遅れて届いた応答が次の文書に適用されてしまう。
+        while (_activeDocumentOperations != 0 || _plotBusy || _committingCommand || _engineRestarting || _historyRestoring)
+            await Task.Delay(10);
+
+        CommitEditor();
+        SaveActiveDocumentUiState();
         if (_constructionCommand != ConstructionCommandKind.None)
             EndConstructionCommand();
         SetToolMode(PlotToolMode.Pointer);
-
-        // active Documentのasync continuationが別DocumentへUI結果を書かないよう，
-        // cancel後に現在のplot/commitが抜けるまで短時間だけ待つ。Engine自体はDocumentごとに独立。
-        for (var attempt = 0; (_plotBusy || _committingCommand || _engineRestarting || _historyRestoring) && attempt < 300; ++attempt)
-            await Task.Delay(10);
     }
 
     private async Task ActivateDocumentAsync(DocumentSession target)
@@ -287,6 +304,7 @@ public partial class MainWindow : Window
 
     private async Task<bool> StartActiveEngineAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_engine.Hello is not null)
         {
             UpdateActiveEngineUiState();
@@ -309,10 +327,13 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (_closingConfirmed)
+                return false;
             if (_documents.Count == 1)
                 _eventLog.InitializeHeader(null);
             _eventLog.Write("ERROR", $"Engine startup failed for document {_activeSession.Id}: {exception.GetType().Name}: {exception.Message}");
             UpdateActiveEngineUiState();
+            ForceEngineRestartMenuItem.IsEnabled = true;
             StatusText.Text = exception.Message;
             UpdateUndoRedoState();
             return false;
@@ -593,60 +614,40 @@ public partial class MainWindow : Window
     private void RepeatLastCommandMenuItem_Click(object sender, RoutedEventArgs e) =>
         RepeatLastCommand();
 
-    private async Task UndoAsync()
+    private Task UndoAsync() => RestoreHistorySnapshotAsync(redo: false);
+
+    private Task RedoAsync() => RestoreHistorySnapshotAsync(redo: true);
+
+    private async Task RestoreHistorySnapshotAsync(bool redo)
     {
-        if (_historyRestoring || _plotBusy || _engine.Hello is null)
+        if (_historyRestoring || _engineRestarting || _activeDocumentOperations != 0
+            || _plotBusy || _engine.Hello is null)
             return;
 
         CommitEditor();
-        var current = CaptureHistorySnapshot();
-        if (!_undoManager.TryUndo(current, out var target))
+        var snapshot = redo ? _undoManager.RedoTarget : _undoManager.UndoTarget;
+        if (snapshot is null)
         {
             UpdateUndoRedoState();
             return;
         }
 
-        await RestoreHistorySnapshotAsync(target, "Undo", L("UndoStatus"));
-    }
-
-    private async Task RedoAsync()
-    {
-        if (_historyRestoring || _plotBusy || _engine.Hello is null)
-            return;
-
-        CommitEditor();
+        var logAction = redo ? "Redo" : "Undo";
         var current = CaptureHistorySnapshot();
-        if (!_undoManager.TryRedo(current, out var target))
-        {
-            UpdateUndoRedoState();
-            return;
-        }
-
-        await RestoreHistorySnapshotAsync(target, "Redo", L("RedoStatus"));
-    }
-
-    private async Task RestoreHistorySnapshotAsync(
-        DocumentHistorySnapshot snapshot,
-        string logAction,
-        string statusText)
-    {
         _historyRestoring = true;
         UpdateUndoRedoState();
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         PlotView.CancelInteraction();
         SetToolMode(PlotToolMode.Pointer);
 
         try
         {
-            // 進行中のPlotはDocument復元前に終了させる。cancelは通常すぐ返るが，
-            // UIを固めないよう短いyieldで待つ。
-            for (var attempt = 0; _plotBusy && attempt < 100; ++attempt)
-                await Task.Delay(10);
-
-            if (_engine.Hello is not null)
-                await _engine.ClearGeometryAsync();
+            // 復元先の定義がEngineに受理されるまでは，文書と両履歴を変更しない。
+            var restored = new PlotDocument();
+            MmpDocumentSerializer.RestoreItems(restored, snapshot.Document);
+            await ReplaceEngineGeometryAsync(restored);
 
             _suppressDirtyTracking = true;
             _suppressSelectionChanged = true;
@@ -656,8 +657,10 @@ public partial class MainWindow : Window
                 _unselectedEditingItem = null;
                 ObjectList.UnselectAll();
                 _successfulFormulaGroupSignatures.Clear();
-                MmpDocumentSerializer.RestoreItems(_document, snapshot.Document);
-                await RestoreGeometryToEngineAsync();
+                _document.Clear();
+                foreach (var item in restored.Items)
+                    _document.Items.Add(item);
+                _document.RebuildAllocators();
 
                 foreach (var id in snapshot.SelectedObjectIds)
                     if (_document.Items.FirstOrDefault(item => item.Id == id) is { } item)
@@ -669,14 +672,18 @@ public partial class MainWindow : Window
                 _suppressDirtyTracking = false;
             }
 
+            if (redo)
+                _undoManager.TryRedo(current, out _);
+            else
+                _undoManager.TryUndo(current, out _);
+            RecalculateDocumentDirty();
             UpdateSelectionState();
             RefreshViewport();
             await ForceReplotAllAsync();
-            RecalculateDocumentDirty();
             _eventLog.Write(
                 "UI",
                 $"{logAction}: items={_document.Items.Count}, undo={_undoManager.UndoCount}, redo={_undoManager.RedoCount}");
-            StatusText.Text = statusText;
+            StatusText.Text = L(redo ? "RedoStatus" : "UndoStatus");
         }
         catch (Exception exception)
         {
@@ -687,6 +694,39 @@ public partial class MainWindow : Window
         {
             _historyRestoring = false;
             UpdateUndoRedoState();
+        }
+    }
+
+    private async Task ReplaceEngineGeometryAsync(PlotDocument replacement)
+    {
+        // Clearから復元完了までの間に，別の編集がEngineへ割り込まないようにする。
+        var wasEnabled = IsEnabled;
+        IsEnabled = false;
+        try
+        {
+            await _engine.ClearGeometryAsync();
+            try
+            {
+                await RestoreGeometryDefinitionsAsync(replacement, updateSnapshots: true);
+            }
+            catch
+            {
+                // 途中まで復元された図形を破棄し，変更していない文書から戻す。
+                try
+                {
+                    await _engine.ClearGeometryAsync();
+                    await RestoreGeometryDefinitionsAsync(_document, updateSnapshots: false);
+                }
+                catch (Exception exception)
+                {
+                    _eventLog.Write("ERROR", $"Geometry rollback failed: {exception.Message}");
+                }
+                throw;
+            }
+        }
+        finally
+        {
+            IsEnabled = wasEnabled;
         }
     }
 
@@ -778,6 +818,7 @@ public partial class MainWindow : Window
             session.ShowAxes = data.View.ShowAxes;
             _documents.Add(session);
             await ActivateDocumentAsync(session);
+            using var operation = new ActiveDocumentOperation(this);
             if (!await StartActiveEngineAsync())
                 throw new InvalidOperationException(L("EngineNotConnected"));
 
@@ -805,6 +846,8 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             _suppressDirtyTracking = false;
+            if (_closingConfirmed)
+                return;
             if (session is not null)
             {
                 if (ReferenceEquals(_activeSession, session))
@@ -957,6 +1000,11 @@ public partial class MainWindow : Window
 
     private async Task CloseDocumentsAsync(IReadOnlyCollection<DocumentSession> requested, bool saveBeforeClose)
     {
+        // 非同期の削除・復元を反映した後の状態で保存の要否を判定する。
+        while (_activeDocumentOperations != 0 || _committingCommand || _engineRestarting || _historyRestoring)
+            await Task.Delay(10);
+        if (_closingConfirmed)
+            return;
         var targets = requested.Where(_documents.Contains).Distinct().ToArray();
         if (targets.Length == 0)
             return;
@@ -1186,13 +1234,30 @@ public partial class MainWindow : Window
             Filter = filter + "|" + L("AllFilesFilter"),
             DefaultExt = defaultExtension,
             AddExtension = true,
+            // 拡張子を補った実際の出力先に対して，この後で一度だけ上書きを確認する。
+            OverwritePrompt = false,
             FileName = baseName + defaultExtension
         };
-        if (fileDialog.ShowDialog(this) != true)
-            return;
-        var exportPath = fileDialog.FileName;
-        if (!string.Equals(Path.GetExtension(exportPath), defaultExtension, StringComparison.OrdinalIgnoreCase))
-            exportPath += defaultExtension;
+        string exportPath;
+        while (true)
+        {
+            if (fileDialog.ShowDialog(this) != true)
+                return;
+            exportPath = CanonicalDocumentPath(fileDialog.FileName);
+            if (!string.Equals(Path.GetExtension(exportPath), defaultExtension, StringComparison.OrdinalIgnoreCase))
+                exportPath += defaultExtension;
+
+            if (FindOpenDocumentByPath(exportPath) is not null)
+            {
+                MessageBox.Show(this, LF("ExportDocumentPathInUse", exportPath), L("ExportTitle"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                continue;
+            }
+            if (!File.Exists(exportPath)
+                || MessageBox.Show(this, LF("ExportOverwritePrompt", exportPath), L("ExportTitle"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+                break;
+        }
 
         var objects = new List<GraphicsExportObject>();
         foreach (var item in _document.Items.Where(item => item.IsVisible))
@@ -1266,8 +1331,9 @@ public partial class MainWindow : Window
 
     private async Task ResetDocumentAsync(bool clearItems = true)
     {
+        using var operation = new ActiveDocumentOperation(this);
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         PlotView.CancelInteraction();
         SetToolMode(PlotToolMode.Pointer);
@@ -1315,7 +1381,7 @@ public partial class MainWindow : Window
         _closingConfirmed = true;
         PlotView.CancelExportRangeSelection();
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         try
         {
@@ -1405,6 +1471,7 @@ public partial class MainWindow : Window
 
     private async Task DeleteSelectedItemsAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         var selected = SelectedItems();
         if (selected.Length == 0)
             return;
@@ -1850,9 +1917,9 @@ public partial class MainWindow : Window
         var pickable = new HashSet<ulong>();
         if (_constructionCommand == ConstructionCommandKind.CircleThreeConstraints)
         {
-            foreach (var box in ThreeConstraintObjectBoxes())
-                foreach (var item in box.Items.OfType<DocumentItem>())
-                    pickable.Add(item.Id);
+            // 未選択の拘束欄にも，画面クリックから点・接線の種類を自動で設定できるようにする。
+            foreach (var item in ThreeConstraintPointOptions().Concat(ThreeConstraintTangentOptions()))
+                pickable.Add(item.Id);
         }
         else if (_constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
         {
@@ -2147,6 +2214,7 @@ public partial class MainWindow : Window
 
     private async Task ApplyGeometryEditorAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_editingItem is not GeometryDocumentItem geometry || _engine.Hello is null)
             return;
 
@@ -2323,32 +2391,44 @@ public partial class MainWindow : Window
         var range = PlotView.Range;
         if (readRangeBoxes)
         {
-            if (!TryReadRange(out range))
+            if (!TryReadRange(out var requestedRange) || !PlotView.FitRangeToViewport(requestedRange).IsValid)
             {
                 StatusText.Text = L("InvalidPlotRange");
                 return;
             }
 
-            // 手入力された範囲は全体を残したまま，現在のviewport比率へ拡張する。
-            // これによりX/Yの1単位を同じ長さに保ちつつ，描画面全体を使用する。
-            range = PlotView.FitRangeToViewport(range);
+            // Rangeの代入ではUserRangeChangedが発生しない。再描画の有無にかかわらず，
+            // Enterで確定した時点でviewport比率に合わせた範囲をDocumentへ反映する。
+            var previousRange = range;
+            PlotView.Range = requestedRange;
+            range = PlotView.Range;
+            _activeSession.ViewRange = range;
             UpdateRangeBoxes(range);
+            if (range != previousRange)
+            {
+                InvalidateViewCandidates();
+                if (!_suppressDirtyTracking)
+                    RecalculateDocumentDirty();
+                if (selectedOnly)
+                    plotItems = _document.VisiblePlotItems().ToArray();
+            }
         }
-
-        // 表示範囲が変わると，表示中の全plot objectのcacheは無効になる。
-        // 異なる数学座標範囲で生成したsceneを同一viewportへ混在させない。
-        if (selectedOnly && range != PlotView.Range)
-            plotItems = _document.VisiblePlotItems().ToArray();
 
         if (plotItems.Length == 0)
         {
-            PlotView.Range = range;
             RefreshViewport();
+            // 軸・図形だけの文書でも，交点は現在の表示範囲で絞り込む。
+            if (_constructionCommand == ConstructionCommandKind.Intersection)
+            {
+                StatusText.Text = L("Ready");
+                await RefreshCommandCandidatesAsync();
+                return;
+            }
             StatusText.Text = selectedOnly ? L("NoPlotSelected") : L("NoVisiblePlot");
             return;
         }
 
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _plotCancellation?.Dispose();
         _plotCancellation = new CancellationTokenSource();
         var token = _plotCancellation.Token;
@@ -2576,7 +2656,6 @@ public partial class MainWindow : Window
                 }
             }
 
-            PlotView.Range = range;
             RefreshViewport();
             UpdateSelectionState();
 
@@ -2610,6 +2689,13 @@ public partial class MainWindow : Window
             UpdateUndoRedoState();
             AddObjectButton.IsEnabled = true;
             AddFunctionButton.IsEnabled = true;
+        }
+
+        // 描画中の複数の F5 は，最新の設定で一度だけ再実行する。
+        if (_forceReplotPending)
+        {
+            _forceReplotPending = false;
+            await ForceReplotAllAsync();
         }
     }
 
@@ -3678,6 +3764,7 @@ public partial class MainWindow : Window
 
     private async void PlotView_PointDragCompleted(object? sender, PlotPointDragCompletedEventArgs e)
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_constructionCommand != ConstructionCommandKind.None || _engine.Hello is null)
         {
             PlotView.CompletePointDragPreview();
@@ -3693,7 +3780,7 @@ public partial class MainWindow : Window
         var historyBefore = CaptureHistorySnapshot();
         var xSource = QuantizeCoordinate(e.Point.X);
         var ySource = QuantizeCoordinate(e.Point.Y);
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         try
         {
@@ -3723,6 +3810,7 @@ public partial class MainWindow : Window
 
     private async void PlotView_SegmentDragCompleted(object? sender, PlotSegmentDragCompletedEventArgs e)
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_constructionCommand != ConstructionCommandKind.None || _engine.Hello is null)
         {
             PlotView.CompleteSegmentDragPreview();
@@ -3750,7 +3838,7 @@ public partial class MainWindow : Window
         var firstY = QuantizeCoordinate(e.FirstPoint.Y);
         var secondX = QuantizeCoordinate(e.SecondPoint.X);
         var secondY = QuantizeCoordinate(e.SecondPoint.Y);
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _commandQueryCancellation?.Cancel();
         var firstApplied = false;
         try
@@ -3829,6 +3917,24 @@ public partial class MainWindow : Window
     private static bool IsApproximateGeometryQuery(GeometryQueryQuality quality) =>
         quality is GeometryQueryQuality.RefinedNumeric or GeometryQueryQuality.RefinedNumericIncomplete;
 
+    private int BeginCommandQuery()
+    {
+        // 入力不成立で早期に戻る場合も，先行照会の結果を無効にする。
+        var generation = ++_commandQueryGeneration;
+        _commandQueryCancellation?.Cancel();
+        _commandQueryCancellation?.Dispose();
+        _commandQueryCancellation = null;
+
+        // 再照会後の選択復元用に _selectedCommandCandidate だけ残す。
+        // 中クリックによる確定もあるので，ボタンだけでなく候補自体を無効にする。
+        _commandCandidates = Array.Empty<GeometryValue>();
+        _commandCandidateIndex = -1;
+        _commandCandidatesMaterializable = false;
+        PlotView.PreviewCandidates = _commandCandidates;
+        UpdateCommandCandidateState(L("Calculating"));
+        return generation;
+    }
+
     private async Task RefreshCommandCandidatesAsync()
     {
         if (_constructionCommand == ConstructionCommandKind.None || _engine.Hello is null)
@@ -3847,6 +3953,7 @@ public partial class MainWindow : Window
             await RefreshThreeConstraintCircleCandidatesAsync();
             return;
         }
+        var generation = BeginCommandQuery();
         if (CommandFirstBox.SelectedItem is not DocumentItem first
             || CommandSecondBox.SelectedItem is not DocumentItem second)
         {
@@ -3888,13 +3995,6 @@ public partial class MainWindow : Window
             SetCommandCandidates(Array.Empty<GeometryValue>(), lineMessage);
             return;
         }
-
-        var generation = ++_commandQueryGeneration;
-        CommandSolutionText.Text = L("Calculating");
-        CommandApplyButton.IsEnabled = false;
-        CommandOkButton.IsEnabled = false;
-        PreviousSolutionButton.IsEnabled = false;
-        NextSolutionButton.IsEnabled = false;
 
         try
         {
@@ -4030,7 +4130,8 @@ public partial class MainWindow : Window
                 {
                     // CoreのSolve結果を優先する。有限解に加え，x=a*k+b の
                     // 整数周期解族はEngine側で現在viewportへexactに有限展開する。
-                    // 一般に有限列挙できない解集合だけ表示curve交差へfallbackする。
+                    // 成功した空集合も尊重し，問合せが失敗した場合だけ表示曲線を使う。
+                    var queryFailed = false;
                     try
                     {
                         var exact = await _engine.QueryFormulaIntersectionsAsync(
@@ -4046,8 +4147,9 @@ public partial class MainWindow : Window
                         // Exact Solveはfast pathであり，未対応・resource limit等で
                         // 表示済みcurve同士の交点まで失わせない。
                         candidates = Array.Empty<GeometryValue>();
+                        queryFailed = true;
                     }
-                    if (candidates.Count == 0)
+                    if (queryFailed && candidates.Count == 0)
                     {
                         candidates = ViewportIntersectionCandidates(first, second);
                         requiresApproximateConfirmation = candidates.Count != 0;
@@ -4144,10 +4246,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshFeatureCandidatesAsync()
     {
-        _commandQueryCancellation?.Cancel();
-        _commandQueryCancellation?.Dispose();
-        _commandQueryCancellation = null;
-        var generation = ++_commandQueryGeneration;
+        var generation = BeginCommandQuery();
         if (FeatureFormulaBox.SelectedItem is not FormulaDocumentItem formula
             || FeatureKindBox.SelectedItem is not ComboBoxItem { Tag: string kind })
         {
@@ -4163,12 +4262,6 @@ public partial class MainWindow : Window
             "asymptote" => GeometryQueryOperation.FormulaAsymptote,
             _ => throw new InvalidOperationException("Unsupported feature kind")
         };
-        CommandSolutionText.Text = L("Calculating");
-        CommandApplyButton.IsEnabled = false;
-        CommandOkButton.IsEnabled = false;
-        PreviousSolutionButton.IsEnabled = false;
-        NextSolutionButton.IsEnabled = false;
-
         var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         _commandQueryCancellation = cancellation;
         try
@@ -4219,10 +4312,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshCurvePointCandidatesAsync()
     {
-        _commandQueryCancellation?.Cancel();
-        _commandQueryCancellation?.Dispose();
-        _commandQueryCancellation = null;
-        var generation = ++_commandQueryGeneration;
+        var generation = BeginCommandQuery();
         var coordinate = CurvePointValueBox.Text.Trim();
         if (FeatureFormulaBox.SelectedItem is not FormulaDocumentItem formula
             || coordinate.Length == 0)
@@ -4231,11 +4321,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        CommandSolutionText.Text = L("Calculating");
-        CommandApplyButton.IsEnabled = false;
-        CommandOkButton.IsEnabled = false;
-        PreviousSolutionButton.IsEnabled = false;
-        NextSolutionButton.IsEnabled = false;
         var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         _commandQueryCancellation = cancellation;
         try
@@ -4314,21 +4399,13 @@ public partial class MainWindow : Window
 
     private async Task RefreshThreeConstraintCircleCandidatesAsync()
     {
-        _commandQueryCancellation?.Cancel();
-        _commandQueryCancellation?.Dispose();
-        _commandQueryCancellation = null;
+        var generation = BeginCommandQuery();
         if (!TryBuildThreeConstraintInputs(out var constraints, out var message))
         {
             SetCommandCandidates(Array.Empty<GeometryValue>(), message);
             return;
         }
 
-        var generation = ++_commandQueryGeneration;
-        CommandSolutionText.Text = L("Calculating");
-        CommandApplyButton.IsEnabled = false;
-        CommandOkButton.IsEnabled = false;
-        PreviousSolutionButton.IsEnabled = false;
-        NextSolutionButton.IsEnabled = false;
         // Engine側のFormula探索上限3秒に，IPCとmaterializeの余裕を与える。
         var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         _commandQueryCancellation = cancellation;
@@ -4537,6 +4614,7 @@ public partial class MainWindow : Window
 
     private async Task CommitCommandCandidateAsync(bool closeAfterCommit)
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_committingCommand || _engine.Hello is null
             || _commandCandidateIndex < 0 || _commandCandidateIndex >= _commandCandidates.Count)
             return;
@@ -4836,6 +4914,7 @@ public partial class MainWindow : Window
 
     private async void PlotView_WorldClicked(object? sender, PlotWorldClickEventArgs e)
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_engine.Hello is null)
             return;
 
@@ -4939,6 +5018,7 @@ public partial class MainWindow : Window
 
     private async Task CreatePointFromCoordinateBoxesAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         var x = NewPointXBox.Text.Trim();
         var y = NewPointYBox.Text.Trim();
         if (x.Length == 0 || y.Length == 0)
@@ -5026,6 +5106,7 @@ public partial class MainWindow : Window
 
     private async Task CreateAndUseCircleCenterAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         var x = NewCircleCenterXBox.Text.Trim();
         var y = NewCircleCenterYBox.Text.Trim();
         if (x.Length == 0 || y.Length == 0)
@@ -5071,6 +5152,7 @@ public partial class MainWindow : Window
 
     private async Task CreateCircleByCenterRadiusAsync()
     {
+        using var operation = new ActiveDocumentOperation(this);
         if (_engine.Hello is null)
             return;
         if (_pendingCircleRadiusCenterId is not { } centerId)
@@ -5223,29 +5305,29 @@ public partial class MainWindow : Window
     private GeometryDocumentItem? FindGeometryItem(ulong id) =>
         _document.Items.OfType<GeometryDocumentItem>().FirstOrDefault(item => item.Id == id);
 
-    private void PlotView_UserRangeChanged(object? sender, PlotViewRangeChangedEventArgs e)
+    private void InvalidateViewCandidates()
     {
-        _activeSession.ViewRange = e.Range;
-        if (!_suppressDirtyTracking)
-            MarkDocumentDirty();
-        _plotCancellation?.Cancel();
-        UpdateRangeBoxes(e.Range);
-
-        // Formulaを含む交点候補はcurrent-view限定である。navigation中は古い範囲の
-        // 候補を確定できないよう一旦無効化し，再sampling完了後に再計算する。
-        if ((_constructionCommand == ConstructionCommandKind.Intersection
-                && (CommandFirstBox.SelectedItem is FormulaDocumentItem
-                    || CommandSecondBox.SelectedItem is FormulaDocumentItem))
-            || _constructionCommand is ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
+        if (_constructionCommand is ConstructionCommandKind.Intersection
+            or ConstructionCommandKind.FeaturePoints or ConstructionCommandKind.CurvePoint)
         {
-            _commandQueryCancellation?.Cancel();
             ++_commandQueryGeneration;
+            _commandQueryCancellation?.Cancel();
             SetCommandCandidates(
                 Array.Empty<GeometryValue>(),
                 AutoReplotEnabled
                     ? L("UpdatingIntersections")
                     : L("UpdateIntersectionsPaused"));
         }
+    }
+
+    private void PlotView_UserRangeChanged(object? sender, PlotViewRangeChangedEventArgs e)
+    {
+        _activeSession.ViewRange = e.Range;
+        if (!_suppressDirtyTracking)
+            MarkDocumentDirty();
+        CancelPlot();
+        UpdateRangeBoxes(e.Range);
+        InvalidateViewCandidates();
 
         // navigation中は既存のworld geometryを即時再利用する。ホイールやdrag入力が
         // 続いている最中に再samplingすると操作感が悪化するだけなので，
@@ -5440,7 +5522,7 @@ public partial class MainWindow : Window
         _viewReplotTimer.Stop();
         if (!AutoReplotEnabled)
         {
-            _plotCancellation?.Cancel();
+            CancelPlot();
             StatusText.Text = L("AutoReplotPaused");
             return;
         }
@@ -5485,9 +5567,10 @@ public partial class MainWindow : Window
         _pendingViewportReplotInteraction = null;
         if (changed)
         {
-            _plotCancellation?.Cancel();
+            CancelPlot();
             PlotView.Range = initial;
             _activeSession.ViewRange = PlotView.Range;
+            InvalidateViewCandidates();
             MarkDocumentDirty();
         }
         UpdateRangeBoxes(PlotView.Range);
@@ -5533,7 +5616,7 @@ public partial class MainWindow : Window
         if (!visible)
         {
             _viewReplotTimer.Stop();
-            _plotCancellation?.Cancel();
+            CancelPlot();
             RefreshViewport();
             StatusText.Text = L("HideAllStatus");
             return;
@@ -5554,7 +5637,7 @@ public partial class MainWindow : Window
 
     private static bool IsTextEditingFocus(IInputElement? focused)
     {
-        // TextBox内のDeleteは文字編集を優先する。ComboBoxもeditableなものだけ同様。
+        // 文字編集中は Delete と Undo/Redo を入力欄に委ねる。
         if (focused is TextBox)
             return true;
         if (focused is ComboBox comboBox && comboBox.IsEditable)
@@ -5573,7 +5656,7 @@ public partial class MainWindow : Window
                 return;
             }
             _viewReplotTimer.Stop();
-            _plotCancellation?.Cancel();
+            CancelPlot();
             PlotView.CancelInteraction();
             SetToolMode(PlotToolMode.Pointer);
             ClearObjectSelection();
@@ -5583,6 +5666,8 @@ public partial class MainWindow : Window
         }
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
+            if ((e.Key is Key.Z or Key.Y) && IsTextEditingFocus(Keyboard.FocusedElement))
+                return;
             if (e.Key == Key.Z)
             {
                 e.Handled = true;
@@ -5666,8 +5751,19 @@ public partial class MainWindow : Window
         await ForceReplotAllAsync();
     }
 
+    private void CancelPlot()
+    {
+        _forceReplotPending = false;
+        _plotCancellation?.Cancel();
+    }
+
     private Task ForceReplotAllAsync()
     {
+        if (_plotBusy)
+        {
+            _forceReplotPending = true;
+            return Task.CompletedTask;
+        }
         _viewReplotTimer.Stop();
         LogPendingViewportReplot();
         return PlotItemsAsync(_document.VisiblePlotItems().ToArray(), selectedOnly: false, force: true);
@@ -5675,9 +5771,10 @@ public partial class MainWindow : Window
 
     private async void ForceEngineRestartMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        if (_engineRestarting)
+        if (_engineRestarting || _historyRestoring)
             return;
 
+        CommitEditor();
         _engineRestarting = true;
         UpdateUndoRedoState();
         _eventLog.Write(
@@ -5685,7 +5782,7 @@ public partial class MainWindow : Window
             $"Force Engine Restart requested; doc={_activeSession.Id}; engine={_engine.ProcessId?.ToString() ?? "-"}");
         ForceEngineRestartMenuItem.IsEnabled = false;
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         PlotView.CancelInteraction();
         SetToolMode(PlotToolMode.Pointer);
         StatusText.Text = L("ForceRestarting");
@@ -5693,7 +5790,8 @@ public partial class MainWindow : Window
         try
         {
             await _engine.ForceRestartAsync();
-            var restored = await RestoreGeometryToEngineAsync();
+            // 文書上の図形は評価済み。再送結果で同じSnapshotを設定すると未編集でもdirtyになる。
+            var restored = await RestoreGeometryDefinitionsAsync(_document, updateSnapshots: false);
             var hello = _engine.Hello!;
             _engineInfoText = $"mmCal {hello.EngineVersion} / MCEP {hello.ProtocolMajor}.{hello.ProtocolMinor}";
             _eventLog.Write(
@@ -5704,7 +5802,6 @@ public partial class MainWindow : Window
             AddFunctionButton.IsEnabled = true;
             UpdateUndoRedoState();
             RefreshViewport();
-            UpdateSelectionState();
             StatusText.Text = restored == 0
                 ? L("EngineRestarted")
                 : LF("EngineRestartedRestored", restored);
@@ -5722,11 +5819,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<int> RestoreGeometryToEngineAsync()
+    private Task<int> RestoreGeometryToEngineAsync() =>
+        RestoreGeometryDefinitionsAsync(_document, updateSnapshots: true);
+
+    private async Task<int> RestoreGeometryDefinitionsAsync(PlotDocument source, bool updateSnapshots)
     {
-        var pending = _document.Items.OfType<GeometryDocumentItem>()
-            .Select(item => item.Snapshot)
-            .ToList();
+        using var operation = new ActiveDocumentOperation(this);
+        var items = source.Items.OfType<GeometryDocumentItem>().ToDictionary(item => item.Id);
+        var pending = items.Values.Select(item => item.Snapshot).ToList();
         if (pending.Count == 0)
             return 0;
 
@@ -5745,7 +5845,11 @@ public partial class MainWindow : Window
                     continue;
 
                 var result = await RestoreGeometryObjectAsync(snapshot);
-                ApplyGeometryMutation(result);
+                if (updateSnapshots)
+                {
+                    foreach (var changed in result.ChangedObjects)
+                        items[changed.Id].Snapshot = changed;
+                }
                 restoredIds.Add(snapshot.Id);
                 pending.RemoveAt(index);
                 ++restoredCount;
@@ -5871,7 +5975,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _viewReplotTimer.Stop();
-        _plotCancellation?.Cancel();
+        CancelPlot();
         _plotCancellation?.Dispose();
         _eventLog.Write("APP", "Main window closing");
         _engine.DisposeAsync().AsTask().GetAwaiter().GetResult();

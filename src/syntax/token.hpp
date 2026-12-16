@@ -23,6 +23,7 @@ enum class TokenKind {
     LessEqual,
     Greater,
     GreaterEqual,
+    LogicalAnd,
     EqualEqual,
     BangEqual,
     LParen,

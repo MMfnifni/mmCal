@@ -12,6 +12,9 @@ namespace mmcal::formatting {
     const expression::Expr& expression,
     unsigned radix = 10);
 
+// 積の因子として使う式には，加減算や複素数の括弧を残す。
+[[nodiscard]] std::string formatFactor(const expression::Expr& expression);
+
 [[nodiscard]] std::string formatAssumptions(
     const mathematics::AssumptionSet& assumptions,
     unsigned radix = 10);

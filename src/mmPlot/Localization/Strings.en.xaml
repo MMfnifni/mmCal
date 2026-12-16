@@ -120,6 +120,8 @@
 
     <!-- エクスポート。 -->
     <sys:String x:Key="ExportTitle">Export</sys:String>
+    <sys:String x:Key="ExportDocumentPathInUse">{0} is open as a document. Choose a different export destination.</sys:String>
+    <sys:String x:Key="ExportOverwritePrompt">{0} already exists. Overwrite it?</sys:String>
     <sys:String x:Key="ExportRange">Export range</sys:String>
     <sys:String x:Key="ExportCurrentView">Current view</sys:String>
     <sys:String x:Key="ExportNumericRange">Enter coordinates</sys:String>

@@ -269,6 +269,14 @@ struct RationalRootSearchResult final {
     const RationalPolynomial& polynomial,
     RationalRootSearchOptions options = {});
 
+struct SquareFreeRationalFactor final {
+    RationalPolynomial polynomial;
+    std::size_t multiplicity = 1;
+};
+
+[[nodiscard]] std::optional<std::vector<SquareFreeRationalFactor>>
+squareFreeRationalFactorization(const RationalPolynomial& input);
+
 struct RationalPolynomialFactorOptions final {
     // 一般Q[x]はsquare-free -> finite-field factorization -> Hensel ->
     // Zassenhausを主経路とする。degreeだけの一律gateにせず，各phaseが

@@ -1,4 +1,4 @@
-// 複素超越函数の保証付き評価の回帰テスト
+// Regression tests for certified complex transcendental.
 #include "certified_complex_transcendental_tests.hpp"
 
 #include "approximation/certified_complex_transcendental.hpp"

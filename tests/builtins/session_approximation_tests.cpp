@@ -1,4 +1,4 @@
-// session・approximation
+// Regression tests for session approximation.
 #include "session_approximation_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -80,6 +80,13 @@ void runSessionApproximationTests(TestRunner& tests) {
         "UnDef rejects the protected imaginary-unit name before value lowering");
 
     static_cast<void>(eval(definitions, "y:=9"));
+    static_cast<void>(evalError(definitions, "UnDef[y,Pi]"));
+    tests.expectEqual(eval(definitions, "y"), std::string{"9"},
+        "UnDef validates all names before removing a variable");
+    static_cast<void>(eval(definitions, "h[t]:=t+1"));
+    static_cast<void>(evalError(definitions, "UnDef[h,1]"));
+    tests.expectEqual(eval(definitions, "h[4]"), std::string{"5"},
+        "UnDef retains a function when a later argument is not a name");
     static_cast<void>(eval(definitions, "Clear[]"));
     tests.expectEqual(definitions.nextInputNumber(), std::size_t{1},
         "Clear resets absolute input numbering");
@@ -91,6 +98,26 @@ void runSessionApproximationTests(TestRunner& tests) {
     tests.expect(exit.exitRequested(), "Exit requests frontend termination");
 
     kernel::KernelSession approximation;
+    tests.expectEqual(eval(approximation, "N[asin[-51/10],20]"),
+        std::string{"-1.5707963267948966192+2.3126344189490166830I"},
+        "inverse sine on the negative real cut rounds both components at the requested precision");
+    tests.expectEqual(eval(approximation, "N[acos[-51/10],20]"),
+        std::string{"3.1415926535897932385-2.3126344189490166830I"},
+        "inverse cosine on the negative real cut preserves both component digits");
+    tests.expectEqual(eval(approximation, "N[acosh[-51/10],20]"),
+        std::string{"2.3126344189490166830+3.1415926535897932385I"},
+        "inverse hyperbolic cosine on the real cut retains the principal imaginary part");
+    for (const std::string_view input : {"N[1/N[0,5],5]", "N[N[0,5]^(-1),5]"}) {
+        static_cast<void>(eval(approximation, input));
+        tests.expect(findDiagnostic(approximation, "N::precision") != nullptr,
+            "finite precision zero denominator preserves the expression with a precision warning");
+    }
+    tests.expectEqual(eval(approximation, "clamp[0,Pi,Pi]"), std::string{"Pi"},
+        "clamp recognizes a singleton exact interval with transcendental endpoints");
+    tests.expectEqual(eval(approximation, "N[clamp[0,sqrt[2],sqrt[2]],10]"),
+        std::string{"1.414213562"}, "clamp accepts equal algebraic endpoints");
+    tests.expect(evalError(approximation, "N[clamp[0,Pi,2],10]").type() == error::CalcErrorType::Domain,
+        "clamp reports disjoint reversed exact bounds as a domain error");
     tests.expectEqual(eval(approximation, "precision[1/3]"), std::string{"Infinity"},
         "exact numbers have infinite precision");
     tests.expectEqual(eval(approximation, "accuracy[1/3]"), std::string{"Infinity"},
@@ -167,8 +194,8 @@ void runSessionApproximationTests(TestRunner& tests) {
     tests.expectEqual(eval(approximation,
         "N[N[sin[I/3],350],20]"), std::string{"0.33954055725615013910I"},
         "high-precision complex sine preserves its proven imaginary axis");
-    // exact有理数・根号・定数・代数数・複素数と近似値の全左右組合せ。
-    // outer Nで隠れたheld式を回収せず，通常算術自身が数値を返すことを確認する。
+    // All left/right combinations of exact rationals, radicals, constants, algebraic numbers, complex numbers, and approximations.
+    // Ordinary arithmetic must return numeric values itself rather than relying on an outer N to recover held expressions.
     for (const std::string_view lhs : {"2/3", "sqrt[2]", "Pi", "E",
              "root[{-2,0,0,1},1]", "2/3+4I/5"}) {
         for (const std::string_view rhs : {"2/3", "sqrt[2]", "Pi", "E",

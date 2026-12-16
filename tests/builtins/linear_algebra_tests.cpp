@@ -1,4 +1,4 @@
-// 行列・線形代数の回帰テスト
+// Regression tests for linear algebra.
 #include "linear_algebra_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -182,8 +182,8 @@ void runLinearAlgebraTests(TestRunner& tests) {
             == linear_algebra::ExactLllStatus::RankDeficient,
         "Exact LLL: dependent input rows are rejected exactly");
 
-    // modular backendはword-sized imageからCRTで整数を一意復元し，
-    // solveではrational reconstruction後に元の整数系でexact verificationする。
+    // The modular backend uniquely reconstructs integers from word-sized images using CRT;
+    // solve then verifies rational reconstruction exactly against the original integer system.
     {
         linear_algebra::IntegerMatrixBuffer matrix{3, 3, {
             BigInt::parse("2147483659"), BigInt{2}, BigInt{-3},
@@ -233,6 +233,24 @@ void runLinearAlgebraTests(TestRunner& tests) {
     }
 
     kernel::KernelSession session;
+    for (const auto* source : {
+             "trace[{{1,2},{3,False}}]", "inverse[{{1,\"missing\"},{0,1}}]",
+             "solveLinear[identity[2],{3,x>0}]", "inner[{\"x\",1},{1,2}]",
+             "outer[{1,False},{1,2}]", "cross[{1,0,0},{0,True,0}]",
+             "norm[{\"x\",1}]", "N[trace[{{1,\"missing\"},{2,3}}]]"}) {
+        const auto failure = evalError(session, source);
+        tests.expect(failure.type() == error::CalcErrorType::Type
+                && error::errorMessage(failure).find("zero-based index") != std::string::npos,
+            std::string{source} + " identifies invalid arithmetic data before computing");
+    }
+    tests.expectEqual(eval(session, "transpose[{{1,False},{\"x\",4}}]"),
+        std::string{"{{1, \"x\"}, {False, 4}}"}, "transpose preserves mixed data");
+    tests.expectEqual(eval(session, "diag[{{1,2},{3,False}}]"), std::string{"{1, False}"},
+        "diagonal extraction preserves mixed data");
+    tests.expectEqual(eval(session, "vectorAngle[{x,0},{0,1},{x>0}]"), std::string{"Pi/2"},
+        "vector predicates in the optional assumption argument are not arithmetic data");
+    tests.expectEqual(eval(session, "inner[{x,1},{1,2}]"), std::string{"2+conj[x]"},
+        "symbolic vector entries remain valid");
     tests.expectEqual(eval(session, "dimensions[{{1,2},{3}}]"), std::string{"{2}"},
         "Array: non-rectangular brace values expose only their common dimensions");
     tests.expectEqual(eval(session, "arrayRank[{{1,2},{3}}]"), std::string{"1"},
@@ -603,8 +621,8 @@ void runLinearAlgebraTests(TestRunner& tests) {
                 "Linear algebra: ambiguous finite pivots stay held without futile guard refinement");
         }
 
-        // 独立した区間の復元でPA=LUとQ*R=Aの両方を確認する。表示桁ではなく，
-        // 各因子の情報区間を使う。
+        // Independently reconstruct intervals to check both PA=LU and Q*R=A using factor information intervals,
+        // rather than displayed digits.
         const auto input = bounded.evaluate("N[{{2,1},{1,3}},8]");
         approximation::CertifiedEvaluator certified{bounded.builtinRegistry(),
             bounded.mathRegistry(), bounded.angleSemantics()};

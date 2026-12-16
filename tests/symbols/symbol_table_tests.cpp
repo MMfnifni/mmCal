@@ -1,4 +1,4 @@
-// 文字列とSymbolIDのintern管理の回帰テスト
+// Regression tests for symbol table.
 #include "symbol_table_tests.hpp"
 
 #include "expression/symbol.hpp"

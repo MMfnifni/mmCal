@@ -1,4 +1,5 @@
 #include "series.hpp"
+#include "regularity.hpp"
 
 #include "builtins/arithmetic.hpp"
 #include "builtins/special_functions.hpp"
@@ -72,6 +73,24 @@ constexpr std::int64_t kMaximumInternalExponent = 8192;
 
 [[nodiscard]] bool isPositiveInfinityCenter(const Expr& expression) noexcept {
     return expression.isSymbol() && expression.asSymbol().view() == "Infinity";
+}
+
+// The reciprocal expansion uses x -> +Infinity only. Other sentinel values
+// cannot serve as the finite shift in a Taylor or Laurent expansion.
+[[nodiscard]] bool isSupportedCenter(const Expr& center, const expression::Symbol& variable) {
+    if (isPositiveInfinityCenter(center)) return true;
+    if (containsSymbol(center, variable) || center.isArray() || center.isList()) return false;
+    const auto containsSentinel = [](const auto& self, const Expr& value) -> bool {
+        if (value.isSymbol()) {
+            const auto name = value.asSymbol().view();
+            return name == "Infinity" || name == "ComplexInfinity" || name == "Indeterminate";
+        }
+        if (!value.isCall()) return false;
+        for (const auto& child : value.asCall().arguments)
+            if (self(self, child)) return true;
+        return false;
+    };
+    return !containsSentinel(containsSentinel, center);
 }
 
 [[nodiscard]] Expr canonicalizeInfinityReciprocals(
@@ -733,6 +752,11 @@ struct Valuation final {
     return std::numeric_limits<std::int64_t>::max();
 }
 
+[[nodiscard]] Valuation valuationLowerBound(
+    const Expr& value,const expression::Symbol& variable,const Expr& center,
+    const evaluation::BuiltinRegistry& builtins,const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles,const mathematics::AssumptionSet& assumptions,std::size_t depth);
+
 [[nodiscard]] Valuation structuralValuation(
     const Expr& expression,
     const expression::Symbol& variable,
@@ -893,6 +917,9 @@ struct Valuation final {
         Expr analyticArgument = directTrig
             ? radianTrigArgument(arguments[0], builtins, mathematics, angles, assumptions)
             : arguments[0];
+        const auto argumentOrder=valuationLowerBound(analyticArgument,variable,center,builtins,mathematics,angles,assumptions,0);
+        // 内側の極・未確認のgermを，外側函数の非零性だけで次数0とはしない。
+        if (argumentOrder.state==Valuation::State::Unknown || (argumentOrder.state==Valuation::State::Finite && argumentOrder.exponent<0)) return Valuation::unknown();
         Expr centerArgument = simplify(
             substituteSymbol(analyticArgument, variable, center),
             builtins, mathematics, angles, assumptions);
@@ -966,6 +993,8 @@ struct Valuation final {
     case BuiltinId::Digamma:
     case BuiltinId::Trigamma: {
         if (arguments.size() != 1) return Valuation::unknown();
+        const auto argumentOrder=valuationLowerBound(arguments[0],variable,center,builtins,mathematics,angles,assumptions,0);
+        if (argumentOrder.state==Valuation::State::Unknown || (argumentOrder.state==Valuation::State::Finite && argumentOrder.exponent<0)) return Valuation::unknown();
         Expr centerArgument = simplify(
             substituteSymbol(arguments[0], variable, center),
             builtins, mathematics, angles, assumptions);
@@ -1133,6 +1162,57 @@ struct Valuation final {
     default:
         return Valuation::unknown();
     }
+}
+
+// 相殺で正確な最低次数が分からなくても，下界は積の必要展開次数に使える。
+// 逆数の分母には下界を使わず，確定した先頭次数を引き続き要求する。
+[[nodiscard]] Valuation valuationLowerBound(
+    const Expr& value, const expression::Symbol& variable, const Expr& center,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions,
+    std::size_t depth = 0) {
+    evaluation::consumeEvaluationBudget(evaluation::EvaluationResource::EvaluationStep);
+    if (depth > 64) return Valuation::unknown();
+    const auto exact = structuralValuation(value, variable, center, builtins, mathematics, angles, assumptions);
+    if (exact.state != Valuation::State::Unknown || !value.isCall()) return exact;
+    const auto id = builtinId(value, builtins);
+    if (!id) return Valuation::unknown();
+    const auto& arguments = value.asCall().arguments;
+    const auto child = [&](const Expr& argument) {
+        return valuationLowerBound(argument, variable, center, builtins, mathematics, angles, assumptions, depth + 1);
+    };
+    if (*id == BuiltinId::Negate && arguments.size() == 1) return child(arguments[0]);
+    if (*id == BuiltinId::Add || *id == BuiltinId::Subtract) {
+        std::optional<std::int64_t> minimum;
+        for (const Expr& argument : arguments) {
+            const auto bound = child(argument);
+            if (bound.state == Valuation::State::Unknown) return bound;
+            if (bound.state == Valuation::State::Zero) continue;
+            minimum = minimum ? std::min(*minimum, bound.exponent) : bound.exponent;
+        }
+        return minimum ? Valuation::finite(*minimum) : Valuation::zero();
+    }
+    if (*id == BuiltinId::Multiply) {
+        std::int64_t total = 0;
+        for (const Expr& argument : arguments) {
+            const auto bound = child(argument);
+            if (bound.state != Valuation::State::Finite) return bound;
+            total += bound.exponent;
+            if (total < -kMaximumInternalExponent || total > kMaximumInternalExponent)
+                return Valuation::unknown();
+        }
+        return Valuation::finite(total);
+    }
+    if (*id == BuiltinId::Divide && arguments.size() == 2) {
+        const auto numerator = child(arguments[0]);
+        const auto denominator = structuralValuation(arguments[1], variable, center,
+            builtins, mathematics, angles, assumptions);
+        if (denominator.state != Valuation::State::Finite) return Valuation::unknown();
+        if (numerator.state != Valuation::State::Finite) return numerator;
+        const auto bound = numerator.exponent - denominator.exponent;
+        return std::abs(bound) <= kMaximumInternalExponent ? Valuation::finite(bound) : Valuation::unknown();
+    }
+    return Valuation::unknown();
 }
 
 struct LaurentSeries final {
@@ -2622,7 +2702,7 @@ void scaleFormalSeries(
     valuations.reserve(factors.size());
     std::int64_t totalValuation = 0;
     for (const Expr& factor : factors) {
-        const auto valuation = structuralValuation(factor, variable, center, builtins, mathematics, angles, assumptions);
+        const auto valuation = valuationLowerBound(factor, variable, center, builtins, mathematics, angles, assumptions);
         if (valuation.state == Valuation::State::Zero)
             return zeroSeries(ceiling);
         if (valuation.state != Valuation::State::Finite)
@@ -2678,6 +2758,10 @@ void scaleFormalSeries(
     }
 
     const auto baseValuation = structuralValuation(baseExpression, variable, center, builtins, mathematics, angles, assumptions);
+    if (baseValuation.state == Valuation::State::Unknown && exponent > 0 && exponent <= 4096) {
+        std::vector<Expr> factors(static_cast<std::size_t>(exponent), baseExpression);
+        return expandProduct(factors, variable, center, ceiling, builtins, mathematics, angles, assumptions);
+    }
     if (baseValuation.state != Valuation::State::Finite)
         return std::nullopt;
     const std::int64_t outputValuation = baseValuation.exponent * exponent;
@@ -3036,17 +3120,25 @@ void scaleFormalSeries(
         const auto denominatorValuation = structuralValuation(arguments[1], variable, center, builtins, mathematics, angles, assumptions);
         if (numeratorValuation.state == Valuation::State::Zero)
             return zeroSeries(ceiling);
-        if (numeratorValuation.state != Valuation::State::Finite
-            || denominatorValuation.state != Valuation::State::Finite)
+        if (denominatorValuation.state != Valuation::State::Finite)
             return std::nullopt;
 
-        const std::int64_t quotientValuation =
-            numeratorValuation.exponent - denominatorValuation.exponent;
-        if (quotientValuation > ceiling)
+        if (numeratorValuation.state == Valuation::State::Finite
+            && numeratorValuation.exponent - denominatorValuation.exponent > ceiling)
             return zeroSeries(ceiling);
 
         const std::int64_t numeratorCeiling = ceiling + denominatorValuation.exponent;
-        const std::int64_t inverseCeiling = ceiling - numeratorValuation.exponent;
+        if (numeratorCeiling > kMaximumInternalExponent)
+            return std::nullopt;
+        auto numerator = expandSeries(
+            arguments[0], variable, center, numeratorCeiling,
+            builtins, mathematics, angles, assumptions);
+        if (!numerator) return std::nullopt;
+        // exp(x)-1などは相殺によりstructural valuationが不明となる。
+        // 分母の零点次数だけ余分に展開し，実際の先頭次数から逆数の作業次数を決める。
+        // 打切りで零になった分子も，この次数までなら商の零係数を保証できる。
+        if (numerator->exactZero) return zeroSeries(ceiling);
+        const std::int64_t inverseCeiling = ceiling - numerator->minimumExponent;
         const std::int64_t denominatorCeiling = std::max(
             denominatorValuation.exponent,
             inverseCeiling + 2 * denominatorValuation.exponent);
@@ -3054,9 +3146,6 @@ void scaleFormalSeries(
             || denominatorCeiling > kMaximumInternalExponent)
             return std::nullopt;
 
-        auto numerator = expandSeries(
-            arguments[0], variable, center, numeratorCeiling,
-            builtins, mathematics, angles, assumptions);
         auto denominator = expandSeries(
             arguments[1], variable, center, denominatorCeiling,
             builtins, mathematics, angles, assumptions);
@@ -3167,7 +3256,7 @@ void scaleFormalSeries(
             ? radianTrigArgument(arguments[0], builtins, mathematics, angles, assumptions)
             : arguments[0];
         auto child = expandSeries(
-            analyticArgument, variable, center, ceiling,
+            analyticArgument, variable, center, std::max<std::int64_t>(ceiling,0),
             builtins, mathematics, angles, assumptions);
         if (!child) return std::nullopt;
 
@@ -3956,7 +4045,8 @@ std::optional<SeriesData> parseSeriesData(
         return std::nullopt;
 
     const auto& arguments = expression.asCall().arguments;
-    if ((arguments.size() != 6 && arguments.size() != 7) || !arguments[0].isSymbol())
+    if ((arguments.size() != 6 && arguments.size() != 7) || !arguments[0].isSymbol()
+        || !isSupportedCenter(arguments[1], arguments[0].asSymbol()))
         return std::nullopt;
     auto coefficients = braceElements(arguments[2]);
     const auto minimumExponent = exactInt64(arguments[3]);
@@ -4960,10 +5050,27 @@ std::optional<Expr> seriesExpression(
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
     const mathematics::AssumptionSet& assumptions) {
-    if (containsSymbol(center, variable))
+    if (!isSupportedCenter(center, variable))
         return std::nullopt;
     if (order > 1024)
         return std::nullopt;
+
+    const bool absolute = builtins.isCallTo(expression,BuiltinId::Abs)
+        || (builtins.isCallTo(expression,BuiltinId::Power)
+            && expression.asCall().arguments.size()==2
+            && builtins.isCallTo(expression.asCall().arguments[0],BuiltinId::Abs));
+    if (absolute) {
+        const mathematics::KnowledgeContext knowledge{builtins,mathematics,assumptions};
+        if (!knowledge.facts(Expr{variable}).isProvablyReal()) return std::nullopt;
+    }
+    const bool piecewise = builtins.isCallTo(expression,BuiltinId::Cases) || absolute;
+    if (piecewise) {
+        if (const auto jet = realRegularityJet(expression,variable,center,order,
+                builtins,mathematics,angles,assumptions))
+            return makeSeriesData(SeriesData{variable,center,*jet,0,
+                static_cast<std::int64_t>(order+1),1,{}},builtins);
+        return std::nullopt;
+    }
 
     if (isPositiveInfinityCenter(center)) {
         // +Infinityではt->0+の方向が固定されるため，正の先頭方向のlogを安全に因数分解できる。

@@ -200,7 +200,7 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     }
 
     {
-        // y=0と半径3の支持円に接する単位円には，外接する解4個と，内部に囲まれた解4個がある。
+        // Unit circles tangent to y=0 and a radius-3 support circle have four external and four internally enclosed solutions.
         std::vector<NumericCircleConstraint> constraints;
         constraints.emplace_back(NumericCircleCircleConstraint{0.0, 0.0, 3.0});
         constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, 0.0});
@@ -245,8 +245,8 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
     }
 
     {
-        // 約1.8e-5しか離れていない二つの別の根が，従来はscale*2e-6の重複除去半径で統合されていた。
-        // この表示範囲では半径は4e-5となる。
+        // Two distinct roots only about 1.8e-5 apart were previously merged by the scale*2e-6 deduplication radius.
+        // The radius is 4e-5 in this display range.
         constexpr double lineY = 2.99999999999;
         std::vector<NumericCircleConstraint> constraints;
         constraints.emplace_back(NumericCircleCircleConstraint{0.0, 0.0, 3.0});
@@ -522,10 +522,10 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
             tests.expect(!result.complete,
                 "Arbitrary Formula search does not falsely claim complete enumeration");
 
-            // 同じFormula supportを二つのTangent slotへ指定するTT+R。
-            // y=x^2, r=1では異なる接点 x=+-sqrt(3)/2 を持つ円
-            // center=(0,5/4) が存在する。supportIdentityを共有する二つの
-            // Formula constraintは独立parameterで解き，同一点へ潰れた解は除外する。
+            // TT+R using the same Formula support in two Tangent slots.
+            // For y=x^2 and r=1, a circle centered at (0,5/4) has distinct contacts at x=+/-sqrt(3)/2.
+            // Two Formula constraints sharing a supportIdentity must use independent parameters,
+            // and solutions whose contacts collapse to the same point must be excluded.
             std::vector<NumericCircleConstraint> repeatedParabola;
             repeatedParabola.emplace_back(NumericCircleFormulaConstraint{
                 *compiled.program, kernel.angleSemantics(), 1});
@@ -605,8 +605,8 @@ void runCircleConstraintSolverTests(TestRunner& tests) {
             constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, 1.0});
             constraints.emplace_back(NumericCircleLineConstraint{0.0, 1.0, -1.0});
             NumericCircleSolveOptions sineOptions = options;
-            // サニタイザを使うビルドは大幅に遅い。本番ではEngine経路を通じて，
-            // 既定の3秒の予算を引き続き検査する。
+            // Sanitizer builds run substantially slower. Continue checking the production default three-second budget
+            // through the Engine execution path.
             sineOptions.timeBudget = std::chrono::milliseconds{30000};
             sineOptions.oneFormulaSamples = 65;
             const auto result = solveNumericCircleConstraints(

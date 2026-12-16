@@ -1,4 +1,4 @@
-// history・diagnosticの回帰テスト
+// Regression tests for history diagnostic.
 #include "history_diagnostic_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -46,6 +46,20 @@ namespace {
 } // namespace
 
 void runHistoryDiagnosticTests(TestRunner& tests) {
+    kernel::KernelSession replay;
+    static_cast<void>(eval(replay, "x^2"));
+    static_cast<void>(eval(replay, "@+1"));
+    tests.expectEqual(eval(replay, "@"), std::string{"x^2+1"},
+        "replaying a relative input reference counts from the saved line");
+    tests.expectEqual(eval(replay, "D[In[3],x]"), std::string{"2x"},
+        "held calculus replays the same nested relative inputs");
+    static_cast<void>(evalError(replay, "In[6]"));
+    static_cast<void>(evalError(replay, "In[5]"));
+    tests.expect(evalError(replay, "In[5]").type() == error::CalcErrorType::Evaluation,
+        "cyclic absolute input history is diagnosed before exhausting the depth budget");
+    tests.expectEqual(eval(replay, "{In[2],In[2]}"), std::string{"{x^2+1, x^2+1}"},
+        "separate replays of the same saved input are permitted");
+
     kernel::KernelSession history;
     tests.expectEqual(eval(history, "2+3"), std::string{"5"},
         "first output is stored");
@@ -70,16 +84,16 @@ void runHistoryDiagnosticTests(TestRunner& tests) {
         std::string{"cos[x]exp[x]-exp[x]sin[x]"},
         "symbolic history seed stores an exact derivative");
     tests.expectEqual(eval(symbolicHistory, "integrate[Out[1],x]"),
-        std::string{"(cos[x]+sin[x])exp[x]/2-(sin[x]-cos[x])exp[x]/2"},
+        std::string{"cos[x]exp[x]"},
         "integrate resolves an absolute Out snapshot inside its held integrand");
     tests.expectEqual(eval(symbolicHistory, "integrate[In[1],x]"),
-        std::string{"(cos[x]+sin[x])exp[x]/2-(sin[x]-cos[x])exp[x]/2"},
+        std::string{"cos[x]exp[x]"},
         "integrate re-evaluates an absolute In snapshot inside its held integrand");
 
     kernel::KernelSession nestedSymbolicHistory;
     static_cast<void>(eval(nestedSymbolicHistory, "D[E^x cos[x],x]"));
     tests.expectEqual(eval(nestedSymbolicHistory, "integrate[2*Out[1],x]"),
-        std::string{"2((cos[x]+sin[x])exp[x]/2-(sin[x]-cos[x])exp[x]/2)"},
+        std::string{"2cos[x]exp[x]"},
         "held symbolic operators resolve nested output-history references without evaluating unrelated terms");
 
     static_cast<void>(evalError(history, "log[0]"));

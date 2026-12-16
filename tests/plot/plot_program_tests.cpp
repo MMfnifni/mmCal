@@ -1,4 +1,4 @@
-// PlotProgram / BigFloat executorの基礎契約
+// Regression tests for plot program.
 #include "plot_program_tests.hpp"
 
 #include "kernel/kernel_session.hpp"
@@ -61,8 +61,8 @@ void runPlotProgramTests(TestRunner& tests) {
             && constantLine.program->geometryKind == plot::PlotCurveGeometryKind::Constant,
         "PlotProgram: recognizes constant functions as straight geometry");
 
-    // 接線の係数として導出されるexact Rootも，サンプルごとにCASへ戻さず
-    // precisionに応じた保証付き定数として扱う。
+    // Treat exact Roots derived as tangent coefficients as certified constants at the requested precision,
+    // without returning to CAS evaluation for each sample.
     const auto rootLine = plot::compilePlotProgram(session.parseExpression(
             "x root[{1, 3, -231/4, 1}, 1]+root[{5697/4, -1971/2, 657/4, 1}, 3]"),
         x, session.builtinRegistry(), session.mathRegistry());

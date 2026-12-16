@@ -1,4 +1,4 @@
-// PlotRequest / PlotAnalysisの基礎契約
+// Regression tests for plot analysis.
 #include "plot_analysis_tests.hpp"
 
 #include "formatting/expr_formatter.hpp"
@@ -106,6 +106,31 @@ void runPlotAnalysisTests(TestRunner& tests) {
             plotRequest, session.builtinRegistry(), session.mathRegistry(),
             mathematics::defaultAngleSemantics(), infinity->symbol);
     };
+
+    const auto tangentQuotient = analyze("tan[x]/x", "-2Pi", "2Pi");
+    tests.expect(tangentQuotient.domain.intervals.size() == 6
+            && hasLandmark(tangentQuotient, "0", PlotLandmarkKind::UndefinedPoint)
+            && !hasLandmark(tangentQuotient, "0", PlotLandmarkKind::VerticalAsymptote),
+        "PlotAnalysis: tangent quotient keeps its origin hole alongside periodic cuts");
+    for (std::string_view point : {"-3Pi/2", "-Pi/2", "Pi/2", "3Pi/2"})
+        tests.expect(hasLandmark(tangentQuotient, point, PlotLandmarkKind::VerticalAsymptote),
+            "PlotAnalysis: nonzero finite divisor preserves tangent asymptotes");
+
+    for (std::string_view source : {"(exp[3x]-1)/x^2", "(exp[x]-1-x)/x^3"}) {
+        const auto cancelledNumerator = analyze(source, "-2", "2");
+        tests.expect(hasLandmark(cancelledNumerator, "0", PlotLandmarkKind::Pole)
+                && hasLandmark(cancelledNumerator, "0", PlotLandmarkKind::VerticalAsymptote),
+            "PlotAnalysis: Laurent order proves the pole after numerator cancellation");
+    }
+    for (std::string_view source : {"sin[1/x]", "sin[x]/x", "(exp[x]-1-x)/x^2",
+            "cos[tan[x]]", "atan[tan[x]]", "(1-sign[x]^2)/x^2",
+            "(1-sign[x]^2)/x", "(1-sign[x]^2)*cot[x]",
+            "(1-sign[x]^2)*log[abs[x]]"}) {
+        const auto bounded = analyze(source, "-2", "2");
+        tests.expect(!hasLandmark(bounded, "0", PlotLandmarkKind::VerticalAsymptote)
+                && !hasLandmark(bounded, "Pi/2", PlotLandmarkKind::VerticalAsymptote),
+            "PlotAnalysis: finite limits and oscillatory wrappers do not inherit inner poles");
+    }
 
     const auto rational = analyze("1/(x^2-1)", "-3", "3");
     tests.expect(rational.domain.coverage == PlotDomainCoverage::Complete

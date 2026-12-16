@@ -1,4 +1,4 @@
-// 式の定義条件生成の回帰テスト
+// Regression tests for definedness.
 #include "definedness_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"

@@ -370,10 +370,11 @@ solve[{2x+3y==5,x-2y==9},{x,y}]
 
 等式系の既定ambient domainは `Complex`。ordered inequalityは `Real` 系。
 
-解・条件分岐のbranch選択も**0-based**。`at`の2引数版は条件metadataを保持する。
+解集合 `s` から変数 `x` の全値を得るには `at[s,x]` を使う。無条件の有限孤立解が1個でも結果は配列である。条件を確認するには **0 始まり**の枝番号を指定する。
 
 ```text
 s:=solve[x^2==1,x]
+at[s,x]     -> {1, -1}
 at[s,0]     -> {x == 1}
 at[s,1]     -> {x == -1}
 at[s,1,x]   -> -1
@@ -637,9 +638,9 @@ Export[ParametricPlot[{cos[t],sin[t]},{t,0,2Pi}],"circle.pdf","PDF"]
 ## 19. CLI早見
 
 ```text
-mmCal --angle rad
-mmCal --angle deg
-mmCal --angle grad
+mmCal --angle Rad
+mmCal --angle Deg
+mmCal --angle Grad
 mmCal --fix 16
 mmCal --layout auto
 mmCal --layout single

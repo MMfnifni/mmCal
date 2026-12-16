@@ -1,4 +1,4 @@
-// 式の符号・実数性などの事実推論の回帰テスト
+// Regression tests for value facts.
 #include "value_facts_tests.hpp"
 
 #include "kernel/kernel_session.hpp"

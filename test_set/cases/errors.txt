@@ -1,0 +1,278 @@
+# mmCal public CLI回帰検査：エラー分類，境界条件とメッセージ。
+# 起動条件と状態は各セッション内に保持する。
+
+# @session --fix 15 --angle Deg
+# エラー分類，境界条件とメッセージ。
+1/0 => ComplexInfinity
+1..1 => SyntaxError
+0/0 => Indeterminate
+Infinity/Infinity => Indeterminate
+Infinity-Infinity => Indeterminate
+0*Infinity => Indeterminate
+0^0 => Indeterminate
+1^Infinity => Indeterminate
+Infinity^0 => Indeterminate
+(-1)^Infinity => Indeterminate
+0^I => Indeterminate
+(3/5+4I/5)^Infinity => Indeterminate
+x^(1/0) => Indeterminate
+simplify[z^Infinity,abs[z]==1] => Indeterminate
+z^Infinity => z^Infinity
+sin[Indeterminate] => Indeterminate
+Indeterminate==Indeterminate => False
+(-1)^(1/2) => I
+sqrt[-1] => I
+log[0] => DomainError
+log[-1] => 3.14159265359I
+log[0,10] => DomainError
+log[1,0] => DomainError
+acosh[0.5] => 1.047197551197I
+tan[90] => DomainError
+cot[0] => DomainError
+sec[90] => DomainError
+csc[0] => DomainError
+(-1)! => DomainError
+1.5! => TypeError
+perm[-1,2] => DomainError
+comb[5,6] => 0
+comb[-1,2] => DomainError
+Out[0] => TypeError
+Out[-100] => EvaluationError
+1++2 => 3
+1+*2 => SyntaxError
+1/ => SyntaxError
+() => SyntaxError
+) => SyntaxError
+[] => SyntaxError
+1+2) => SyntaxError
+2(3+4) => 14
+(2+3)4 => 20
+I/0 => ComplexInfinity
+I^I^I => 0.947158998072378+0.320764449979309I
+mean[1,I] => 0.5+0.5I
+var[1,I] => TypeError
+median[1,I] => TypeError
+sum[1,I] => 1+I
+mean[1,] => SyntaxError
+mean[,1] => SyntaxError
+sum[1,,2] => SyntaxError
+mean[1,,2] => SyntaxError
+unknown[1] => NameError
+foo[1] => NameError
+1< => SyntaxError
+<=2 => SyntaxError
+1= ==> SyntaxError
+!=2 => SyntaxError
+log[0] => DomainError
+log[-1] => 3.141592653589793I
+log[-1] => 3.141592653589793I
+log[-1+0I] => 3.141592653589793I
+log[-1-0I] => 3.141592653589793I
+log10[1] => 0
+log10[0] => DomainError
+log2[1] => 0
+log2[0] => DomainError
+log1p[0] => 0
+log1p[-1] => DomainError
+log[1,10] => DomainError
+expm1[0] => 0
+log[-2,8] => 0.1392609706362244-0.6311808726237906I
+log[2,-8] => 3+4.532360141827194I
+log[0+0I] => DomainError
+atan2[0,0] => DomainError
+atanh[1] => DomainError
+atanh[-1] => DomainError
+mod[1,0] => DomainError
+arg[0] => DomainError
+fib[-1] => DomainError
+fact[-1] => DomainError
+perm[5,6] => 0
+perm[5,-1] => DomainError
+gcd[0,0] => 0
+trimmean[0.5,1,2,3,4] => DomainError
+stddevs[1] => DomainError
+skew[1,2] => 0
+kurts[1,2,3] => DomainError
+corr[1,1,1, 2,3,4] => DomainError
+corr[1,2,3, 1,1,1] => DomainError
+corrspearman[1,1,1,1, 1,2,3,4] => DomainError
+stderr[1] => DomainError
+mean[] => TypeError
+median[] => TypeError
+var[] => TypeError
+vars[1] => DomainError
+cv[0,0,0] => DomainError
+identity[-1] => TypeError
+zeros[-1,2] => TypeError
+zeros[2,-1] => TypeError
+mget[{{1,2},{3,4}},2,2] => DomainError
+mget[{{1,2}},1,0] => DomainError
+madd[{{1,2}}, {{3,4},{5,6}}] => DomainError
+madd[{{1,2}}, {{3}}] => DomainError
+mmul[{{1,2},{3,4}}, {{5,6}}] => DomainError
+mdet[{{1,2,3},{4,5,6}}] => DomainError
+minverse[{{1,2},{2,4}}] => DomainError
+manhattanDistance[{1,2},{3,4,5}] => DomainError
+manhattanDistance[{1,2},{}]) => SyntaxError
+distance[{1,2},{3,4,5}] => DomainError
+distance[{1,2},{}]) => SyntaxError
+distance[{1,2},{3,4,5}] => DomainError
+distance[{1,2},{}]) => SyntaxError
+normalize[{0,0}] => DomainError
+normalize[{}] => DomainError
+projection[{1,2},{3,4,5}] => DomainError
+projection[{1,2},{}]) => SyntaxError
+vectorAngle[{1,2},{3,4,5}] => DomainError
+vectorAngle[{1,2},{}]) => SyntaxError
+reflectNormal[{1,2},{3,4,5}] => DomainError
+reflectNormal[{1,2},{}]) => SyntaxError
+normalize[{0,0}] => DomainError
+normalize[{}] => DomainError
+cross[{1,2},{3,4}] => DomainError
+cross[{1,2,3},{4,5}] => DomainError
+cross[{1,2,3},{}]) => SyntaxError
+dot[{1,2},{}]) => SyntaxError
+{1,2}*{} => TypeError
+{1,2}-{}]) => SyntaxError
+dot[{1,2},{3,4,5}] => DomainError
+{1,2}-{3,4,5} => DomainError
+{1,2}+{3,4,5} => DomainError
+{1,2}+{}]) => SyntaxError
+mmul[{{1,2}}, {{3,4}}] => DomainError
+geomean[-1,2] => DomainError
+geomean[1,I] => TypeError
+harmmean[1,0,2] => DomainError
+harmmean[1,I] => TypeError
+zscore[1,0,0] => DomainError
+iqr[1] => DomainError
+winsor[0.5,1,2,3,4] => DomainError
+winsorR[0.6,1,2,3,4] => DomainError
+betaln[0,1] => DomainError
+nextpow2[0] => DomainError
+csch[0] => DomainError
+coth[0] => DomainError
+# 実軸の分岐切断上でのの分岐規約。
+asin[2] => 90-75.456129290216892I
+acos[2] => 75.456129290216892I
+atanh[2] => 0.549306144334055-1.570796326794897I
+log1p[-2] => 3.141592653589793I
+# これらはで有効な恒等式または構成用の函数である。
+1<2<3 => True
+sum[] => 0
+prod[] => 1
+identity[0] => reshape[{},{0,0}]
+zeros[0,2] => reshape[{},{0,2}]
+zeros[2,0] => {{},{}}
+unit[0] => 0
+# 未定義の自由記号は，拒否せず保持する。
+foo => foo
+
+# @session
+# エラー分類，境界条件とメッセージ。
+# 境界とエラーの詳細な契約検査。種類だけを確認する従来の検査に加え，分類と先頭行のメッセージも確認する。
+# 算術の例外値と定義域の境界。
+1/0 ==> ComplexInfinity
+0/0 ==> Indeterminate
+0^0 ==> Indeterminate
+0^-1 ==> ComplexInfinity
+Infinity/Infinity ==> Indeterminate
+Infinity-Infinity ==> Indeterminate
+0*Infinity ==> Indeterminate
+log[0] ==> DomainError: Log is undefined at zero
+log[1,10] ==> DomainError: Logarithm base cannot be one
+log[2,0] ==> DomainError: Log is undefined at zero
+mod[1,0] ==> DomainError: mod modulus must be nonzero
+quotient[1,0] ==> DomainError: quotient divisor must be nonzero
+rem[1,0] ==> DomainError: rem divisor must be nonzero
+arg[0] ==> DomainError: Arg is undefined at zero
+atan2[0,0] ==> DomainError: atan2 is undefined at (0, 0)
+atanh[1] ==> DomainError: atanh is undefined at +/-1
+atanh[-1] ==> DomainError: atanh is undefined at +/-1
+# 厳密な整数・組合せ函数の型と定義域の境界。
+fact[-1] ==> DomainError: Factorial is undefined for negative integers
+fact[1/2] ==> TypeError: Factorial requires a non-negative integer
+999999999999999999999999999999999999999999! ==> OverflowError: Factorial argument is too large for exact evaluation
+comb[-1,2] ==> DomainError: comb requires non-negative n
+comb[5,-1] ==> DomainError: comb requires non-negative r
+perm[-1,2] ==> DomainError: perm requires non-negative n
+perm[5,-1] ==> DomainError: perm requires non-negative r
+comb[1/2,1] ==> TypeError: comb requires integer arguments
+perm[1/2,1] ==> TypeError: perm requires integer arguments
+fib[1/2] ==> TypeError: fib requires an integer argument
+fib[-1] ==> DomainError: fib requires non-negative n
+# 引数の個数と型の契約。
+sqrt[] ==> TypeError: sqrt expects 1 argument(s)
+sqrt[1,2] ==> TypeError: sqrt expects 1 argument(s)
+round[] ==> TypeError: round expects between 1 and 2 arguments
+round[1,2] ==> 1
+floor[I] ==> TypeError: floor requires a real argument
+accuracy[] ==> TypeError: accuracy expects 1 argument(s)
+precision[] ==> TypeError: precision expects 1 argument(s)
+N[Pi,0] ==> TypeError: N precision must be a positive integer
+N[Pi,-1] ==> TypeError: N precision must be a positive integer
+N[Pi,1/2] ==> TypeError: N precision must be a positive integer
+rationalize[N[Pi,10],-1] ==> TypeError: rationalize tolerance must be a nonnegative exact real number
+# 構文解析と字句解析のエラー。
+1+ ==> SyntaxError: Expected a value
+) ==> SyntaxError: Expected a value
+1< ==> SyntaxError: Expected a value
+1===2 ==> SyntaxError: Assignment uses ':='; equality uses '=='
+# 名前のエラーは自由記号と区別する。
+unknown[1] ==> NameError: Unknown function: unknown
+foo ==> foo
+# 保護された記号やセッションの記号を，暗黙に上書き・未定義化してはならない。
+Pi:=3 ==> SyntaxError: Protected names cannot be assignment targets
+E:=3 ==> SyntaxError: Protected names cannot be assignment targets
+I:=3 ==> SyntaxError: Protected names cannot be assignment targets
+UnDef[Pi] ==> NameError: Cannot undefine protected symbol: Pi
+UnDef[E] ==> NameError: Cannot undefine protected symbol: E
+UnDef[I] ==> NameError: Cannot undefine protected symbol: I
+# 厳密な三角函数の特異点。
+tan[Pi/2] ==> DomainError: tan is undefined where cos is zero
+cot[0] ==> DomainError: cot is undefined where sin is zero
+sec[Pi/2] ==> DomainError: sec is undefined where cos is zero
+csc[0] ==> DomainError: csc is undefined where sin is zero
+# 集約，配列，行列の境界。
+mean[] ==> TypeError: mean expects at least 1 argument(s)
+vars[1] ==> DomainError: vars requires at least 2 observations (received 1)
+stddevs[1] ==> DomainError: stddevs requires at least 2 observations (received 1)
+identity[-1] ==> TypeError: identity requires a nonnegative machine-size integer
+zeros[-1,2] ==> TypeError: zeros requires a nonnegative machine-size integer
+mget[{{1,2},{3,4}},2,2] ==> DomainError: at index is out of range on array axis 1 (index 2, valid zero-based indices are 0..1)
+madd[{{1,2}},{{3,4},{5,6}}] ==> DomainError: madd requires identical array shapes
+mmul[{{1,2},{3,4}},{{5,6}}] ==> DomainError: dot inner dimensions do not agree (left 2, right 1)
+mdet[{{1,2,3},{4,5,6}}] ==> DomainError: det requires a square matrix
+minverse[{{1,2},{2,4}}] ==> DomainError: Matrix is singular
+normalize[{0,0}] ==> DomainError: normalize requires a nonzero vector
+vectorAngle[{0,0},{1,0}] ==> DomainError: vectorAngle is undefined for the zero vector
+# セッション，微積分，求解器の契約の境界。
+angleMode[foo] ==> DomainError: angleMode expects one of Rad, Deg, Grad
+angleMode[1] ==> TypeError: angleMode expects no argument or one of Rad, Deg, Grad
+D[x,x,-1] ==> TypeError: D derivative specification must be a symbol or {symbol, nonnegative integer}
+D[x,{x,-1}] ==> DomainError: D derivative order must be a nonnegative integer that fits in uint64
+integrate[x,{x,0}] ==> TypeError: integrate expects a symbol or {variable, lower, upper} as the second argument
+integrate[x,{x,0,1,2}] ==> TypeError: integrate expects a symbol or {variable, lower, upper} as the second argument
+limit[x,x,0,0] ==> DomainError: limit direction must be -1 for left or 1 for right
+limit[x,x,0,2] ==> DomainError: limit direction must be -1 for left or 1 for right
+solve[x==1,1] ==> TypeError: solve expects a symbol, symbol array, or domain as its second argument
+solve[x==1,x,foo] ==> TypeError: solve constraint symbol must be Integer, Rational, Real, or Complex
+nintegrate[x,{x,0},8] ==> TypeError: nintegrate iterator must be {variable, lower, upper}
+diff[x^2,x] ==> TypeError: diff expects between 3 and 4 arguments
+diff[x^2,x,0,0] ==> TypeError: diff precision must be a positive integer
+# 有限精度による極の不確定性を厳密な極へ昇格させず，高価な漸化式の計画にも入れない。
+N[gamma[N[-1,5]],50] ==> gamma[-1.0]
+N[lgamma[N[-1,5]],50] ==> lgamma[-1.0]
+N[digamma[N[-1,5]],50] ==> digamma[-1.0]
+N[trigamma[N[-1,5]],50] ==> trigamma[-1.0]
+
+# 未完の式を1件ずつ --eval に渡し，入力末尾での構文診断を検証する。
+# @session --fix 15 --angle Deg --eval
+(() ==> SyntaxError: Expected a value
+( ==> SyntaxError: Expected a value
+cnst[") ==> SyntaxError: Unterminated string literal
+cnst["GFN) ==> SyntaxError: Unterminated string literal
+(1+2 ==> SyntaxError: Expected ')' after grouped expression; found end of input
+
+# @session --eval
+( ==> SyntaxError: Expected a value
+{1,2 ==> SyntaxError: Expected '}' after array elements; found end of input

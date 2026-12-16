@@ -6,6 +6,7 @@
 #include "approximation/certification_error.hpp"
 #include "evaluation/evaluation_budget.hpp"
 #include "mathematics/value_facts.hpp"
+#include "mathematics/definedness.hpp"
 #include "names.hpp"
 #include "mathematics/assumption_set.hpp"
 #include "mathematics/knowledge_context.hpp"
@@ -122,7 +123,8 @@ struct ComplexBounds final {
 [[nodiscard]] std::optional<bool> sameDenominatorRationalPolynomialIdentity(
     const Expr& lhs,
     const Expr& rhs,
-    const evaluation::BuiltinRegistry& registry) {
+    const evaluation::BuiltinRegistry& registry,
+    const mathematics::MathRegistry& mathematics) {
     const auto divideArguments = [&](const Expr& value) -> const std::vector<Expr>* {
         if (!registry.isCallTo(value, evaluation::BuiltinId::Divide)
             || value.asCall().arguments.size() != 2)
@@ -150,7 +152,12 @@ struct ComplexBounds final {
         (*right)[0], symbols.front(), registry);
     if (!leftPolynomial || !rightPolynomial)
         return std::nullopt;
-    return leftPolynomial->coefficients() == rightPolynomial->coefficients();
+    // Different polynomials can agree at particular inputs. An identity
+    // with a possible pole also needs to remain available to solve.
+    if (leftPolynomial->coefficients() != rightPolynomial->coefficients())
+        return std::nullopt;
+    const auto conditions = mathematics::expressionDomainConditions(lhs, registry, mathematics);
+    return conditions && conditions->empty() ? std::optional{true} : std::nullopt;
 }
 
 [[nodiscard]] std::optional<bool> algebraicOrderResult(
@@ -195,6 +202,8 @@ Expr evaluateComparison(
         bool equal = false;
 
         if (lhs == rhs) {
+            if (lhs.isCall() && !mathematics::denominatorDomainConditions(lhs, registry, mathematics).empty())
+                return unresolved(head, lhs, rhs);
             determined = true;
             equal = true;
         }
@@ -212,7 +221,7 @@ Expr evaluateComparison(
         }
         else {
             if (const auto rationalIdentity = sameDenominatorRationalPolynomialIdentity(
-                    lhs, rhs, registry)) {
+                    lhs, rhs, registry, mathematics)) {
                 determined = true;
                 equal = *rationalIdentity;
             }

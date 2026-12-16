@@ -50,4 +50,11 @@ struct TrigFourierExpansion final {
     const expression::Expr& expression,
     const evaluation::BuiltinRegistry& builtins);
 
+// 位相の異なるsin/cos整数冪の積を有限積和へ変換する。生成項数を事前に制限する。
+[[nodiscard]] std::optional<expression::Expr> reduceMixedTrigProduct(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    std::size_t maximumTotalDegree = 64,
+    std::size_t maximumTerms = 256);
+
 } // namespace mmcal::mathematics

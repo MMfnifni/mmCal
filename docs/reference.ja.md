@@ -267,6 +267,8 @@ Out[-1]
 `In [n]`は対象入力のlowered Exprを取得した後，**現在のsession環境で通常評価する**。正の`In [n]`は絶対入力番号，負の`In [-n]`は現在評価中の入力slotを除いて過去の入力slotを数える。したがって`@` / `@@` / `@@@` / ... はそれぞれ`In [-1]` / `In [-2]` / `In [-3]` / ... を意味する。連続個数に固定上限はない。評価エラーになった入力でもparse/lowerまで成功していれば`In [-1]`で再評価できる。一方，Lexer / Parser / Lowererで式として成立しなかった入力は履歴へcommitせず，`In[n]`番号も消費しない。エラー表示にはその時点のpending入力番号を使うため，修正後の次入力は同じ`In[n]`から再開する。
 
 `Out[n]`は保存済み結果snapshotを返し，再評価しない。正の`Out[n]`は絶対入力番号に対応するsnapshot，負の`Out[-n]`は**成功した出力だけ**を直前から数える。このため評価失敗を挟んでも常に`% == Out[-1]`，`%% == Out[-2]`，`%%% == Out[-3]`，... となる。`%`も連続個数に固定上限はない。
+保存した入力に `@` または負の添字の `In` があれば，再評価時もその入力の番号から遡る。例えば `2`，`@+1` に続いて `@` を入力すると再び 3 が得られる。入力履歴が循環する場合は評価エラーを返す。
+
 `D` / `integrate` / `limit`等のheld symbolic operator内でも，明示的な履歴参照はhistory参照として先に解決する。`Out[n]` / `%`は保存済みsnapshotを式へ貼り戻し，`In[n]` / `@`は保存入力を現在のsession環境で再評価する。したがって`integrate[Out[1],x]`や`integrate[2*In[1],x]`を未知函数`Out` / `In`として扱わない。
 
 ```text
@@ -349,8 +351,8 @@ Out[4]> 6
 16#FF
 ```
 
-`base#digits`形式ではRational literalもparse可能な範囲で扱う。
-`&` / `|` / `<<` / `>>`等の字句上のinfix bit演算子は未実装である。bit操作の函数APIは後述の`bitAnd` / `bitOr` / `bitXor` / `bitNot` / `bitShiftLeft` / `bitShiftRight`等を使う。
+十進以外の小数は `2#11.01`（13/4），`16#3.5`（53/16）のように基数を明記する。`0b`，`0o`，`0x` は整数用の接頭辞である。
+`&` / `|` / `<<` / `>>`等の字句上のinfix bit演算子は未実装である。bit操作の函数APIは後述の`bitand` / `bitor` / `bitxor` / `bitnot` / `bitshiftl` / `bitshiftr`等を使う。
 
 ---
 
@@ -785,7 +787,7 @@ simplify[sqrt[x^2], x >= 0]
 | `re[z]`       | 実部                    | `re[3+4I] -> 3`                  |
 | `im[z]`       | 虚部                    | `im[3+4I] -> 4`                  |
 | `conj[z]`     | 複素共役                | `conj[3+4I] -> 3-4I`             |
-| `arg[z]`      | 主値偏角                | `arg[-1] -> Pi Rad`              |
+| `arg[z]`      | 主値偏角。数値化しても単位は `Rad` | `arg[-1] -> Pi Rad`              |
 | `hypot[x,y]`  | exact `sqrt[x^2+y^2]`   | `hypot[3,4] -> 5`                |
 | `cis[x]`      | `cos[x]+I sin[x]`       | `cis[Pi/3] -> 1/2 + I sqrt[3]/2` |
 | `polar[r,t]`  | `r cis[t]`              | `polar[2,Pi/3]`                  |
@@ -1449,6 +1451,7 @@ dimensions[A]
 arrayRank[A]
 length[A]
 at[A,i,...]
+at[solutions,x]
 reshape[A,{d1,d2,...}]
 identity[n]
 zeros[rows,cols]
@@ -1466,6 +1469,7 @@ dimensions[{{1,2,3},{4,5,6}}] -> {2, 3}
 arrayRank[{{1,2},{3,4}}] -> 2
 at[{{1,2},{3,4}},1] -> {3, 4}
 at[{{1,2},{3,4}},1,0] -> 3
+at[solve[x==3,x],x] -> {3}
 at[solve[x^2==1,x],0] -> {x == 1}
 at[solve[x^2==1,x],1,x] -> -1
 at[solve[{x+y==3,x*y==2},{x,y}],1,y] -> 1
@@ -1475,6 +1479,8 @@ at[cases[x^2 if a>0;0],0] -> cases[x^2 if a > 0]
 at[cases[x^2 if a>0;0],1] -> 0
 reshape[{1,2,3,4},{2,2}] -> {{1, 2}, {3, 4}}
 ```
+
+解集合 `s` に対する `at[s,x]` は `solutionValues[s,x]` と同じベクトルを返す。解が1個なら長さ1のベクトル，空集合なら `{}` である。`at[s,x]` と `at[s,i,x]` の `x` は，代入済みでも求解変数として扱う。条件付きの解や自由パラメーターを含む解は，場合または枝があれば `at[s,0]` で先頭の条件を含めて確認できる。配列 `A` に対する `at[A,i]` の `i` は，通常どおり添字の値に評価する。
 
 `{...}`はユーザー意味論として一般の有限brace containerである。child shapeが全て一致する矩形値は内部でdense `ArrayExpr`へ自動昇格し，`{{1,2},{3}}`や分解結果の`{Q,R}`のようにshapeが揃わない値は一般braceのまま保持する。numeric dense Arrayは内部でInteger / Rational / Number等のpacked pageを共有する場合があるが，storage種別はユーザー意味論へ露出しない。一般brace自体は正常な値であり，Matrix函数へ渡した時点で矩形性監査が入り，非矩形ならWarningを出して未評価保持する。`dimensions` / `arrayRank`は非矩形値では全childに共通するrectangular prefixだけを返す。
 
@@ -1682,6 +1688,8 @@ mean[{{1,2},{3,4}}] -> TypeError
 sum[{{1,2},{3,4}}] -> 10
 ```
 
+文字列や真偽値を含む入力で `mean`，`sum`，`prod`，`dot`，`det` を計算すると型エラーになる。代数計算の記号は使用できる。エラーに表示する配列要素の添字は0始まりである。
+
 ### 20.1 順序統計
 
 ```text
@@ -1758,7 +1766,7 @@ simplify[abs[x], x >= 0]
 -> x
 ```
 
-矛盾したassumptionはDomainError。
+仮定の矛盾を証明できた場合は，簡約前に `DomainError` を返す。同一変数の有理数係数の一次条件について，上限・下限，端点を含むかどうか，除外値を突き合わせる。たとえば `{element[x,Integer],x>0,x<1}` は条件を並べ替えても矛盾である。
 
 `element`は所属を証明できる場合の`True`だけでなく，排他的な数学知識から`False`も返す。非整数exact Rationalは`Integer`でないこと，既知irrational/transcendental定数は`Rational` / `Integer`でないこと，minimal polynomial次数>1を証明済みのalgebraic Rootは`Rational` / `Integer`でないことを利用する。
 
@@ -2159,6 +2167,15 @@ D[sin[x],x]
 
 `abs/sign/re/im/conj/arg`など一般複素変数で通常のholomorphic derivativeを持たないものは，偽の微分を返さず未評価`D[...]`を保持する。
 
+実数値の`u`について，`abs[u]`の整数冪の偶数乗は`u`の同じ冪へ戻す。既知の滑らかな合成の奇数乗`n>=3`は，`u==0`での1階微分を0と証明する。例えば`D[abs[x]^3,x,element[x,Real]]`は零点を含み，2階微分も零点で0となるが，3階微分はその点で未評価を保つ。
+
+`cases`の条件がexactな有理係数多項式の比較からなり，境界を有理数で完全に列挙できる場合は，各開区間と境界値を分けて扱う。枝の有理式に加え，`sin/cos/exp/sinh/cosh/expm1`，安全な対数，実数起点の`atan/asinh`の合成を局所級数で照合する。境界値と左右の定数項が一致し，左右の一次係数も一致した場合だけ微分係数を確定する。元の函数にない点は補わない。対数の枝，内側の極，次数不足，未知の函数，接続不一致では境界の`D[...]`を保持する。全函数の滑らかさを判定する機能ではない。
+
+```text
+D[cases[(exp[x]-1)/x if x!=0;1 if x==0],x]
+-> cases[1/2 if x == 0; (x exp[x]-exp[x]+1)/x^2 if x != 0]
+```
+
 0で可除特異点を連続延長して定義している安定化函数は，微分後もその点を失わない。例えば
 
 ```text
@@ -2183,7 +2200,93 @@ D[integrate[t^2,{t,0,x}],x]
 
 可変上下端や積分内部に微分変数が現れる一般形ではLeibniz ruleを形式的に構築する。分母が微分変数に依存しない商は，一般quotient ruleへ膨張させず`f'/c`を直接使う。
 
+動かない端点の項は，その点での被積分函数の値を構成せず0とする。例えば`D[integrate[f[t],{t,0,x}],x]`は`f[x]`を返し，不要な`0*f[0]`を残さない。`D[integrate[f[x],{x,0,x}],x]`でも被積分式内の`x`は局所変数であり，余分なパラメータ微分を作らない。Leibniz ruleは形式的な規則であり，任意の被積分函数について連続性や微分と積分の交換を自動的に証明するものではない。
+
+#### 23.1.1 陰函数・逆函数・媒介変数の微分
+
+```text
+implicitD[F,y,x]
+implicitD[lhs==rhs,y,{x,n},assumptions]
+inverseD[f,x]
+inverseD[f,{x,n},assumptions]
+parametricD[{X,Y},t]
+parametricD[{X,Y},{t,n},assumptions]
+```
+
+末尾の仮定は省略可能である。記号だけを指定すると1階，`{記号,n}`はexactな非負整数`n`階の微分となる。制御記号は局所的に保持され，sessionに既存の値があっても置換されない。微分知識と角度単位の規約は`D`と共通であり，明示的な`Rad` / `Deg` / `Grad`も扱う。反復の実作業量を共通の計算予算で制御し，導函数がexactな0になれば残りの反復を終了する。
+
+`implicitD`はscalar式`F`を`F==0`として扱い，両辺を持つ等式も直接受け付ける。1階は`y'=-F_x/F_y`，高階は全微分作用素`partial_x+y' partial_y`を反復する。曲線の等式，`F_y!=0`，元の式と導函数の定義域条件を`cases`に保持する。偏微分は曲線の等式を利用する前に計算し，その等式を近傍での恒等式と取り違えない。従属・独立記号は相異なる必要がある。`y`を解いたり，枝を選択したりする操作ではない。
+
+`inverseD`は，局所逆函数の**像`f(x)`における**導函数を，**逆像`x`で表して**返す。局所逆函数を`g`とすると，`n`階の返値は`g^(n)(f(x))`であり，`x`へ`(1/f') d/dx`を反復して求める。例えば`inverseD[x^3,x]`は`x!=0`の下で`1/(3x^2)`を返す。像の変数で表した逆函数式や，大域的な逆函数の枝は求めない。
+
+`parametricD`は2個のscalar座標`{X(t),Y(t)}`を受け付け，`dy/dx=Y'/X'`を返す。高階は`Y`へ`(1/X') d/dt`を反復する。`{t^2,t^3}`では1階が`3t/2`，2階が`3/(4t)`となり，いずれも`t!=0`を保持する。`X'==0`となる垂直接線や停留した媒介変数は，商が定数へ簡約されても有限なグラフの導函数として扱わない。
+
+0階はそれぞれ`y`，`x`，`Y`を，同じ正則な局所領域の上で返す。約分後も元の式の欠損点と変換率の非零条件は失われず，`inverseD[1/x,{x,2}]`も`x==0`を除外する。結果は保存・再解析・代入して`N`へ渡すことができ，条件外の点では`Indeterminate`となる。全微分による高階の陰函数・媒介変数微分には次数指定を使う。外側の通常の`D`は，通常の独立変数の微分規約で動く。
+
+`implicitD`と`inverseD`は配列・ragged braceのscalar成分ごとに適用し，空shapeと成功成分を保持する。陰函数の配列は独立したscalar関係の列であり，連立系ではない。`parametricD`は一組の座標を扱い，`table`や利用者定義函数からも座標を構成できる。未対応の導函数，条件として表現できない定義域，必要な変換率が恒等的に0となる場合は，Warningと未評価の呼出しを保持する。
+
+#### 23.1.2 有限階の滑らかさ `smoothQ`
+
+```text
+smoothQ[expression,{x,point},k]
+smoothQ[expression,{x,lower,upper},k,assumptions]
+```
+
+実変数`x`に沿う連続性（`k=0`），`C^1`（`k=1`），`C^2`（`k=2`）を判定する。`C^k`は，k階までの導函数が存在して連続であることを表す。証明できれば`True`，不成立または元の式の欠損点を証明できれば`False`，判定不能なら`smoothQ[...]`をWarningなしで保持する。配列・ragged braceは，全成分からなる一つの函数として判定する。
+
+一点指定は両側の近傍を調べる。閉区間指定は区間内部と端点を調べ，端点では区間内からの片側の値・有限な導函数を用いる。上下端は有限の実数で`lower<upper`を証明できる必要がある。微分変数はセッションの代入から保護する。変数に依存する点・離散集合・領域の仮定で，指定した近傍や区間を置き換えない。変数に依存しない係数の仮定は利用する。
+
+```text
+smoothQ[abs[x],{x,0},0] -> True
+smoothQ[abs[x],{x,0},1] -> False
+smoothQ[abs[x]^3,{x,-1,1},2] -> True
+smoothQ[abs[x],{x,0,1},2] -> True
+smoothQ[sqrt[x],{x,0,1},1] -> False
+smoothQ[x/x,{x,0},0] -> False
+smoothQ[cases[sin[x]/x if x!=0;1 if x==0],{x,-1,1},2] -> True
+smoothQ[f[x],{x,0},1] -> smoothQ[f[x], {x, 0}, 1]
+```
+
+多項式・有理式，既知の初等函数の安全な合成，実数上の`abs`，一部の多項式の有理冪・実立方根を扱う。有理係数多項式の分母は次数16まで既存の実根分離を使う。`cases`は，条件の境界を有理数で完全に列挙できる場合に先勝ちの枝と境界値を分け，左右の有限Taylor係数を照合する。この区分経路の点・区間端点は有理数に限定する。一般の対数・非整数冪の複素切断，任意の未知函数や無限個の境界について完全な判定を行うものではない。実変数に沿う判定であり，複素正則性の判定ではない。主値冪と実立方根`cbrt`の区別を維持する。
+
+同じ境界証明を`D`と共有する。定積分は，連続性が証明できた場合に安全な区間として利用し，判定不能でも従来の定義域・広義積分の経路を続ける。`series`は接続を証明できた区分函数の0～2次の有限Taylor jetを利用する。`abs`の経路では実数仮定を明示する。
+
+```text
+seriesCoefficients[series[cases[sin[x]/x if x!=0;1 if x==0],{x,0,2}]]
+-> {1, 0, -1/6}
+seriesCoefficients[series[abs[x]^3,{x,0,2},element[x,Real]]]
+-> {0, 0, 0}
+```
+
+有限階の成立を`C^infinity`や解析性へ昇格させない。例えば`abs[x]^3`の3次Seriesや，原点を0で補った`exp[-1/x^2]`の滑らかさ証明は，この有限解析的germ経路では未評価を保持する。
+
+#### 23.1.3 区間上の証明と積分の上下界
+
+```text
+prove[condition,{x,lower,upper},parameterAssumptions]
+integralBounds[expression,{x,lower,upper},parameterAssumptions]
+```
+
+末尾の仮定は省略できる。`x`は局所的に保持した実変数であり，有限な閉区間を対象とする。`prove`は関係式またはその連言を全区間で検査する。Trueには元の式の定義域と恒等式・値域・微分・凸性の証明を要し，Falseには定義済みの反例を要する。Unknownは呼出を保持し，prove自体はWarningを出さない。内側のD・integrateの診断は既存の規約に従う。形式的なFTC・Leibniz表示は元の積分の存在証明に使わず，元の函数の有限な連続性を確認してから微分を具体化する。追加仮定はパラメータについて与える。区間変数については実数・複素数所属の重複指定だけを許し，範囲を一点へ狭める追加仮定は保持する。
+
+`integralBounds`は通常積分を包含する`{lowerBound,upperBound}`を返す。最良界とは限らない。支持する多項式のBernstein係数，初等函数の値域，連続な被積分函数から定義した有限積分函数を用いる。逆向きの積分では上下界の順と符号を反転する。一般の広義積分や任意の不等式の発見・証明は行わない。
+
+```text
+prove[x-sin[x]>=0,{x,0,Pi}] -> True
+prove[exp[x]>=1+x,{x,-2,2}] -> True
+prove[log[1+x]<=x,{x,-1/2,2}] -> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,1,2}] -> True
+prove[atan[x]+atan[1/x]==Pi/2,{x,-2,-1}] -> False
+prove[x/x==1,{x,-1,1}] -> prove[x/x == 1, {x,-1,1}]
+integralBounds[exp[-x^2],{x,0,1}] -> {exp[-1],1}
+integralBounds[1/(1+x^2),{x,0,1}] -> {1/2,1}
+```
+
+詳細，積分函数の使用例，検証範囲は[微積分の拡張：29〜35](integration-29-35.ja.md)を参照する。
+
 ### 23.2 `diff`
+
+`diff` と `nintegrate` は保存した式や履歴の `%`，`Out[n]` も受け付ける。`p:=x^2+2*x` の後の `diff[p,x,1]` は `4.0` になる。計算変数 `x` にセッションで値を代入していても，保存式中の自由な `x` を計算変数として扱う。
 
 ```text
 diff[expr,x,at]
@@ -2255,14 +2358,32 @@ integrate[1/(2x+3),x]
 - `fresnelc/fresnels`。exact Rational係数の`sin/cos[a x^2+b x+c]`を平方完成して標準Fresnel積分へ還元。`Pi*x^2/2`の定義核も直接認識
 - Gaussian family。`a`がexact positive Rationalの`exp[-a x^2]`は一般1F1より`erf`をpreferred canonical primitiveとして選び，improper endpointでも`erf`の±Infinity endpoint極限からexact Gaussian積分へ閉じる
 - `hypergeometric1F1`。上記Gaussian以外の任意のexact正整数`n>=2`について`exp[c x^n]`を原点で正則な1F1原始函数へ還元する。指数4096の固定上限は持たず，閉形式の式サイズが指数値に比例しないfamilyとして扱う
-- exactな逆chain rule。`f'(x) f(x)^p`はD後の偶然の式形に依存せず構造的にも認識
+- exactな逆chain rule。`f'(x) f(x)^p`はD後の偶然の式形に依存せず構造的にも認識する。一般の二乗候補により，既知の函数族にかかわらず`f(x) f'(x)`を扱い，例えばRadでは`integrate[atan[x]/(1+x^2),x] -> atan[x]^2/2`となる。候補を微分し，角度単位を含む定数倍率を検証する
 - 多項式×`exp/sin/cos/sinh/cosh`に対する係数漸化式。旧degree 128固定境界は持たず，既存Polynomial conversionのdegree/term安全弁と共通積分budgetで実作業量を制御する
 - `exp[a x+b] sin/cos[c x+d]`型を連立一次式としてexact積分
 - 主値 `sqrt[x]`を含む有理的な形への`t=sqrt[x]`局所置換，および`sqrt[q(sqrt[x])]`の二次根号class
-- 共通引数を持つ`R(sin(theta),cos(theta))`に対するbounded Weierstrass置換`t=tan(theta/2)`。変換後は既存exact有理積分器へ渡す
+- 同一一次式`u=a*x+b`の主値有理冪の混在を，共通分母`L`と`t=u^(1/L)`で有理化する。例えば`1/(sqrt[x]+x^(1/3))`，`sqrt[x]/(1+x^(1/3))`を扱う。係数はexact Rational，現在の変換範囲は`L<=32`であり，変換後の整数冪・有理多項式次数と共通積分budgetにも従う。実`cbrt`と主値の三分の一乗，または`(x^m)^q`の枝は混同しない
+- 同一一次位相の`tan/cot`有理式と`sin/cos/sec/csc`の偶数冪を，優先的に`t=tan(theta)`で有理化する。`cot`だけを含む入力は`t=cot(theta)`を使い，追加の`tan`の極を作らない。既定・明示角度単位を保持し，局所原始函数の`atan[tan(theta)]`に相当する項には同じ導函数を持つ位相を選ぶ。置換の極を跨ぐ定積分は安全性を証明できる場合だけ評価する
+- 共通位相の`sin/cos/tan/cot/sec/csc`有理式に対するbounded Weierstrass置換`t=tan(theta/2)`。実効尺度が等しい既定・明示単位を共有し，有理係数一次位相の整数倍には共通位相を構成する。短い置換が閉じない場合，変換後を既存exact有理積分器へ渡す。元の函数と各座標内の原始函数の連続性を証明できる有限定積分は，128個以下の座標中心で区間接続する。真のpole・欠損点・未証明の枝は保持する
 - `log[1+beta*x^n]/x`を`polylog[2,-beta*x^n]`へ還元するdilogarithm Knowledge
 - boundedな積×短い和の分配。ただし全体がexact chain-ruleで一発に閉じる場合はchain-ruleを優先し，能力退行を防ぐ
 - `x^n log[x]` (`n`が非負整数)
+- 有理係数の多項式×exp×一次log（64次以下），平方完成を伴うGaussian moment（256次以下），定数変化率の多項式×exp×sin/cos（64次以下）を有限係数計算で処理する。異なる一次位相のsin/cos整数冪の積は，8因子・総次数64・生成項256を上限として有限積和へ接続する。角度単位と局所枝を保持し，すべて共通評価予算に従う
+
+- 単一の有理係数二次根号`y=sqrt[a*x^2+b*x+c]`を含む有理式に，Eulerの先頭係数・定数項・根を使う三座標を試す。判別式は非零である。必要な二次定数体もexactに処理し，元の主値根号へ戻す。次数・係数・共通評価予算の制限内の局所原始函数であり，記号係数や複数の独立根号の完全な処理を意味しない
+- 32次以下の多項式を伴う`exp`・一次`log`・一次位相`sin/cos`の混合，二次指数のGaussian×`sin/cos`，複素定数変化率の共鳴型を有限係数計算と`Ei/erf`へ接続する。角度単位と元の`log`の枝を保持する
+- 有理端点の有限定積分では，有理境界を持つ対応する`cases`と多項式`abs`をfirst-matchで分割し，選択される孤立点が有限で定義済みであることを確認する。有限な跳びは許す。開区間の連続性を証明できる根号の広義端点は，有限な内向き極限を使う。積分変数の点仮定は全区間の証明へ使わない。真の極，未証明の欠損点・端点，Euler二次定数体の未実装の区間接続は未評価を保持する。別の広義積分経路で可除点を処理しても，元の函数を補完しない
+- 有限で順序を証明できる実区間では，原始函数の構成前に偶奇性と反転和`f(x)+f(a+b-x)`を試す。定数`C`なら`C*(b-a)/2`とし，偶函数は解けた半区間積分を2倍する。簡単になった変数依存の和は既存の積分器へ戻す。いずれも元の閉区間全体で連続性を証明してから採用する。`sin[x]^n/(sin[x]^n+cos[x]^n)`の`[0,Pi/2]`上のKing型は，実数`n>0`を証明できれば`Pi/4`となり，大きい冪・記号冪を展開しない。対応する一次位相の平行移動，既定・明示角度単位，記号端点，逆向き区間を扱う。任意函数の正則性や広義積分の主値を証明するものではない
+
+
+- 対応する実一次三角位相の共通周期を構成し，有限な一周期の通常積分と余りへ長区間を分解する。正の整数と証明できる記号周期回数も扱い，全周期を列挙しない。一周期の収束や値が閉じなければ保持する
+- 区分積分は，定義域と順序を証明できる実一次式の記号境界，有理係数二次式の根号境界，列挙できる16次以下の有理零点，一次位相sin/cosの零点へ拡張する。first-matchと選択点の定義性を保ち，32個以下の内部境界で有限な跳びを扱う
+- 逆数対称は`f(x)+f(1/x)/x^2=0`を証明し，正の半直線では有理函数係数の有限log多項式の絶対収束を先に確認する。有限の正の逆数区間は端点の積が1であることと元の閉区間連続性を要する。内部極や発散の主値を相殺しない
+- 共通一次位相のWallis族は，実数指数`>-1`と対応する端点を証明してBetaへ接続する。具体的な正の半整数Betaは有限積でexactに計算し，記号指数は展開しない。角度尺度と逆向き区間を保つ
+- 対応する有限多項式×exp momentは係数0の場合を含むCasesを返す。裸の形式パラメータと証明できる複素係数も扱い，Dの開近傍の前提を内側の積分へ渡す。動く区分境界は先に積分を閉じ，未証明なら外側のDを保持する。一般の未知函数・広義積分の交換条件を自動承認するものではない
+- 広義積分は，列挙できる内部除外点で分割し，各開区間で元の函数の連続性と，原始函数の有限な内向き端点極限を別々に確認する。内部対数の被積分函数自身は発散してよい。多項式×半円根号の両端特異性は収束するBeta momentへ接続する。元の函数の欠損点と，未証明の端点・分枝・収束は保持する
+
+詳しい対応範囲と検証例は[integration-11-13.ja.md](integration-11-13.ja.md)，[integration-15-17.ja.md](integration-15-17.ja.md)，[integration-18-20.ja.md](integration-18-20.ja.md)，[integration-21-27.ja.md](integration-21-27.ja.md)に記す。
 
 例:
 
@@ -2659,6 +2780,10 @@ limit[1/x,x,0]
 -> WARN + limit[1 / x, x, 0]
 ```
 
+正の整数に沿う等間隔のRiemann和は，和をmaterializeする前に連続または対応する有界区分密度を確認して有限実積分へ接続する。無限遠のcasesは選択される尾部だけを使う。多項式指数・実有理冪・log冪の成長比較，同じ正の実一次尺度で釣り合うGamma比，正の引数のBeta表示を持つWallis積分数列も扱う。先頭項相殺後の未計算項，一般のGamma尺度，非有界なRiemann密度は推測しない。`limit[2^x/x^20,x,Infinity]`はInfinityとなり，対応しないInfinityのSeriesを偽の零級数として使わない。詳細は[integration-36-43.ja.md](integration-36-43.ja.md)を参照する。
+
+実数の片側で正の先頭係数を持つ16次以下の多項式の対数は，`x=a±t`，`t>0`上の局所表示から極限へ接続する。`limit[x*log[x^2],x,0]`は0，`limit[log[x^2],x,0]`は-Infinityとなる。公開Seriesの一般分枝判定は独立して維持する。
+
 ### 24.3 `nintegrate` — certified数値積分
 
 ```text
@@ -2673,10 +2798,53 @@ nintegrate[x^2,{x,0,1},12]
 
 内部では区間を`x=(a+b)/2+((b-a)/2)t`，`t∈[-1,1]`へ中心正規化する。certifiedな16次中心Taylor則は，反復微分を各段でcanonicalizeしてから，各panelのexact Rational剰余が区間幅比例のglobal tolerance割当へ収まるまでnormalized区間を適応的に二分する。導函数towerをmaterializeできない式では，同じくadaptiveな9点Newton–Cotesへfallbackする。CertifiedとInformationの誤差上界は別々に加算し，単一の導函数上界を全区間へ強制しない。Gaussian corpus `[-1,1]`，`[-5,5]`，`[-10,10]`もこの局所誤差経路そのもので保証する。
 
+広い実区間のsin/cosは値域`[-1,1]`を保証し，短い象限境界では中点と1-Lipschitz上界を使う。作業精度で狭まらない引数区間も，導函数の上界から適応分割へ接続する。`nintegrate[sin[10*x],{x,0,1},6]`は`0.183907`となる。
+
 単なる`double` Simpsonの「近そうな値」ではなく，最終丸めが一意になった場合だけ返す。有限精度の積分区間・被積分函数については`CertifiedEnclosure`と`InformationEnclosure`を並行して積分し，入力以上の精度を作らない。holdされた`N[...]`も同じ情報量制約を保つ。
 第3引数`digits`は小数部桁数を表す。したがって値の整数部が大きくても，入力情報が十分なら指定した小数部桁数まで確定する。有限精度入力が先に精度を制限する場合は，その情報量を越えて表示しない。
 
 高階導函数を構築する前に元の被積分函数を区間全体でpreflightするため，明白な特異点を早期に拒否する。特異点を跨いで偶然相殺する処理は行わない。
+
+### 24.4 面積・回転体・曲線長
+
+```text
+areaBetween[f,{x,a,b}]
+areaBetween[f,g,{x,a,b},parameterAssumptions]
+revolutionVolume[radius,{x,a,b}]
+revolutionVolume[outer,inner,{x,a,b},parameterAssumptions]
+arcLength[curve,{t,a,b},parameterAssumptions]
+surfaceOfRevolution[curve,{t,a,b},parameterAssumptions]
+```
+
+末尾のパラメータ仮定は省略できる。有限実端点と局所束縛変数を使い，逆向き端点でも非負の幾何量を返す。`areaBetween`はabs[f-g]の積分，一グラフではg=0である。`revolutionVolume`は一半径の平方，または全区間で`0<=inner<=outer`を証明したワッシャーの平方差を積分する。任意断面や閉領域を自動構成しない。
+
+`arcLength`のcurveはスカラーグラフまたは2〜16成分のrank-1座標配列である。`surfaceOfRevolution`はスカラーグラフまたは`{horizontal,signedRadius}`であり，2Pi abs[radius]と速度の積を積分する。両函数は元の座標の実C1を閉区間上で確認する。共通三角位相の速度を整理し，対応する楕円Eとcycloidを扱う。角度尺度を微分へ反映し，繰り返す走査は重複して数える。回転面積は端面を含めない。
+
+```text
+areaBetween[x,x^2,{x,0,1}] -> 1/6
+revolutionVolume[2,x,{x,0,1}] -> 11Pi/3
+arcLength[{cos[t],sin[t]},{t,0,2Pi}] -> 2Pi
+arcLength[{t-sin[t],1-cos[t]},{t,0,2Pi}] -> 8
+surfaceOfRevolution[x,{x,0,1}] -> Pi sqrt[2]
+```
+
+定義域・実値性・C1・半径順序が未証明なら，対応する`::unevaluated` Warning付きで保持する。構成済みの積分が閉じない場合は，積分を含む式と同じWarningを返す。`arcLength[abs[x],{x,-1,1}]`等の尖点は，必要な分割を利用者が立式する。末尾仮定で束縛変数の区間を狭めない。詳しい条件，記号和からの極限，Wallis数列，検証は[微積分の拡張：36〜43](integration-36-43.ja.md)に記す。
+
+### 24.5 条件付き初等族・Gamma/Betaと横断監査
+
+一次式の正のexact有理逆冪は，非零の変化率を証明して展開せず積分する。実係数二次式は，aの非零の符号と平方完成定数`c-b^2/(4*a)>0`を確認し，atan/asinh/asinの局所原始函数へ接続する。負のaの有限積分では中央の実領域を確認し，逆一次冪の真の極は保持する。
+
+正の半直線のGamma核はsqrt/cbrt・冪の積・商・分母のexpにも対応する。有限Euler区間では正の左右一次尺度とp>0，q>0を確認する。`2*p>s`等のexactな比例前提を使うが，弱い不等号から収束のstrict条件を作らない。大きい具体的Wallisは有限定数簡約の範囲を超えてもBetaで閉じ，正の定数引数の対称性を使う。
+
+```text
+integrate[1/(1+x)^64,x] -> -1/(63(x+1)^63)
+integrate[1/sqrt[a*x^2+b],x,{a>0,b>0}]
+integrate[sqrt[x]*exp[-a*x^2],{x,0,Infinity},a>0]
+integrate[(x-a)^(p-1)*(b-x)^(q-1),{x,a,b},{element[a,Real],b>a,p>0,q>0}]
+integrate[cos[x]^400,{x,0,Pi/2}]
+```
+
+内部対数は，実数の片側の局所表示と有限な原始函数極限を使い，`integrate[log[x^2],{x,-1,1}]`を-4へ接続する。元の零点の値は補完せず，真の極の発散は保持する。多項式×exp×log×sin/cosでは小さい厳密複素係数を数として計算し，式の構成を高速化する。対応族・必要な定義域とA〜Eの監査は[44〜51](integration-44-51.ja.md)，最新の範囲・時間・回帰は[振動求積・内部対数・混合積分](integration-oscillatory-log.ja.md)に記す。
 
 ---
 
@@ -2723,6 +2891,12 @@ solve[sqrt[x]==y,x]
 `SolutionSet`はEmpty / Finite / Universal / Conditional / Unresolvedを区別する。
 対応外の式を「解なし」と誤認しない。
 
+#### 解集合の再入力
+
+解く変数や定義域まで別のセッションで復元するには，`inputForm[%]` で直前の厳密な解集合を入力形式に変換し，表示された `solutionSet[...]` を使う。変数の順序と域，解の値，自由パラメーター，条件，既知の重複度を保持する。たとえば `solutionSet[{x in Real}, All]` は実数 `x` 全体を表す。解集合を含む配列にも適用できる。近似値の精度や包囲区間は表示桁から復元できないため，数値計算では厳密な解集合をコピーし，復元後に `N` を適用する。
+
+通常表示の `{x == Pi k where k in Integer}` や `{x in Real if x >= 0 && x < 2}` も再入力できる。通常表示では，値の決まった変数の域や，自由パラメーターが元の求解変数であったかは省略される。等式だけの配列，`{}`，単独の `All` は従来の入力として解釈する。`solutionValues` 等で元の解集合を使う場合は，同一セッションでは `%`，別のセッションでは `inputForm[%]` の出力を用いる。
+
 #### 解値の明示抽出
 
 `solutionValues[solutions]`は無条件・有限・孤立した解だけを値の配列へ明示変換する。1変数ならベクトル，多変数ならsolver変数順の行列となる。`solutionValues[solutions,x]`は選択変数のベクトル，`solutionValues[solutions,{y,x}]`は指定列順の行列を返す。brace selectorは1変数でも1列行列であり，空集合でも列数を保持する。selectorは保持され，session内で同名変数が定義されていてもsolver記号を選択できる。重複selectorとsolver変数以外のselectorはErrorとする。
@@ -2730,7 +2904,10 @@ solve[sqrt[x]==y,x]
 枝順を保持し，枝ごとに1行（または1値）を返す。重複度に応じた値の反復は行わない。元の`SolutionSet`には変数domain・重複度等の情報が残る。集合・枝の条件，自由変数，Conditional / Universal / Unresolvedを含む場合は，元の結果を引数に保持したWarning付き未評価の呼出しとなる。`toNormal`は従来通り方程式と条件を保存し，値抽出とは区別する。複数の解集合には`map`を明示する。
 
 ```text
+at[solve[x^2==1,x],x] -> {1, -1}
 solutionValues[solve[x^2==1,x],x] -> {1, -1}
+solve[x^6-3x==0,x,Real] -> {x == 0, x == 3^(1/5)}
+solve[(x^2-2)^2==0,x,Real] -> {x == -sqrt[2] (multiplicity 2), x == sqrt[2] (multiplicity 2)}
 solutionValues[solve[{x+y==3,x-y==1},{x,y}],{y,x}] -> {{1, 2}}
 median[solutionValues[solve[x^2==2,x]]] -> 0
 dimensions[toNormal[ListPlot[solutionValues[solve[x^2==1,x]]]]] -> {2, 2}
@@ -3575,7 +3752,9 @@ Export[Plot[...],"file.png",ImageSize->{1500,1000},Antialiasing->4]
 Export[Plot[...],"file.png",Background->None]
 ```
 
-`Plot`は有限実区間上の2次元函数plot要求を保持するcanonical名で，旧`plot`は互換aliasである。bound variableはsession定義から保護され，parameter・user function・区間端はplot要求を作る時点のsession環境でmaterializeする。複素値の軌跡は`Plot`へ混在させず，将来の`ComplexPlot`等へ分離する。
+`Plot`は有限実区間上の2次元函数plot要求を保持するcanonical名で，旧`plot`は互換aliasである。bound variableはsession定義から保護され，parameter・user function・区間端はplot要求を作る時点のsession環境でmaterializeする。角度単位も作成時に保持する。後から `angleMode` を変更しても，保存した描画要求を `toNormal`，`Show`，`Export` に渡せば，元の角度単位で評価される。複素値の軌跡は`Plot`へ混在させず，将来の`ComplexPlot`等へ分離する。
+
+`inputForm[p]` は `Plot`，`ParametricPlot`，`ListPlot` の各要求に作成時の角度単位を `AngleUnit -> Deg` のように明記する。別のセッションへ貼り付けても，`Show` や配列に含まれる各要求の単位を復元できる。`AngleUnit` には `Rad`，`Deg`，`Grad` を直接指定できる。適用範囲は当該要求の式，範囲，オプションである。
 
 `ParametricPlot`は`{x(t),y(t)}`を有限実parameter区間上の2次元曲線として保持する。x/y成分は独立に実定義域解析し，共通実domainだけを描画する。`AspectRatio`と`Ticks`は`Plot`と同じ意味を持つ。現時点では1次元`PlotRange->{min,max}`の意味を曖昧化しないため`ParametricPlot`では受理せず，将来の2次元range仕様へ分離する。
 
@@ -3591,6 +3770,8 @@ parameterについて3次以下の多項式座標はsamplingせずexact geometry
 
 明示`PlotRange`で範囲外になった曲線geometryは内部plot areaでclipし，tick label用marginへ線が漏れない。`Ticks->False`では不要なmajor tick列挙自体も省略する。`Show`で合成した各`Plot`はそれぞれの`PlotPoints`を保持できるが，明示`Ticks`が相互に矛盾する場合は`Export` / `toNormal`ともDomain errorになる。重複optionと未知optionはerror。
 
+絶対座標が大きく，隣り合う目盛りを短い数値表記で区別できない場合は，目盛りに共通の基準値からの差を表示する。加算する基準値はX軸では図の右下，Y軸では左上に示す。
+
 ### 29.4 domain解析・sampling・semantic anchor
 
 実定義域・pole・branch境界・可除特異点・step不連続を可能な範囲でexactに解析してからsamplingする。証明できない実軌跡を都合よく部分描画することはせず，不完全になる場合は安全側でExportを拒否する。`sin[1/x]`のような有限解像度で無限振動する函数は，物理canvas上のadaptive sampling/resource limitで有限vertexへ落とす。
@@ -3605,7 +3786,7 @@ PlotProgramへ現在接続済みの代表的な実函数には，基本初等函
 
 ### 29.6 `Show` / `Export` / Graphics backend
 
-`Show`は，引数から評価したArray・ragged List・入れ子の`Show`を深さ優先・左から右の順に展開する。denseな描画行列もrow-major順で同じ列へ接続する。各最外側引数は1回評価し，生成済みの`Plot` / `ParametricPlot` / `ListPlot`要求の内部データはbrace展開の対象にしない。空braceは無視するが，展開後に描画要求が1個もない場合，または非描画leafがある場合はTypeErrorとする。3種類の描画要求を同じ`Show`へ混在できる。`Export`と`toNormal`は描画種類の交互配置や複数曲線も含めて入力順を保持する。`Export`は先頭の描画要求からviewport・ticksを継承し，範囲の包絡を取り，曲線ID・anchor参照を一貫して振り直す。描画種類を跨ぐ明示`Ticks` / `AspectRatio`の矛盾は，両consumerでDomainErrorとする。`PlotPoints`は曲線ごとの指定を維持する。`ParametricPlot` / `ListPlot`の`PlotRange`制限は維持する。
+`Show`は，引数から評価したArray・ragged List・入れ子の`Show`を深さ優先・左から右の順に展開する。denseな描画行列もrow-major順で同じ列へ接続する。各最外側引数は1回評価し，生成済みの`Plot` / `ParametricPlot` / `ListPlot`要求の内部データはbrace展開の対象にしない。空braceは無視するが，展開後に描画要求が1個もない場合，または非描画leafがある場合はTypeErrorとする。3種類の描画要求を同じ`Show`へ混在できる。`Export`と`toNormal`は描画種類の交互配置や複数曲線も含めて入力順を保持する。`Export` は各描画要求の範囲の包絡を取り，曲線ID・anchor参照を振り直す。いずれかの描画要求で `Ticks` または `AspectRatio` を指定すると，その設定は図全体に適用される。すべての要求で省略した項目には既定値を用いる。描画種類を跨ぐ明示`Ticks` / `AspectRatio`の矛盾は，両consumerでDomainErrorとする。`PlotPoints`は曲線ごとの指定を維持する。`ParametricPlot` / `ListPlot`の`PlotRange`制限は維持する。
 
 ```text
 Show[table[Plot[i*x,{x,0,1}],{i,1,3}]]
@@ -3616,9 +3797,9 @@ Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],"curves.svg"]
 toNormal[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]]]
 ```
 
-最終描画はbackend非依存の`GraphicsScene`へlowerし，内部寸法はmm・y軸上向きで保持する。既定canvasは150×100 mmで，label marginはcanvas外へ足さず内部plot areaを縮める。vector backendはSVG / EPS / PDF，raster backendはPNG / WebPを持つ。PDFは初版でPDF 1.4，classic xref，非圧縮object/content/XMPを使う。`Export[obj,file,"PDF"]`のようにformatを明示し，fileの既存拡張子が異なる場合は置換せず`.pdf`を追加する（例: `file.svg.pdf`）。
+最終描画はbackend非依存の`GraphicsScene`へlowerし，内部寸法はmm・y軸上向きで保持する。既定canvasは150×100 mmで，label marginはcanvas外へ足さず内部plot areaを縮める。vector backendはSVG / EPS / PDF，raster backendはPNG / WebPを持つ。PDFは初版でPDF 1.4，classic xref，非圧縮object/content/XMPを使う。`Export[obj,file,"PDF"]`のようにformatを明示し，fileの既存拡張子が異なる場合は置換せず`.pdf`を追加する（例: `file.svg.pdf`）。形式を明示した場合もファイル名は必須である。空文字列やディレクトリを指定すると，書き込み前にDomainErrorとなる。
 
-PNGは外部libraryを使わずRGBA8として生成し，既定は254 dpiなので150×100 mm canvasが1500×1000 pxになる。`DPI->d`ではmm寸法からpixel数を算出し，`ImageSize->{w,h}`ではpixel寸法を直接指定する。両者の同時指定はDomain errorである。`Antialiasing->1|2|4`はsupersampling倍率で，既定は2。`Background`は`White`または`None`のみを受理し，既定は`White`である。`Background->None`ではcanvasを透明RGBAで初期化し，白埋めを行わない。rasterizerは高解像度のpremultiplied RGBAへ描画してbox downsampleするため，透過背景でもAA境界をalpha込みで保持する。PNG encoderは各scanlineについてNone / Sub / Up / Average / Paethを比較した後，32 KiB window・最大64候補のbounded LZ77とfixed Huffman DEFLATEでIDATを生成する。`pHYs`には実効pixels/meterを記録する。現段階のraster textはPlotの数値tick labelに必要な最小built-in glyphを使い，任意font rasterizationはまだ行わない。 WebP Losslessはsimple RIFF/VP8Lで出力する。pixel単位のbounded hash-chain LZ77 backward reference，literal，16-entry color cacheに加えてadaptive Predictor TransformとSubtract Green Transformを符号化する。G/length/cache，R，B，A，distanceの5 prefix treeは実際に生成されたtoken頻度から最大15 bitのcanonical Huffman codeを構築し，tree自身のcode-length列はVP8Lの16/17/18 repeat codeと最大7 bitのcode-length treeで圧縮する。Predictorは16×16 blockごとにVP8Lの14 modeをmodulo-256残差から評価し，必要なpredictor subimageとしてmode mapを符号化する。Subtract Greenは付随dataを持たず，各pixelについて`R=(R-G) mod 256`，`B=(B-G) mod 256`へ変換する。無変換 / Predictor / Subtract Green / Subtract Green→Predictorの4候補を実際に符号化し，最小のVP8L payloadだけを採用する。併用時はbitstreamにもSubtract Green→Predictorの順で記録し，decoder側ではPredictorの逆変換後にGをR/Bへ加算する。color cacheは仕様のARGB乗算hash `(0x1e35a7bd * color) >> (32 - 4)` を使い，literal / backward reference / cache codeの別を問わず復元された全pixelをscan-line順に挿入する。短いmatch（32 pixel以下）では1 pixel lazy matchingを行い，遅延側だけでなくgreedy側も次tokenまで先読みした到達長と実prefix bit costを比較する。distanceはVP8L仕様の1..120近傍2D mappingを優先し，該当しない距離だけscan-line距離+120の一般mappingへfallbackする。幅が小さく複数の2D codeが同じscan distanceへ写る場合は，現在のdistance prefix treeでbit costが最小のcodeを選ぶ。RGBA値はexactに保持し，PNGと同じraster optionを利用する。
+PNGは外部libraryを使わずRGBA8として生成し，既定は254 dpiなので150×100 mm canvasが1500×1000 pxになる。`DPI->d`ではmm寸法からpixel数を算出し，`ImageSize->{w,h}`ではpixel寸法を直接指定する。両者の同時指定はDomain errorである。画素寸法は，用紙の縦横を同じ倍率で拡縮し，それぞれ整数に丸めた値も指定できる。例えば既定の150×100 mmでは `ImageSize->{100,67}` が使える。正方形のPNGには，描画要求で `AspectRatio->1` を指定し，縦横の画素数を等しくする。`Antialiasing->1|2|4`はsupersampling倍率で，既定は2。`Background`は`White`または`None`のみを受理し，既定は`White`である。`Background->None`ではcanvasを透明RGBAで初期化し，白埋めを行わない。rasterizerは高解像度のpremultiplied RGBAへ描画してbox downsampleするため，透過背景でもAA境界をalpha込みで保持する。PNG encoderは各scanlineについてNone / Sub / Up / Average / Paethを比較した後，32 KiB window・最大64候補のbounded LZ77とfixed Huffman DEFLATEでIDATを生成する。`pHYs`には実効pixels/meterを記録する。現段階のraster textはPlotの数値tick labelに必要な最小built-in glyphを使い，任意font rasterizationはまだ行わない。 WebP Losslessはsimple RIFF/VP8Lで出力する。pixel単位のbounded hash-chain LZ77 backward reference，literal，16-entry color cacheに加えてadaptive Predictor TransformとSubtract Green Transformを符号化する。G/length/cache，R，B，A，distanceの5 prefix treeは実際に生成されたtoken頻度から最大15 bitのcanonical Huffman codeを構築し，tree自身のcode-length列はVP8Lの16/17/18 repeat codeと最大7 bitのcode-length treeで圧縮する。Predictorは16×16 blockごとにVP8Lの14 modeをmodulo-256残差から評価し，必要なpredictor subimageとしてmode mapを符号化する。Subtract Greenは付随dataを持たず，各pixelについて`R=(R-G) mod 256`，`B=(B-G) mod 256`へ変換する。無変換 / Predictor / Subtract Green / Subtract Green→Predictorの4候補を実際に符号化し，最小のVP8L payloadだけを採用する。併用時はbitstreamにもSubtract Green→Predictorの順で記録し，decoder側ではPredictorの逆変換後にGをR/Bへ加算する。color cacheは仕様のARGB乗算hash `(0x1e35a7bd * color) >> (32 - 4)` を使い，literal / backward reference / cache codeの別を問わず復元された全pixelをscan-line順に挿入する。短いmatch（32 pixel以下）では1 pixel lazy matchingを行い，遅延側だけでなくgreedy側も次tokenまで先読みした到達長と実prefix bit costを比較する。distanceはVP8L仕様の1..120近傍2D mappingを優先し，該当しない距離だけscan-line距離+120の一般mappingへfallbackする。幅が小さく複数の2D codeが同じscan distanceへ写る場合は，現在のdistance prefix treeでbit costが最小のcodeを選ぶ。RGBA値はexactに保持し，PNGと同じraster optionを利用する。
 
 ---
 
@@ -3660,30 +3841,36 @@ mmCal 1.5.0では，Mathematica互換だけを目的とした大文字始まりa
 
 ## 31. 現在のsource-callable函数一覧
 
-現在のtreeでは **builtin/alias登録名292個 / sourceから呼出可能な名前272個**。内部headはsource-callable数に含めない。この一覧はregistryとの一致を回帰テストで検証し，ASCII辞書順で固定する。
+現在のtreeでは **builtin/alias登録名304個 / sourceから呼出可能な名前284個**。内部headはsource-callable数に含めない。この一覧はregistryとの一致を回帰テストで検証し，ASCII辞書順で固定する。
 
 ```text
-Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out, ParametricPlot, Plot, RtoD, RtoG,
-Rule, Show, Si, UnDef, abs, accuracy, acos, acosh, angleMode, arg, arrayRank, asin, asinh, at, atan, atan2,
-atanh, ave, beta, betaln, binom, bitand, bitcount, bitget, bitlength, bitnot, bitor, bitshiftl, bitshiftr,
-bitxor, cases, cbrt, ceil, characteristicPolynomial, choice, cis, clamp, collect, cols, comb, conditionNumber, conj,
-conjugateTranspose, convolve, corr, corrspearman, cos, cosc, cosh, cot, coth, cov, cross, csc, csch, csgn,
-curl, cv, det, dft, diag, diff, digamma, dimensions, directionalDerivative, distance, divergence, dot,
-eigensystem, eigenvalues, eigenvectors, element, ellipticE, ellipticF, ellipticPi, erf, erfc, exp, expand,
-expc, explain, expm1, fact, factor, factorint, fallingfact, fft, fib, floor, fma, frac, fract, fresnelc,
-fresnels, fullSimplify, gamma, gcd, geomean, grad, gramSchmidt, groebnerBasis, harmmean, hessian,
-hypergeometric1F1, hypergeometric2F1, hypot, ibeta, identity, if, ifft, im, imag, inner, integrate, inverse,
-iqr, isprime, jacobian, kurtp, kurts, lambertw, laplacian, lcm, leastSquares, length, lgamma, li, limit,
-linearIndependentQ, ln, log, log10, log1p, log2, luDecomposition, mad, madR, madd, mag, manhattanDistance,
-map, matmul, matrixRank, max, mcols, mdet, mdiag, mean, median, mget, min, minimalPolynomial, minverse, mmul, mod, mode, mrank,
-mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normalize, nullSpace, orthogonalQ,
-orthonormalQ, outer, percentile, percentrank, perm, plot, polar, polylog, polynomialReduce, pow, precision,
-prevprime, prod, proj, projection, pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed,
-randint, randn, range, rank, rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem,
-reshape, residue, risingfact, rms, root, round, rows, rref, sec, sech, series, seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
-singularValueDecomposition, sinh, sinhc, skew, solutionValues, solve, solveLinear, sqrt, stddev, stddevs, stderr, sum, svd,
-table, tan, tanc, tanh, tanhc, toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var,
-vars, vectorAngle, winsor, winsorR, zeros, zeta, zscore
+Ci, Clear, D, Defs, DtoG, DtoR, Ei, Exit, Export, GtoD, GtoR, In, ListPlot, N, Out,
+ParametricPlot, Plot, RtoD, RtoG, Rule, Show, Si, UnDef, abs, accuracy, acos, acosh, angleMode,
+arcLength, areaBetween, arg, arrayRank, asin, asinh, at, atan, atan2, atanh, ave, beta, betaln,
+binom, bitand, bitcount, bitget, bitlength, bitnot, bitor, bitshiftl, bitshiftr, bitxor, cases,
+cbrt, ceil, characteristicPolynomial, choice, cis, clamp, collect, cols, comb, conditionNumber,
+conj, conjugateTranspose, convolve, corr, corrspearman, cos, cosc, cosh, cot, coth, cov, cross,
+csc, csch, csgn, curl, cv, det, dft, diag, diff, digamma, dimensions, directionalDerivative,
+distance, divergence, dot, eigensystem, eigenvalues, eigenvectors, element, ellipticE,
+ellipticF, ellipticPi, erf, erfc, exp, expand, expc, explain, expm1, fact, factor, factorint,
+fallingfact, fft, fib, floor, fma, frac, fract, fresnelc, fresnels, fullSimplify, gamma, gcd,
+geomean, grad, gramSchmidt, groebnerBasis, harmmean, hessian, hypergeometric1F1,
+hypergeometric2F1, hypot, ibeta, identity, if, ifft, im, imag, implicitD, inner, inputForm, integralBounds,
+integrate, inverse, inverseD, iqr, isprime, jacobian, kurtp, kurts, lambertw, laplacian, lcm,
+leastSquares, length, lgamma, li, limit, linearIndependentQ, ln, log, log10, log1p, log2,
+luDecomposition, mad, madR, madd, mag, manhattanDistance, map, matmul, matrixRank, max, mcols,
+mdet, mdiag, mean, median, mget, min, minimalPolynomial, minverse, mmul, mod, mode, mrank,
+mrows, mtrace, mtranspose, nextpow2, nextprime, nintegrate, norm, normal, normalize, nullSpace,
+orthogonalQ, orthonormalQ, outer, parametricD, percentile, percentrank, perm, plot, polar,
+polylog, polynomialReduce, pow, precision, prevprime, prod, proj, projection, prove,
+pseudoInverse, qrDecomposition, quantile, quotient, rand, randSeed, randint, randn, range, rank,
+rationalize, re, real, rect, reflectAxis, reflectNormal, rejection, rem, reshape, residue,
+revolutionVolume, risingfact, rms, root, round, rows, rref, sec, sech, series,
+seriesCoefficient, seriesCoefficients, seriesTerms, sign, simplify, sin, sinc,
+singularValueDecomposition, sinh, sinhc, skew, smoothQ, solutionSet, solutionValues, solve, solveLinear,
+sqrt, stddev, stddevs, stderr, sum, surfaceOfRevolution, svd, table, tan, tanc, tanh, tanhc,
+toNormal, totient, trace, transpose, trigamma, trimmean, trunc, unit, var, vars, vectorAngle,
+winsor, winsorR, zeros, zeta, zscore
 ```
 
 ---
@@ -3783,9 +3970,9 @@ exact/certifiedはCPUのnative doubleより大幅に重い。
 CLIはKernelの数学状態とfrontendの表示状態を分離する。起動時には次のオプションを指定できる。
 
 ```text
-mmCal --fix 16 --angle deg
-mmCal --angle rad
-mmCal --angle grad --fix 8
+mmCal --fix 16 --angle Deg
+mmCal --angle Rad
+mmCal --angle Grad --fix 8
 mmCal --layout multi
 mmCal --eval "expand[(x+1)^3]"
 mmCal --batch < expressions.txt
@@ -3793,7 +3980,7 @@ mmCal --version
 ```
 
 - `--fix n`: 起動時の小数表示桁数上限。内部値は変更せず，末尾の不要な0は省略する
-- `--angle deg|rad|grad`: 起動時の既定角度
+- `--angle Deg|Rad|Grad`: 起動時の既定角度
 - `--layout auto|single|multi`: 通常REPLだけの出力組版。非対話modeとは併用できない
 - `--eval expr`: 1式だけを非対話評価する
 - `--batch`: 標準入力を1行1式として同じsessionで非対話評価する。
@@ -3801,6 +3988,8 @@ mmCal --version
 - `--help`, `-h`: 使用法を表示
 
 `--layout`は対話表示専用であり，`--eval` / `--batch`との同時指定は引数errorになる。既定`auto`はTTYでは端末幅と式構造からArray/List/`cases`/解集合の改行を選び，pipe/redirect時はcanonical 1行表示へ退避する。`single`は常に1行，`multi`は対象構造を複数行へ展開する。KernelのExpr，履歴，`formatExpr()`のcanonical表現は変更しない。
+
+ファイルとパイプからの入力は UTF-8 であり，先頭の BOM を受け付ける。Windows ではコマンドラインの式とコンソール入力の双方で Unicode を使用できる。非対話モードで `:fix` の引数が不正な場合は標準エラー出力に使用法を示し，終了コードを 2 とする。
 
 非対話modeはbanner，prompt，`Out[...]` label，終了挨拶を出さない。成功値だけをstdout，Warning / Errorをstderrへ出す。終了codeは成功`0`，引数error`2`，`SyntaxError` / `ResourceLimitError`は`3`，評価errorは`4`，`InternalError`は`5`である。batchは行単位error後も続行し，最大codeをprocessの終了codeとする。`--eval`と`--batch`は同時指定できない。
 
@@ -3813,8 +4002,9 @@ In [1]> 1/3
 Out[1]> 1/3
 ```
 
-- 1行ごとにparse/evaluate
-- promptは`In [n]>` / `Out[n]>`で固定し，余分な空白を入れない
+- 対話入力では，括弧 `() [] {}` や文字列の引用符が閉じるまで `...>` で続きを受け付ける。閉じたところで式全体が履歴の1件になる。途中の入力を破棄するには，続きの行で `:cancel` を入力する。Windows コンソールでは Ctrl+C でも取り消せる。
+- `1 000` は積，`50%` は直前の出力の50倍として解釈される。対話入力ではこれらの書き方に案内が出る。千は `1000`，百分率の50%は `50/100` と入力する。
+- `--batch` は物理行ごとに処理する。エラーには空行を含めて数えた標準入力の行番号が付く。
 - 数学函数としての終了は`Exit[]`。CLI互換commandとして`:quit` / `:exit`も受け付ける。裸の`exit` / `quit`は特別扱いしない
 - `Clear[]`: user definitionsと全履歴を消し，次の入力番号を1へ戻す
 - `Defs[]`, `UnDef[...]`: user definitionsの確認・削除
@@ -3853,6 +4043,8 @@ Out[2]> 1/3
 ```
 
 `:fix n`は小数点以下最大`n`桁へ丸める**表示だけ**を変更する。末尾の不要な0は省略するため，例えば`:fix 5`で`31/10`は`3.1`と表示する。保存されるExpr，`Out[n]`，`precision/accuracy`の意味論は変更しない。exact値をMachine/doubleへ変換する機能ではない。`n`は現在0..1000。`:fix`のみなら現在の表示modeを表示する。
+
+厳密値をコピーするときは `inputForm[q]` と入力する。この入力の表示だけ固定桁丸めを解除する。例えば `:fix 2` でも `q:=1/1000000` の後の `inputForm[q]` は `1/1000000` と表示される。
 
 数値としてcertifyできる式全体は表示時だけ近似する。自由変数を含むsymbolic expressionはexact表記を維持する。
 

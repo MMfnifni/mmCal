@@ -22,8 +22,8 @@ public:
     [[nodiscard]] constexpr AngleUnit defaultUnit() const noexcept { return defaultUnit_; }
     void setDefaultUnit(AngleUnit unit) noexcept { defaultUnit_ = unit; }
 
-    // 入力互換のため大文字・小文字の短縮名を受け付ける。
-    // 出力時はDeg / Rad / Gradへ正規化する。
+    // 単位名はDeg / Rad / Gradだけを受け付ける。
+    // 小文字の名前は通常の数式記号として使えるよう単位と区別する。
     [[nodiscard]] static std::optional<AngleUnit> parseUnit(std::string_view name) noexcept;
     [[nodiscard]] static std::string_view canonicalName(AngleUnit unit) noexcept;
 

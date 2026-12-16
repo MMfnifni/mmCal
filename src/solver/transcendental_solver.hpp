@@ -30,7 +30,8 @@ namespace mmcal::solver {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions = {});
+    const mathematics::AssumptionSet& assumptions = {},
+    const expression::Expr* parameterScope = nullptr);
 
 // Complex上のbranch-aware transcendental inversion。Exp / Sin / Cos / Tanに加え，
 // Sinh / Cosh / Tanhの虚周期解族，u Exp[u]==aのLambert W全整数branchを扱う。
@@ -41,7 +42,8 @@ namespace mmcal::solver {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions = {});
+    const mathematics::AssumptionSet& assumptions = {},
+    const expression::Expr* parameterScope = nullptr);
 
 // 実指数方程式を分類する。正の定数baseの対数反転，
 // affine exponential == affine，boundedなx^x constant target，a^x==x^2をLambert Wへ落とす。
@@ -61,6 +63,7 @@ namespace mmcal::solver {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions = {});
+    const mathematics::AssumptionSet& assumptions = {},
+    const expression::Expr* parameterScope = nullptr);
 
 } // namespace mmcal::solver

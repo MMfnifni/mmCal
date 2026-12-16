@@ -1,4 +1,4 @@
-// トークン化の回帰テスト
+// Regression tests for lexer.
 #include "lexer_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -109,6 +109,13 @@ void runLexerTests(TestRunner& tests) {
     tests.expectThrows<error::CalcError>(
         [] { static_cast<void>(syntax::Lexer{"1e+"}.tokenize()); },
         "lexer rejects missing exponent digits");
+    tests.expect(tokenKinds("2E+x") == std::vector<TokenKind>{
+        TokenKind::Number, TokenKind::Identifier, TokenKind::Plus, TokenKind::Identifier, TokenKind::End},
+        "an implicit product with E before a symbolic sum is not scientific notation");
+    for (const auto literal : {"0b11.01", "0o7.1", "0x3.5"})
+        tests.expectThrows<error::CalcError>(
+            [literal] { static_cast<void>(syntax::Lexer{literal}.tokenize()); },
+            "a prefixed integer cannot silently multiply an adjacent decimal fraction");
     tests.expectThrows<error::CalcError>(
         [] { static_cast<void>(syntax::Lexer{"1.2.3"}.tokenize()); },
         "lexer rejects multiple decimal points");

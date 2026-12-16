@@ -1,4 +1,4 @@
-// SeriesData / series / normal の回帰テスト
+// Regression tests for series.
 #include "series_tests.hpp"
 #include "symbolic/series.hpp"
 #include "error/error_message.hpp"
@@ -21,6 +21,60 @@ namespace {
 
 void runSeriesTests(TestRunner& tests) {
     kernel::KernelSession session;
+
+    for (const std::string source : {"series[x^2,{x,-Infinity,3}]", "series[x,{x,Indeterminate,2}]",
+            "series[x,{x,ComplexInfinity,2}]", "series[x,{x,1+Infinity,2}]"}) {
+        tests.expect(eval(session, source).starts_with("series["),
+            "Series: an unsupported nonfinite center cannot be a Taylor shift: " + source);
+        tests.expect(!session.diagnostics().empty(), "Series: unsupported center has a diagnostic");
+    }
+    tests.expectThrows<error::CalcError>([&] {
+        static_cast<void>(session.evaluate("normal[seriesData[x,-Infinity,{1},1,2,1]]"));
+    }, "Series: reject an unsupported nonfinite center in explicit series data");
+
+    for (const std::string source:{"series[2^x/x^20,{x,Infinity,6}]","series[x^20*exp[1/x],{x,0,3}]","series[x^20*sin[1/x],{x,0,3}]","series[x^20*gamma[1/x],{x,0,3}]"}) {
+        tests.expect(eval(session,source).starts_with("series["),"Series: a high-order factor cannot erase an unproved singular germ: "+source);
+        tests.expect(!session.diagnostics().empty(),"Series: unsupported singular product has a diagnostic");
+    }
+    tests.expectEqual(eval(session,"seriesCoefficients[series[x^20*exp[sin[x]-x],{x,0,3}]]"),std::string{"{0, 0, 0, 0}"},"Series: proved analytic cancellation still permits truncated zero coefficients");
+
+
+    tests.expectEqual(eval(session,"seriesCoefficients[series[cases[sin[x]/x if x!=0;1 if x==0],{x,0,2}]]"),
+        std::string{"{1, 0, -1/6}"},"Series: the common removable-boundary jet retains the quadratic coefficient");
+    tests.expectEqual(eval(session,"seriesCoefficients[series[abs[x]^3,{x,0,2},element[x,Real]]]"),
+        std::string{"{0, 0, 0}"},"Series: a finite C2 absolute cube jet does not claim analyticity");
+    tests.expectEqual(eval(session,"seriesCoefficients[series[cases[x^2 if x>=0;-x^2 if x<0],{x,0,1}]]"),
+        std::string{"{0, 0}"},"Series: a C1 join supplies exactly the requested finite jet");
+    for (const std::string source : {
+        "series[abs[x],{x,0,1},element[x,Real]]",
+        "series[abs[x],{x,1,2}]",
+        "series[abs[x]^3,{x,0,3},element[x,Real]]",
+        "series[cases[x^2 if x>=0;-x^2 if x<0],{x,0,2}]",
+        "series[cases[sin[x]/x if x!=0;2 if x==0],{x,0,0}]",
+        "series[cases[x^2 if x!=0],{x,0,0}]"})
+        tests.expect(eval(session,source).find("series[")==0,
+            "Series: unsupported or unmatched join stays held: " + source);
+    tests.expectEqual(eval(session, "series[(exp[x]-1)/x,{x,0,1}]"),
+        std::string{"seriesData[x, 0, {1, 1/2}, 0, 2, 1]"},
+        "Series: an unknown numerator valuation retains the quotient's linear coefficient");
+    tests.expectEqual(eval(session, "series[(exp[x]-1-x-x^2/2)/x^3,{x,0,1}]"),
+        std::string{"seriesData[x, 0, {1/6, 1/24}, 0, 2, 1]"},
+        "Series: cancellation is expanded through the denominator's zero order");
+    tests.expectEqual(eval(session, "series[(sin[x]-x)/x^3,{x,0,4}]"),
+        std::string{"seriesData[x, 0, {-1/6, 0, 1/120, 0, -1/5040}, 0, 5, 1]"},
+        "Series: a removable quotient does not zero-fill uncomputed coefficients");
+    tests.expectEqual(eval(session, "series[(exp[x]-1)/x^3,{x,0,1}]"),
+        std::string{"seriesData[x, 0, {1, 1/2, 1/6, 1/24}, -2, 2, 1]"},
+        "Series: a numerator cancellation still retains genuine negative powers");
+    tests.expectEqual(eval(session, "series[(exp[x-2]-1)/(x-2),{x,2,1}]"),
+        std::string{"seriesData[x, 2, {1, 1/2}, 0, 2, 1]"},
+        "Series: cancellation order is measured at the requested center");
+    tests.expectEqual(eval(session, "series[(exp[x]-1)^2/x^2,{x,0,2}]"),
+        std::string{"seriesData[x, 0, {1, 1, 7/12}, 0, 3, 1]"},
+        "Series: valuation lower bounds preserve terms in products with cancellation");
+    tests.expectEqual(eval(session, "series[x^2*(x*cos[x]-sin[x])/x^5,{x,0,2}]"),
+        std::string{"seriesData[x, 0, {-1/3, 0, 1/30}, 0, 3, 1]"},
+        "Series: multiplying a cancelled factor does not truncate its quotient jet");
 
     tests.expectEqual(
         eval(session, "series[x,{x,0,3}]"),

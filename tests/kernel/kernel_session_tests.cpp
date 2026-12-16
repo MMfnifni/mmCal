@@ -1,4 +1,4 @@
-// 定義・履歴・角度・診断を持つセッションの回帰テスト
+// Regression tests for kernel session.
 #include "kernel_session_tests.hpp"
 #include "../../version.h"
 
@@ -9,11 +9,13 @@
 #include "formatting/expr_formatter.hpp"
 #include "kernel/kernel_session.hpp"
 #include "test_framework.hpp"
+#include "test_working_directory.hpp"
 
 #include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -23,6 +25,13 @@
 
 namespace mmcal::tests {
 namespace {
+
+[[nodiscard]] std::string readFile(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("Could not read the expected test output");
+    return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+}
 
 [[nodiscard]] std::string evaluateAndFormat(
     kernel::KernelSession& session,
@@ -61,6 +70,78 @@ namespace {
 } // namespace
 
 void runKernelSessionTests(TestRunner& tests) {
+    const TestWorkingDirectory workspace{tests};
+    {
+        kernel::KernelSession smoothSession;
+        const auto check = [&](std::string_view source, std::string_view expected) {
+            tests.expectEqual(evaluateAndFormat(smoothSession,source),std::string{expected},
+                "SmoothQ: " + std::string{source});
+            tests.expect(smoothSession.diagnostics().empty(),"SmoothQ emits no speculative failure warning");
+        };
+        check("smoothQ[x^3+sin[x],{x,-2,2},2]","True");
+        check("smoothQ[abs[x],{x,0},0]","True");
+        check("smoothQ[abs[x^2+1],{x,-2,2},2]","True");
+        check("smoothQ[abs[sin[x]]^2,{x,-2,2},2]","True");
+        check("smoothQ[abs[1/x],{x,0},0]","False");
+        check("smoothQ[abs[1/x]^3,{x,0},0]","False");
+        check("smoothQ[abs[x],{x,0},1]","False");
+        check("smoothQ[abs[x]^3,{x,0},2]","True");
+        check("smoothQ[abs[x]^3,{x,-2,2},2]","True");
+        check("smoothQ[abs[x],{x,0,1},2]","True");
+        check("smoothQ[abs[x],{x,-1,0},2]","True");
+        check("smoothQ[abs[x],{x,-1,1},1]","False");
+        check("smoothQ[1/x,{x,0},0]","False");
+        check("smoothQ[x/x,{x,0},0]","False");
+        check("smoothQ[1/(x^2+1),{x,-2,2},2]","True");
+        check("smoothQ[1/(x^2-2),{x,-2,2},0]","False");
+        check("smoothQ[1/(x^2-2),{x,-1,1},2]","True");
+        check("smoothQ[log[x],{x,1,2},2]","True");
+        check("smoothQ[log[x],{x,0},0]","False");
+        check("smoothQ[sqrt[x],{x,0,1},0]","True");
+        check("smoothQ[sqrt[x],{x,0,1},1]","False");
+        check("smoothQ[sqrt[x^2],{x,0},1]","False");
+        check("smoothQ[sqrt[x^2],{x,0,1},2]","True");
+        check("smoothQ[sqrt[x^2],{x,-1,0},2]","True");
+        check("smoothQ[sqrt[x^4],{x,0},2]","True");
+        check("smoothQ[x^(3/2),{x,0},1]","True");
+        check("smoothQ[x^(3/2),{x,0},2]","False");
+        check("smoothQ[cbrt[x^3],{x,0},2]","True");
+        check("smoothQ[cbrt[x^3],{x,-1,1},2]","True");
+        check("smoothQ[sqrt[x],{x,1,2},1+1]","True");
+        check("smoothQ[cases[sin[x]/x if x!=0;1 if x==0],{x,0},2]","True");
+        check("smoothQ[cases[sin[x]/x if x!=0;1 if x==0],{x,-1,1},2]","True");
+        check("smoothQ[cases[sin[x]/x if x!=0;2 if x==0],{x,0},0]","False");
+        check("smoothQ[cases[x^2 if x!=0],{x,0},0]","False");
+        check("smoothQ[cases[x^2 if x>=0;-x^2 if x<0],{x,0},1]","True");
+        check("smoothQ[cases[x^2 if x>=0;-x^2 if x<0],{x,0},2]","False");
+        check("smoothQ[cases[1 if x>=0;0 if x<0],{x,0},0]","False");
+        check("smoothQ[cases[1 if x>=0;0 if x<0],{x,0,1},2]","True");
+        check("smoothQ[cases[f[x] if x<0;x^2 if x>=0],{x,1,2},2]","True");
+        check("smoothQ[{x^2,abs[x]},{x,0},1]","False");
+        check("smoothQ[{},{x,-1,1},2]","True");
+        check("smoothQ[log[a]+x,{x,0},2,a>0]","True");
+        check("smoothQ[cases[log[a]+x if x<=0;log[a]+x if x>0],{x,0},2,a>0]","True");
+        check("smoothQ[cases[x/a if x<=0;x/a if x>0],{x,0},2,a!=0]","True");
+        check("smoothQ[cases[a*x if x<=0;b*x if x>0],{x,0},1,a==b]","True");
+        for (const std::string source : {
+            "smoothQ[f[x],{x,0},1]",
+            "smoothQ[cases[exp[-1/x^2] if x!=0;0 if x==0],{x,0},1]",
+            "smoothQ[cases[sin[1/x] if x!=0;0 if x==0],{x,0},0]",
+            "smoothQ[cases[a*x if x<=0;b*x if x>0],{x,0},1]",
+            "smoothQ[log[a]+x,{x,0},1]",
+            "smoothQ[abs[x],{x,0},1,x==0]"}) {
+            if (source=="smoothQ[abs[x],{x,0},1,x==0]") {check(source,"False");continue;}
+            tests.expect(evaluateAndFormat(smoothSession,source).find("smoothQ[")==0,
+                "SmoothQ keeps Unknown separate from False: " + source);
+            tests.expect(smoothSession.diagnostics().empty(),"SmoothQ Unknown is a normal result");
+        }
+        static_cast<void>(smoothSession.evaluate("x:=9"));
+        check("smoothQ[abs[x],{x,0},1]","False");
+        check("smoothQ[abs[x],{x,0},1,x==0]","False");
+        check("smoothQ[x^2,{x,0,1},2]","True");
+        tests.expect(evaluateError(smoothSession,"smoothQ[x,{x,0},3]").type()==error::CalcErrorType::Domain,
+            "SmoothQ does not interpret finite support as arbitrary order support");
+    }
     {
         const std::array<std::string_view, 2> arguments{"--eval", "1+2"};
         const cli::StartupOptions options = cli::parseStartupOptions(arguments);
@@ -177,21 +258,16 @@ void runKernelSessionTests(TestRunner& tests) {
     {
         kernel::KernelSession plotSession;
         const std::filesystem::path path{"mmcal_plot_export_test.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[Plot[sin[x],{x,-Pi,Pi}],\"mmcal_plot_export_test.svg\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_export_test.svg\""
                 && svg.find("width=\"150mm\" height=\"100mm\"") != std::string::npos
                 && svg.find("data-mmcal-kind=\"curve\"") != std::string::npos
                 && svg.find(">0</text>") == std::string::npos,
             "Plot/Export: canonical Plot syntax writes a fixed 150x100 mm SVG without origin labels");
-        std::filesystem::remove(path, ignored);
     }
 
     {
@@ -202,13 +278,6 @@ void runKernelSessionTests(TestRunner& tests) {
         const std::filesystem::path whitePath{"mmcal_plot_white_png_test.png"};
         const std::filesystem::path webpPath{"mmcal_plot_export_test.webp"};
         const std::filesystem::path explicitWebpPath{"mmcal_plot_explicit_webp_test.dat.webp"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
-        std::filesystem::remove(explicitPath, ignored);
-        std::filesystem::remove(transparentPath, ignored);
-        std::filesystem::remove(whitePath, ignored);
-        std::filesystem::remove(webpPath, ignored);
-        std::filesystem::remove(explicitWebpPath, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[Plot[sin[x],{x,-Pi,Pi}],\"mmcal_plot_export_test.png\",ImageSize->{750,500},Antialiasing->4]");
@@ -227,9 +296,7 @@ void runKernelSessionTests(TestRunner& tests) {
         const std::string explicitWebpExported = evaluateAndFormat(
             plotSession,
             "Export[Plot[x^2,{x,-2,2}],\"mmcal_plot_explicit_webp_test.dat\",\"WEBP\",ImageSize->{150,100}]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string png{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string png = readFile(path);
         const auto byte = [&](std::size_t offset) {
             return static_cast<unsigned char>(png[offset]);
         };
@@ -245,9 +312,7 @@ void runKernelSessionTests(TestRunner& tests) {
                 | (static_cast<std::uint32_t>(byte(22)) << 8u)
                 | static_cast<std::uint32_t>(byte(23))
             : 0u;
-        std::ifstream webpInput(webpPath, std::ios::binary);
-        const std::string webp{
-            std::istreambuf_iterator<char>{webpInput}, std::istreambuf_iterator<char>{}};
+        const std::string webp = readFile(webpPath);
         std::uint32_t webpWidth = 0;
         std::uint32_t webpHeight = 0;
         if (webp.size() >= 25 && webp.compare(0, 4, "RIFF", 4) == 0
@@ -265,6 +330,9 @@ void runKernelSessionTests(TestRunner& tests) {
                 && explicitExported == "\"mmcal_plot_explicit_png_test.dat.png\""
                 && transparentExported == "\"mmcal_plot_transparent_png_test.png\""
                 && whiteExported == "\"mmcal_plot_white_png_test.png\""
+                && std::filesystem::is_regular_file(explicitPath)
+                && std::filesystem::is_regular_file(transparentPath)
+                && std::filesystem::is_regular_file(whitePath)
                 && png.size() > 64
                 && png.compare(0, 8, "\x89PNG\r\n\x1a\n", 8) == 0
                 && width == 750 && height == 500
@@ -274,6 +342,7 @@ void runKernelSessionTests(TestRunner& tests) {
         tests.expect(
             webpExported == "\"mmcal_plot_export_test.webp\""
                 && explicitWebpExported == "\"mmcal_plot_explicit_webp_test.dat.webp\""
+                && std::filesystem::is_regular_file(explicitWebpPath)
                 && webpWidth == 300 && webpHeight == 200,
             "Plot/Export WEBP: extension inference, explicit format, raster options, and LZ77 VP8L are wired through Export");
         tests.expect(
@@ -290,14 +359,6 @@ void runKernelSessionTests(TestRunner& tests) {
                     "Export[Plot[x,{x,-1,1}],\"bad.svg\",Background->None]").type()
                     == error::CalcErrorType::Domain,
             "Plot/Export PNG: conflicting raster options, invalid option values, and raster options on vector formats are rejected");
-        std::filesystem::remove(path, ignored);
-        std::filesystem::remove(explicitPath, ignored);
-        std::filesystem::remove(transparentPath, ignored);
-        std::filesystem::remove(whitePath, ignored);
-        std::filesystem::remove(webpPath, ignored);
-        std::filesystem::remove(explicitWebpPath, ignored);
-        std::filesystem::remove("bad.png", ignored);
-        std::filesystem::remove("bad.svg", ignored);
     }
 
     {
@@ -310,15 +371,6 @@ void runKernelSessionTests(TestRunner& tests) {
         const std::filesystem::path points100Path{"mmcal_plot_options_points_100.svg"};
         const std::filesystem::path points200Path{"mmcal_plot_options_points_200.svg"};
         const std::filesystem::path pointsShowPath{"mmcal_plot_options_points_show.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(squarePath, ignored);
-        std::filesystem::remove(halfPath, ignored);
-        std::filesystem::remove(rangePath, ignored);
-        std::filesystem::remove(ticksTruePath, ignored);
-        std::filesystem::remove(ticksFalsePath, ignored);
-        std::filesystem::remove(points100Path, ignored);
-        std::filesystem::remove(points200Path, ignored);
-        std::filesystem::remove(pointsShowPath, ignored);
 
         static_cast<void>(plotSession.evaluate("PlotRange:=99"));
         static_cast<void>(plotSession.evaluate("AspectRatio:=99"));
@@ -349,11 +401,6 @@ void runKernelSessionTests(TestRunner& tests) {
             plotSession,
             "Export[Show[Plot[sin[x],{x,-Pi,Pi},PlotPoints->100],Plot[cos[x],{x,-Pi,Pi},PlotPoints->200]],\"mmcal_plot_options_points_show.svg\"]"));
 
-        const auto readFile = [](const std::filesystem::path& path) {
-            std::ifstream input(path, std::ios::binary);
-            return std::string{
-                std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
-        };
         const std::string square = readFile(squarePath);
         const std::string half = readFile(halfPath);
         const std::string ranged = readFile(rangePath);
@@ -430,17 +477,6 @@ void runKernelSessionTests(TestRunner& tests) {
                     == error::CalcErrorType::Domain,
             "Plot options: Show consumers preserve conflicting explicit Ticks as a domain error");
 
-        std::filesystem::remove(squarePath, ignored);
-        std::filesystem::remove(halfPath, ignored);
-        std::filesystem::remove(rangePath, ignored);
-        std::filesystem::remove(ticksTruePath, ignored);
-        std::filesystem::remove(ticksFalsePath, ignored);
-        std::filesystem::remove(points100Path, ignored);
-        std::filesystem::remove(points200Path, ignored);
-        std::filesystem::remove(pointsShowPath, ignored);
-        std::filesystem::remove("mmcal_plot_invalid_ratio.svg", ignored);
-        std::filesystem::remove("mmcal_plot_invalid_range.svg", ignored);
-        std::filesystem::remove("mmcal_plot_invalid_ticks_show.svg", ignored);
     }
 
     {
@@ -456,18 +492,6 @@ void runKernelSessionTests(TestRunner& tests) {
         const std::filesystem::path cubicPath{"mmcal_parametric_cubic.svg"};
         const std::filesystem::path ellipseEpsPath{"mmcal_parametric_ellipse.eps"};
         const std::filesystem::path ellipsePdfPath{"mmcal_parametric_ellipse.pdf"};
-        std::error_code ignored;
-        std::filesystem::remove(circlePath, ignored);
-        std::filesystem::remove(multiPath, ignored);
-        std::filesystem::remove(domainPath, ignored);
-        std::filesystem::remove(optionsPath, ignored);
-        std::filesystem::remove(ellipsePath, ignored);
-        std::filesystem::remove(harmonicPath, ignored);
-        std::filesystem::remove(partialCirclePath, ignored);
-        std::filesystem::remove(quadraticPath, ignored);
-        std::filesystem::remove(cubicPath, ignored);
-        std::filesystem::remove(ellipseEpsPath, ignored);
-        std::filesystem::remove(ellipsePdfPath, ignored);
 
         const std::string held = evaluateAndFormat(
             plotSession, "ParametricPlot[{cos[u],sin[u]},{u,0,2Pi}]");
@@ -511,11 +535,6 @@ void runKernelSessionTests(TestRunner& tests) {
             plotSession,
             "Export[ParametricPlot[{3+2cos[u]+sin[u],-1+4cos[u]-2sin[u]},{u,0,2Pi}],\"mmcal_parametric_ellipse.pdf\"]"));
 
-        const auto readFile = [](const std::filesystem::path& path) {
-            std::ifstream input(path, std::ios::binary);
-            return std::string{
-                std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
-        };
         const std::string circle = readFile(circlePath);
         const std::string multi = readFile(multiPath);
         const std::string domain = readFile(domainPath);
@@ -599,24 +618,47 @@ void runKernelSessionTests(TestRunner& tests) {
                 == error::CalcErrorType::Domain,
             "ParametricPlot: one-dimensional PlotRange is rejected until 2D range syntax is defined");
 
-        std::filesystem::remove(circlePath, ignored);
-        std::filesystem::remove(multiPath, ignored);
-        std::filesystem::remove(domainPath, ignored);
-        std::filesystem::remove(optionsPath, ignored);
-        std::filesystem::remove(ellipsePath, ignored);
-        std::filesystem::remove(harmonicPath, ignored);
-        std::filesystem::remove(partialCirclePath, ignored);
-        std::filesystem::remove(quadraticPath, ignored);
-        std::filesystem::remove(cubicPath, ignored);
-        std::filesystem::remove(ellipseEpsPath, ignored);
-        std::filesystem::remove(ellipsePdfPath, ignored);
+    }
+
+    {
+        kernel::KernelSession session;
+        const auto svgPath = std::filesystem::path{"mmcal_plot_precision_test.svg"};
+        const auto pngPath = std::filesystem::path{"mmcal_plot_round_test.png"};
+        static_cast<void>(evaluateAndFormat(session,
+            "Export[ListPlot[{{10^20,0},{10^20+1,1}},Joined->True],\"mmcal_plot_precision_test.svg\"]"));
+        const auto translated = readFile(svgPath);
+        const std::string marker = "<circle cx=\"";
+        const auto left = translated.find(marker);
+        const auto right = left == std::string::npos ? left : translated.find(marker, left + marker.size());
+        tests.expect(right != std::string::npos
+                && std::stod(translated.substr(right + marker.size()))
+                    - std::stod(translated.substr(left + marker.size())) > 100.0
+                && translated.find(">+1e+20</text>") != std::string::npos
+                && translated.find(">0.2</text>") != std::string::npos,
+            "ListPlot: translated exact points remain distinct with unique ticks and an explicit axis offset");
+        static_cast<void>(evaluateAndFormat(session,
+            "Export[Show[Plot[x,{x,0,1}],ListPlot[{{0,0}},Ticks->False,AspectRatio->1]],"
+            "\"mmcal_plot_precision_test.svg\"]"));
+        const auto mixed = readFile(svgPath);
+        tests.expect(mixed.find("width=\"150mm\" height=\"150mm\"") != std::string::npos
+                && mixed.find("data-mmcal-kind=\"x-tick\"") == std::string::npos,
+            "Show: explicit display options on a later ListPlot apply to the combined canvas");
+        static_cast<void>(evaluateAndFormat(session,
+            "Export[Plot[x,{x,0,1}],\"mmcal_plot_round_test.png\",ImageSize->{100,67}]"));
+        const auto raster = readFile(pngPath);
+        tests.expect(raster.size() >= 24 && raster.substr(16, 8) == std::string{"\0\0\0\x64\0\0\0\x43", 8},
+            "Export: an explicit 100 by 67 raster agrees with integer rounding at 17 dpi");
+        tests.expect(evaluateError(session,
+                "Export[Plot[x,{x,0,1}],\"mmcal_plot_round_test.png\",ImageSize->{100,100}]").type()
+                    == error::CalcErrorType::Domain
+                && evaluateError(session, "Export[Plot[x,{x,0,1}],\"./\",\"SVG\"]").type()
+                    == error::CalcErrorType::Domain,
+            "Export: mismatched raster aspect and a directory-only filename report domain errors");
     }
 
     {
         kernel::KernelSession listPlotSession;
         const std::filesystem::path joinedPath{"mmcal_listplot_joined.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(joinedPath, ignored);
 
         const std::string held = evaluateAndFormat(
             listPlotSession, "ListPlot[{1,2,3,4}]");
@@ -628,9 +670,7 @@ void runKernelSessionTests(TestRunner& tests) {
             listPlotSession,
             "Export[ListPlot[{{1,2},{3,4},{5,1}},Joined->True],\"mmcal_listplot_joined.svg\"]"));
 
-        std::ifstream input(joinedPath, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(joinedPath);
         const auto countText = [](const std::string& text, std::string_view needle) {
             std::size_t count = 0;
             std::size_t position = 0;
@@ -659,20 +699,15 @@ void runKernelSessionTests(TestRunner& tests) {
                     "ListPlot[{1,2,3},PlotPoints->200]").type() == error::CalcErrorType::Domain,
             "ListPlot: three-column, ragged, and PlotPoints inputs are rejected rather than guessed");
 
-        std::filesystem::remove(joinedPath, ignored);
     }
 
     {
         kernel::KernelSession plotSession;
         const std::filesystem::path path{"mmcal_plot_export_test.eps"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[plot[x^3-x,{x,-2,2}],\"mmcal_plot_export_test.eps\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string eps{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string eps = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_export_test.eps\""
                 && eps.find("%!PS-Adobe-3.0 EPSF-3.0") == 0
@@ -681,42 +716,31 @@ void runKernelSessionTests(TestRunner& tests) {
                 && eps.find("clip\n") != std::string::npos
                 && eps.find("% mmCal-semantic: curve 1") != std::string::npos,
             "Plot/Export: .eps extension selects the EPS vector backend with physical canvas clipping");
-        std::filesystem::remove(path, ignored);
     }
 
     {
         kernel::KernelSession plotSession;
         const std::filesystem::path requestedPath{"mmcal_plot_explicit_eps_test.dat"};
         const std::filesystem::path path{"mmcal_plot_explicit_eps_test.dat.eps"};
-        std::error_code ignored;
-        std::filesystem::remove(requestedPath, ignored);
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[plot[x^2,{x,-2,2}],\"mmcal_plot_explicit_eps_test.dat\",\"EPS\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string eps{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string eps = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_explicit_eps_test.dat.eps\""
                 && !std::filesystem::exists(requestedPath)
                 && eps.find("%!PS-Adobe-3.0 EPSF-3.0") == 0
                 && eps.find("curveto") != std::string::npos,
             "Plot/Export: explicit EPS format appends its canonical extension instead of replacing an unrelated suffix");
-        std::filesystem::remove(path, ignored);
     }
 
     {
         kernel::KernelSession plotSession;
         const std::filesystem::path path{"mmcal_plot_export_test.pdf"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[plot[x^3-x,{x,-2,2}],\"mmcal_plot_export_test.pdf\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string pdf{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string pdf = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_export_test.pdf\""
                 && pdf.find("%PDF-1.4") == 0
@@ -726,65 +750,90 @@ void runKernelSessionTests(TestRunner& tests) {
                 && pdf.find("/Filter") == std::string::npos
                 && pdf.find("% mmCal-semantic: curve 1") != std::string::npos,
             "Plot/Export: .pdf extension selects the readable native PDF 1.4 vector backend");
-        std::filesystem::remove(path, ignored);
     }
 
     {
         kernel::KernelSession plotSession;
         const std::filesystem::path requestedPath{"mmcal_plot_explicit_pdf_test.svg"};
         const std::filesystem::path path{"mmcal_plot_explicit_pdf_test.svg.pdf"};
-        std::error_code ignored;
-        std::filesystem::remove(requestedPath, ignored);
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             plotSession,
             "Export[plot[sin[x],{x,-Pi,Pi}],\"mmcal_plot_explicit_pdf_test.svg\",\"PDF\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string pdf{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string pdf = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_explicit_pdf_test.svg.pdf\""
                 && !std::filesystem::exists(requestedPath)
                 && pdf.find("%PDF-1.4") == 0,
             "Plot/Export: explicit PDF appends .pdf, so an input name ending in .svg becomes .svg.pdf");
-        std::filesystem::remove(path, ignored);
     }
 
     {
         kernel::KernelSession polynomialStepPlotSession;
         const std::filesystem::path path{"mmcal_plot_floor_x2_export_test.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             polynomialStepPlotSession,
             "Export[plot[floor[x^2],{x,-Pi,Pi}],\"mmcal_plot_floor_x2_export_test.svg\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_floor_x2_export_test.svg\""
                 && svg.find("data-mmcal-kind=\"curve\"") != std::string::npos
                 && svg.find("data-mmcal-kind=\"curve-endpoint\"") != std::string::npos,
             "Plot/Export: polynomial floor levels stay within the algebraic refinement budget");
-        std::filesystem::remove(path, ignored);
+    }
+
+    {
+        kernel::KernelSession session;
+        static_cast<void>(session.evaluate("angleMode[Deg]"));
+        static_cast<void>(session.evaluate("p:=Plot[sin[x]-sin[90],{x,0,90}]"));
+        static_cast<void>(session.evaluate("q:=ParametricPlot[{t,asin[t]},{t,0,1}]"));
+        const auto cartesian = session.evaluate("toNormal[p]");
+        const auto parametric = session.evaluate("toNormal[q]");
+        static_cast<void>(session.evaluate("angleMode[Rad]"));
+        tests.expect(session.evaluate("toNormal[p]") == cartesian
+                && session.evaluate("toNormal[q]") == parametric,
+            "Stored Cartesian and parametric curves retain direct and inverse trigonometric units");
+
+        static_cast<void>(session.evaluate("r:=Plot[cos[x],{x,0,90}]"));
+        const auto together = session.evaluate("toNormal[Show[p,r,q]]");
+        static_cast<void>(session.evaluate("angleMode[Grad]"));
+        tests.expect(session.evaluate("toNormal[Show[p,r,q]]") == together
+                && evaluateAndFormat(session, "angleMode[]") == "Grad",
+            "Show samples each curve in its saved angle unit and preserves the active unit");
+
+        static_cast<void>(session.evaluate("l:=ListPlot[{{1,sin[100]},{2,0}}]"));
+        const auto savedPlot = evaluateAndFormat(session, "inputForm[p]");
+        const auto savedParametric = evaluateAndFormat(session, "inputForm[q]");
+        const auto savedComposite = evaluateAndFormat(session, "inputForm[Show[{p,r},q,l]]");
+        const auto savedArray = evaluateAndFormat(session, "inputForm[{p,q}]");
+        kernel::KernelSession fresh;
+        tests.expect(fresh.evaluate("toNormal[" + savedPlot + "]") == cartesian
+                && fresh.evaluate("toNormal[" + savedParametric + "]") == parametric
+                && fresh.evaluate("toNormal[" + savedComposite + "]") == session.evaluate("toNormal[Show[p,r,q,l]]")
+                && fresh.evaluate("toNormal[Show[" + savedArray + "]]") == session.evaluate("toNormal[Show[p,q]]")
+                && evaluateAndFormat(fresh, "inputForm[" + savedPlot + "]") == savedPlot,
+            "Pasting InputForm in a fresh session restores the original units for individual curves, arrays and mixed Show");
+        tests.expect(fresh.evaluate("toNormal[Plot[sin[x]-sin[90],{x,0,90},AngleUnit->Deg]]") == cartesian
+                && fresh.evaluate("toNormal[ListPlot[{{1,sin[100]},{2,0}},AngleUnit->Grad]]")
+                    == session.evaluate("toNormal[l]")
+                && evaluateAndFormat(fresh, "angleMode[]") == "Rad",
+            "Explicit AngleUnit applies during materialization while preserving the session default");
+        tests.expect(evaluateError(fresh, "Plot[x,{x,0,1},AngleUnit->Deg,AngleUnit->Rad]").type()
+                    == error::CalcErrorType::Domain
+                && evaluateError(fresh, "ListPlot[{1,2},AngleUnit->other]").type() == error::CalcErrorType::Type,
+            "Duplicate and invalid angle options report errors before evaluating the drawing request");
     }
 
     {
         kernel::KernelSession degreePlotSession;
         const std::filesystem::path path{"mmcal_plot_degree_export_test.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         const std::string exported = evaluateAndFormat(
             degreePlotSession,
             "Export[Show[plot[sin[x],{x,-180Deg,180Deg}]],\"mmcal_plot_degree_export_test.svg\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_degree_export_test.svg\""
                 && svg.find("data-mmcal-kind=\"curve\"") != std::string::npos,
             "Plot/Export: explicit degree endpoints render through Show without endpoint compile failure");
-        std::filesystem::remove(path, ignored);
     }
 
     {
@@ -805,36 +854,27 @@ void runKernelSessionTests(TestRunner& tests) {
     {
         kernel::KernelSession historyExportSession;
         const std::filesystem::path path{"mmcal_plot_history_export_test.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         static_cast<void>(historyExportSession.evaluate("plot[x^2,{x,-2,2}]"));
         const std::string exported = evaluateAndFormat(
             historyExportSession,
             "Export[%,\"mmcal_plot_history_export_test.svg\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(path);
         tests.expect(
             exported == "\"mmcal_plot_history_export_test.svg\""
                 && svg.find("data-mmcal-kind=\"curve\"") != std::string::npos,
             "Plot/Export: held history reference is resolved before nested argument evaluation");
-        std::filesystem::remove(path, ignored);
     }
 
     {
         kernel::KernelSession showSession;
         const std::filesystem::path path{"mmcal_plot_show_export_test.svg"};
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
         static_cast<void>(showSession.evaluate("plot[x^2,{x,-2,2}]"));
         static_cast<void>(showSession.evaluate("plot[tan[x],{x,-Pi,Pi}]"));
         const std::string shown = evaluateAndFormat(showSession, "Show[%%,%]");
         const std::string exported = evaluateAndFormat(
             showSession,
             "Export[%,\"mmcal_plot_show_export_test.svg\",\"SVG\"]");
-        std::ifstream input(path, std::ios::binary);
-        const std::string svg{
-            std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(path);
         const bool hasFirstCurve = svg.find(
             "data-mmcal-kind=\"curve\" data-mmcal-id=\"1\"") != std::string::npos;
         const bool hasSecondCurve = svg.find(
@@ -846,7 +886,6 @@ void runKernelSessionTests(TestRunner& tests) {
                 && exported == "\"mmcal_plot_show_export_test.svg\""
                 && hasFirstCurve && hasSecondCurve,
             "Show/Export: history plots combine into one exported shared view");
-        std::filesystem::remove(path, ignored);
     }
 
     {
@@ -1140,6 +1179,25 @@ void runKernelSessionTests(TestRunner& tests) {
         elementarySession, "simplify[abs[x], {x < 0, x > 0}]");
     tests.expect(contradictoryAssumptions.type() == error::CalcErrorType::Domain,
         "KernelSession: contradictory sign assumptions are rejected");
+    for (const auto* premises : {"x<1,0<x-1", "2x>4,3x<4", "3x<4,2x>4",
+             "x>=1/2,x<=1/2,x!=1/2", "x<=1/2,x!=1/2,x>=1/2",
+             "x==I,x>2", "x>2,x==I", "2x<3,x==I", "x==I,2x<3",
+             "x<y,x==I", "x==I,x<y", "x<=x,x==I", "x==I,x<=x",
+             "x in Integer,-2<x,x<-1", "-2<x,x<-1,x in Integer",
+             "x in Integer,x==Pi", "x==Pi,x in Integer",
+             "x in Rational,x==sqrt[2]", "x==sqrt[2],x in Rational",
+             "x>=-1,x<=1,x!=0,x!=1,x!=-1,x in Integer"}) {
+        const auto source = std::string{"simplify[1,{"} + premises + "}]";
+        tests.expect(evaluateError(elementarySession, source).type() == error::CalcErrorType::Domain,
+            "KernelSession: contradictory exact premises " + source);
+    }
+    for (const auto* premises : {"x<1,0>x-1", "0>x-1,x<1", "x>=1/2,x<=1/2",
+             "x in Integer,-2<x,x<=-1", "x>=-1,x<=1,x!=0,x!=1,x in Integer",
+             "x in Complex,x!=1,x==I", "x==I,1!=x,x in Complex", "x<y,y==1"}) {
+        const auto source = std::string{"simplify[1,{"} + premises + "}]";
+        tests.expectEqual(evaluateAndFormat(elementarySession, source), std::string{"1"},
+            "KernelSession: feasible exact premises " + source);
+    }
     {
         const std::string expanded = evaluateAndFormat(
             session, "expand[(8x-9)^3+(8x-3)^2+1/9]");
@@ -1257,6 +1315,25 @@ void runKernelSessionTests(TestRunner& tests) {
     tests.expectEqual(evaluateAndFormat(session, "expand[(x + y)^2]"),
         std::string{"x^2+2x y+y^2"},
         "KernelSession: polynomial output uses mathematical implicit multiplication");
+    for (const auto input : {"x1*y", "x1*sin[x]", "x+(-3I)"}) {
+        const auto value = session.evaluate(input);
+        const auto text = formatting::formatExpr(value);
+        tests.expect(text.find("+-") == std::string::npos
+            && formatting::formatExpr(session.evaluate(text)) == text,
+            "KernelSession: formatted products and imaginary terms can be reused");
+    }
+    tests.expectEqual(evaluateAndFormat(session, "D[" + evaluateAndFormat(session, "x1*y") + ",y]"),
+        std::string{"x1"}, "KernelSession: a digit-suffixed factor stays a separate symbol");
+    for (const auto coefficient : {"2Pi", "2x12"}) {
+        const auto nested = expression::Expr::call(
+            session.builtinRegistry().symbol(evaluation::BuiltinId::Multiply),
+            {session.parseExpression(coefficient), session.parseExpression("sin[z]")});
+        const auto text = formatting::formatExpr(nested);
+        tests.expectEqual(text, std::string{coefficient} + " sin[z]",
+            "KernelSession: substitution may leave a nested numeric-symbol product before a call");
+        tests.expect(session.evaluate(text) == session.evaluate(std::string{coefficient} + "*sin[z]"),
+            "KernelSession: a nested product followed by a function reparses with the same factors");
+    }
     tests.expectEqual(evaluateAndFormat(session, "factor[x^2 - y^2]"),
         std::string{"(x-y)(x+y)"},
         "KernelSession: factor handles a multivariate difference of squares");
@@ -1689,8 +1766,28 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"0.301029995663981195213738894724"},
         "KernelSession: arbitrary-base Log uses certified change-of-base evaluation");
     tests.expectEqual(evaluateAndFormat(numericalSession, "N[arg[2 + 3 I], 30]"),
-        std::string{"0.982793723247329067985710611015"},
+        std::string{"0.982793723247329067985710611015 Rad"},
         "KernelSession: certified atan2 evaluates a general principal Arg");
+    {
+        mmcal::kernel::KernelSession phases;
+        const auto check = [&](const std::string& input, const std::string& expected) {
+            tests.expectEqual(evaluateAndFormat(phases, input), expected,
+                "KernelSession: " + input);
+        };
+        check("angleMode[Deg]", "Deg");
+        check("N[sin[arg[2+3I]],8]", "0.83205029");
+        check("N[sin[2arg[2+3I]],8]", "0.92307692");
+        check("N[cos[arg[2+3I]+90 Deg],8]", "-0.83205029");
+        check("N[sin[arg[2+3I]-90],8]", "-0.55470020");
+        check("N[2arg[2+3I],8]", "1.9655874 Rad");
+        check("arg[N[2+3I,8]]", "0.98279372 Rad");
+        check("N[cis[arg[2+3I]],8]", "0.55470020+0.83205029I");
+        check("N[polar[2,arg[2+3I]],8]", "1.1094004+1.6641006I");
+        check("savedPhase:=N[arg[2+3I],14]", "0.98279372324733 Rad");
+        check("angleMode[Grad]", "Grad");
+        check("N[sin[savedPhase],8]", "0.83205029");
+        check("N[sin[savedPhase/2],8]", "0.47185793");
+    }
     tests.expectEqual(evaluateAndFormat(numericalSession, "N[log[1 + I], 30]"),
         std::string{"0.346573590279972654708616060729+0.785398163397448309615660845820I"},
         "KernelSession: N evaluates the principal complex logarithm");
@@ -1815,8 +1912,24 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"1"},
         "KernelSession: explicit Gradian is converted exactly to turns");
     tests.expectEqual(evaluateAndFormat(numericalSession, "sin[90 deg]"),
-        std::string{"1"},
-        "KernelSession: legacy lowercase angle unit remains accepted");
+        std::string{"sin[90deg]"},
+        "KernelSession: lowercase deg is an ordinary symbolic factor");
+    for (const std::string_view name : {"m", "mm", "cm", "inch", "deg", "rad", "grad"}) {
+        kernel::KernelSession unitSymbolSession;
+        const std::string symbol{name};
+        tests.expectEqual(evaluateAndFormat(unitSymbolSession, "D[3" + symbol + "^2," + symbol + "]"),
+            "6" + symbol,
+            "KernelSession: retired unit symbols work as differentiation variables");
+        if (name != "grad") {
+            static_cast<void>(evaluateAndFormat(unitSymbolSession, symbol + ":=3"));
+            tests.expectEqual(evaluateAndFormat(unitSymbolSession, "2" + symbol),
+                std::string{"6"},
+                "KernelSession: implicit multiplication respects retired unit symbol definitions");
+        }
+    }
+    tests.expectEqual(evaluateAndFormat(numericalSession, "grad[x^2+y^2,{x,y}]"),
+        std::string{"{2x, 2y}"},
+        "KernelSession: retiring the grad unit alias preserves the gradient function");
 
     tests.expectEqual(evaluateAndFormat(numericalSession, "sin[15 Deg]"),
         std::string{"(sqrt[6]-sqrt[2])/4"},
@@ -1834,7 +1947,7 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"(sqrt[2]+sqrt[6])/2"},
         "KernelSession: exact trig values combine without numerical approximation");
 
-    // 既定はRadian。明示Deg/GradだけがPiを介した角度変換を行う。
+    // Radians are the default. Only explicit Deg/Grad units convert angles through Pi.
     tests.expectEqual(evaluateAndFormat(numericalSession, "N[sin[30 Deg], 100]"),
         std::string{"0.50"},
         "KernelSession: N sees exact special-angle simplification before approximation");
@@ -1861,7 +1974,7 @@ void runKernelSessionTests(TestRunner& tests) {
         "KernelSession: bare tan argument is certified in default Radian mode");
 
 
-    // 逆数三角函数も明示角度単位のexact angle reductionを共有する。
+    // Reciprocal trigonometric functions share exact angle reduction for explicit units.
     tests.expectEqual(evaluateAndFormat(numericalSession, "cot[45 Deg]"), std::string{"1"},
         "KernelSession: cot 45 degrees is exact one");
     tests.expectEqual(evaluateAndFormat(numericalSession, "cot[90 Deg]"), std::string{"0"},
@@ -1877,7 +1990,7 @@ void runKernelSessionTests(TestRunner& tests) {
     tests.expect(evaluateError(numericalSession, "csc[0]").type() == error::CalcErrorType::Domain,
         "KernelSession: csc rejects a sine zero");
 
-    // 逆三角函数の公開値は現在のAngleSemanticsに従い、既定ではRadian。
+    // Public inverse-trigonometric values follow the current AngleSemantics, using radians by default.
     tests.expectEqual(evaluateAndFormat(numericalSession, "asin[1/2]"), std::string{"Pi/6"},
         "KernelSession: asin one half returns Pi/6 radians exactly");
     tests.expectEqual(evaluateAndFormat(numericalSession, "acos[1/2]"), std::string{"Pi/3"},
@@ -1909,14 +2022,14 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"0.58800260354756755125"},
         "KernelSession: atan2 arbitrary precision keeps quadrant-aware radian output");
 
-    // 複素逆三角函数はprincipal Log/Sqrtの枝を使う。負実軸のArgは+Pi側。
+    // Complex inverse trigonometric functions use principal Log/Sqrt branches. Arg on the negative real axis is +Pi.
     tests.expectEqual(evaluateAndFormat(numericalSession, "N[asin[2], 20]"),
         std::string{"1.5707963267948966192-1.3169578969248167086I"},
         "KernelSession: complex asin follows the principal branch");
     tests.expect(evaluateError(numericalSession, "N[atan[I],20]").type() == error::CalcErrorType::Domain,
         "KernelSession: atan detects its logarithmic singularity at I");
 
-    // 双曲線函数は角度単位を通さず、無次元入力をそのまま評価する。
+    // Hyperbolic functions evaluate dimensionless inputs without angle-unit conversion.
     tests.expectEqual(evaluateAndFormat(numericalSession, "sinh[0]"), std::string{"0"},
         "KernelSession: sinh zero is exact zero");
     tests.expectEqual(evaluateAndFormat(numericalSession, "cosh[0]"), std::string{"1"},
@@ -1966,7 +2079,7 @@ void runKernelSessionTests(TestRunner& tests) {
         std::string{"0.54930614433405484570-1.5707963267948966192I"},
         "KernelSession: complex atanh uses the principal Log boundary convention");
 
-    // 偶奇性の情報は函数ごとに重複させず，Simplifierで使用する。
+    // The Simplifier uses parity metadata instead of duplicating it in each function.
     tests.expectEqual(evaluateAndFormat(numericalSession, "cot[-x]"), std::string{"-cot[x]"},
         "KernelSession: cot oddness is simplified symbolically");
     tests.expectEqual(evaluateAndFormat(numericalSession, "sec[-x]"), std::string{"sec[x]"},
@@ -2122,7 +2235,7 @@ void runKernelSessionTests(TestRunner& tests) {
     tests.expect(std::string{recursionError.what()}.find("Cyclic function call") != std::string::npos,
         "KernelSession: cyclic function call reports a dedicated message");
 
-    // 引数が変化し続ける再帰は同値呼出し検出では止まらないため、論理深度制限で停止する。
+    // Recursion with continually changing arguments evades equal-call detection, so the logical depth limit stops it.
     static_cast<void>(functionSession.evaluate("grow[x] := grow[x + 1]"));
     functionSession.setEvaluationDepthLimit(8);
     const error::CalcError depthError = evaluateError(functionSession, "grow[1]");
@@ -2130,7 +2243,7 @@ void runKernelSessionTests(TestRunner& tests) {
         "KernelSession: changing non-terminating recursion reports the unified evaluation resource limit");
     functionSession.setEvaluationDepthLimit(1024);
 
-    // 明示的評価スタックなら、深いユーザー再帰でもC++のcall stackを消費しない。
+    // An explicit evaluation stack avoids consuming the C++ call stack during deep user recursion.
     kernel::KernelSession deepRecursionSession;
     static_cast<void>(deepRecursionSession.evaluate(
         "countdown[n] := if[n == 0, 0, countdown[n - 1]]"));
@@ -2331,8 +2444,8 @@ void runKernelSessionTests(TestRunner& tests) {
     tests.expectEqual(session.evaluationDepthLimit(), std::size_t{2048},
         "KernelSession: forwards evaluation depth limit");
 
-    // Unified EvaluationBudgetは要求ごとにfreshであり，DomainErrorや未解決結果とは
-    // 異なるResourceLimitErrorとして各subsystemを同じ分類へ収束させる。
+    // The unified EvaluationBudget is fresh for each request and classifies subsystem exhaustion consistently
+    // as ResourceLimitError, separately from DomainError and unresolved results.
     kernel::KernelSession repeatedBudgetSession;
     evaluation::EvaluationLimits repeatedLimits = repeatedBudgetSession.evaluationLimits();
     repeatedLimits.maxEvaluationSteps = 1;
@@ -2574,23 +2687,30 @@ void runKernelSessionTests(TestRunner& tests) {
     tests.expectEqual(
         evaluateAndFormat(symbolicCoreSession,
             "D[cases[x^2 if x>0;sin[x] if x<=0],x]"),
-        std::string{"cases[2x if x > 0; cos[x] if x < 0; D[cases[x^2 if x > 0; sin[x] if x <= 0], x] if x == 0]"},
+        std::string{"cases[D[cases[x^2 if x > 0; sin[x] if x <= 0], x] if x == 0; 2x if x > 0; cos[x] if x <= 0]"},
         "KernelSession: D differentiates open pieces but preserves an unresolved boundary derivative");
     tests.expectEqual(
         evaluateAndFormat(symbolicCoreSession,
             "D[cases[x^2 if x>=0;-x if x<0],x]"),
-        std::string{"cases[2x if x > 0; -1 if x < 0; D[cases[x^2 if x >= 0; -x if x < 0], x] if x == 0]"},
+        std::string{"cases[D[cases[x^2 if x >= 0; -x if x < 0], x] if x == 0; 2x if x >= 0; -1 if x < 0]"},
         "KernelSession: D does not assign a derivative at an unproved closed piecewise boundary");
     tests.expectEqual(
         evaluateAndFormat(symbolicCoreSession,
             "D[cases[x if x>0;-x if x<0;0],x]"),
-        std::string{"cases[1 if x > 0; -1 if x < 0; D[cases[x if x > 0; -x if x < 0; 0], x]]"},
+        std::string{"cases[D[cases[x if x > 0; -x if x < 0; 0], x] if x == 0; 1 if x > 0; -1 if x < 0]"},
         "KernelSession: D does not differentiate an explicit default across strict piecewise boundaries");
     tests.expectEqual(
         evaluateAndFormat(symbolicCoreSession,
             "D[cases[x^2 if x>=0;0],x]"),
-        std::string{"cases[2x if x > 0; D[cases[x^2 if x >= 0; 0], x] if x == 0; 0]"},
-        "KernelSession: D places a closed-boundary guard before an explicit default branch");
+        std::string{"cases[2x if x >= 0; 0]"},
+        "KernelSession: D proves the differentiable quadratic join with a zero default");
+    {
+        kernel::KernelSession boundarySession;
+        static_cast<void>(boundarySession.evaluate("p:=D[cases[x^2 if x>=0;0],x]"));
+        static_cast<void>(boundarySession.evaluate("x:=0"));
+        tests.expectEqual(evaluateAndFormat(boundarySession, "p"), std::string{"0"},
+            "KernelSession: the proven quadratic join has derivative zero at the boundary");
+    }
     tests.expectEqual(
         evaluateAndFormat(symbolicCoreSession, "simplify[sqrt[x^2],x>1]"),
         std::string{"x"},
@@ -2918,33 +3038,26 @@ void runKernelSessionTests(TestRunner& tests) {
 
         const std::filesystem::path svgPath{"mmcal_show_braces_export_test.svg"};
         const std::filesystem::path pdfPath{"mmcal_show_braces_export_test.pdf"};
-        std::error_code ignored;
-        std::filesystem::remove(svgPath,ignored);
-        std::filesystem::remove(pdfPath,ignored);
         static_cast<void>(showBraceSession.evaluate(
             "Export[Show[table[Plot[i*x,{x,0,1}],{i,1,3}]],\"mmcal_show_braces_export_test.svg\"]"));
-        std::ifstream svgInput(svgPath,std::ios::binary);
-        const std::string svg{std::istreambuf_iterator<char>{svgInput},std::istreambuf_iterator<char>{}};
+        const std::string svg = readFile(svgPath);
         tests.expect(svg.find("data-mmcal-id=\"1\"") != std::string::npos
             && svg.find("data-mmcal-id=\"2\"") != std::string::npos
             && svg.find("data-mmcal-id=\"3\"") != std::string::npos,
             "table to Show to SVG Export retains all three independent curves");
         static_cast<void>(showBraceSession.evaluate(
             "Export[Show[table[Plot[i*x,{x,0,1}],{i,1,2}]],\"mmcal_show_braces_export_test.pdf\"]"));
-        std::ifstream pdfInput(pdfPath,std::ios::binary);
-        const std::string pdf{std::istreambuf_iterator<char>{pdfInput},std::istreambuf_iterator<char>{}};
+        const std::string pdf = readFile(pdfPath);
         tests.expect(pdf.find("%PDF-1.4") == 0,
             "generated Show graphics reach the shared PDF Export backend");
         const auto invalidExport = evaluateError(showBraceSession,
             "Export[Show[{Plot[x,{x,0,1}],1}],\"mmcal_show_braces_export_test.svg\"]");
-        std::ifstream unchangedInput(svgPath,std::ios::binary);
-        const std::string unchanged{std::istreambuf_iterator<char>{unchangedInput},std::istreambuf_iterator<char>{}};
+        const std::string unchanged = readFile(svgPath);
         tests.expect(invalidExport.type() == error::CalcErrorType::Type && unchanged == svg,
             "invalid Show leaves cannot overwrite an existing export");
         static_cast<void>(showBraceSession.evaluate(
             "Export[Show[{ListPlot[{{0,1},{1,2}},AspectRatio->1,Ticks->False],ParametricPlot[{t,2t},{t,0,1}],Plot[3x,{x,0,1}],ListPlot[{{2,3},{3,4}}]}],\"mmcal_show_braces_export_test.svg\"]"));
-        std::ifstream mixedInput(svgPath, std::ios::binary);
-        const std::string mixedSvg{std::istreambuf_iterator<char>{mixedInput},std::istreambuf_iterator<char>{}};
+        const std::string mixedSvg = readFile(svgPath);
         const auto firstCurve = mixedSvg.find("data-mmcal-kind=\"point\" data-mmcal-id=\"1\"");
         const auto secondCurve = mixedSvg.find("data-mmcal-kind=\"curve\" data-mmcal-id=\"2\"");
         const auto thirdCurve = mixedSvg.find("data-mmcal-kind=\"curve\" data-mmcal-id=\"3\"");
@@ -2958,12 +3071,9 @@ void runKernelSessionTests(TestRunner& tests) {
             "mixed Show export inherits the first ListPlot viewport and disabled ticks");
         static_cast<void>(showBraceSession.evaluate(
             "Export[Show[table[ParametricPlot[{t,i*t^2},{t,0,1}],{i,1,2}]],\"mmcal_show_braces_export_test.pdf\"]"));
-        std::ifstream parametricInput(pdfPath,std::ios::binary);
-        const std::string parametricPdf{std::istreambuf_iterator<char>{parametricInput},std::istreambuf_iterator<char>{}};
+        const std::string parametricPdf = readFile(pdfPath);
         tests.expect(parametricPdf.find("%PDF-1.4") == 0,
             "table-generated ParametricPlot Show reaches the PDF backend with exact curve geometry");
-        std::filesystem::remove(svgPath,ignored);
-        std::filesystem::remove(pdfPath,ignored);
     }
 
 }

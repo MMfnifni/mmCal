@@ -1,4 +1,4 @@
-// 全回帰テストのエントリポイント
+// Regression tests for test main.
 #include "approximation/approximation_tests.hpp"
 #include "approximation/certified_constants_tests.hpp"
 #include "approximation/certified_complex_transcendental_tests.hpp"
@@ -58,117 +58,182 @@
 #include "symbolic/series_tests.hpp"
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <iostream>
-#include <optional>
+#include <iterator>
+#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
+
+namespace {
+
+using mmcal::tests::TestRunner;
+struct Suite final {
+    std::string_view name;
+    std::string_view group;
+    void (*run)(TestRunner&);
+    std::string_view family;
+};
+
+constexpr Suite suites[] = {
+    {"BigUInt", "numeric", mmcal::tests::runBigUIntTests, ""},
+    {"BigInt", "numeric", mmcal::tests::runBigIntTests, ""},
+    {"BigFloat", "numeric", mmcal::tests::runBigFloatTests, ""},
+    {"IntegerAlgorithm", "numeric", mmcal::tests::runIntegerAlgorithmTests, ""},
+    {"DecimalApproximation", "numeric", mmcal::tests::runDecimalApproximationTests, ""},
+    {"Rational", "numeric", mmcal::tests::runRationalTests, ""},
+    {"RealNumber", "numeric", mmcal::tests::runRealNumberTests, ""},
+    {"Number", "numeric", mmcal::tests::runNumberTests, ""},
+    {"Approximation", "certification", mmcal::tests::runApproximationTests, ""},
+    {"RealInterval", "certification", mmcal::tests::runRealIntervalTests, ""},
+    {"CertifiedConstant", "certification", mmcal::tests::runCertifiedConstantTests, ""},
+    {"CertifiedSqrt", "certification", mmcal::tests::runCertifiedSqrtTests, ""},
+    {"CertifiedTranscendental", "certification", mmcal::tests::runCertifiedTranscendentalTests, ""},
+    {"CertifiedComplexTranscendental", "certification", mmcal::tests::runCertifiedComplexTranscendentalTests, ""},
+    {"SessionApproximation", "certification", mmcal::tests::runSessionApproximationTests, ""},
+    {"Expr", "language", mmcal::tests::runExprTests, ""},
+    {"SymbolTable", "language", mmcal::tests::runSymbolTableTests, ""},
+    {"SymbolRegistry", "language", mmcal::tests::runSymbolRegistryTests, ""},
+    {"Environment", "language", mmcal::tests::runEnvironmentTests, ""},
+    {"UserFunctionRegistry", "language", mmcal::tests::runUserFunctionRegistryTests, ""},
+    {"Evaluator", "language", mmcal::tests::runEvaluatorTests, ""},
+    {"ErrorMessage", "language", mmcal::tests::runErrorMessageTests, ""},
+    {"Lexer", "language", mmcal::tests::runLexerTests, ""},
+    {"Parser", "language", mmcal::tests::runParserTests, ""},
+    {"Lowerer", "language", mmcal::tests::runLowererTests, ""},
+    {"LinearAlgebra", "algebra", mmcal::tests::runLinearAlgebraTests, ""},
+    {"SolverFunctions", "algebra", mmcal::tests::runSolverFunctionsTests, "CalculusKnowledge"},
+    {"SolverAlgebra", "algebra", mmcal::tests::runSolverAlgebraTests, "CalculusKnowledge"},
+    {"MathRegistry", "algebra", mmcal::tests::runMathRegistryTests, ""},
+    {"SolutionSet", "algebra", mmcal::tests::runSolutionSetTests, ""},
+    {"ExactAlgebra", "algebra", mmcal::tests::runExactAlgebraTests, ""},
+    {"ExactTrigonometry", "algebra", mmcal::tests::runExactTrigonometryTests, ""},
+    {"ExactTranscendental", "algebra", mmcal::tests::runExactTranscendentalTests, ""},
+    {"NumericalCalculus", "calculus", mmcal::tests::runNumericalCalculusTests, ""},
+    {"Integration", "calculus", mmcal::tests::runIntegrationTests, ""},
+    {"IntegrationLogConnection", "calculus", mmcal::tests::runIntegrationLogConnectionTests, "AdvancedIntegration"},
+    {"IntegrationMixedCoefficients", "calculus", mmcal::tests::runIntegrationMixedCoefficientsTests, "AdvancedIntegration"},
+    {"IntegrationDomainAudit", "calculus", mmcal::tests::runIntegrationDomainAuditTests, "AdvancedIntegration"},
+    {"IntegrationCertificates", "calculus", mmcal::tests::runIntegrationCertificatesTests, "AdvancedIntegration"},
+    {"IntegrationStructure", "calculus", mmcal::tests::runIntegrationStructureTests, "AdvancedIntegration"},
+    {"IntegrationSubstitution", "calculus", mmcal::tests::runIntegrationSubstitutionTests, "AdvancedIntegration"},
+    {"IntegrationExtensions", "calculus", mmcal::tests::runIntegrationExtensionsTests, "AdvancedIntegration"},
+    {"IntegrationVerification", "calculus", mmcal::tests::runIntegrationVerificationTests, "AdvancedIntegration"},
+    {"CalculusApplications", "calculus", mmcal::tests::runCalculusApplicationsTests, "CalculusKnowledge"},
+    {"CalculusProof", "calculus", mmcal::tests::runCalculusProofTests, "CalculusKnowledge"},
+    {"CalculusLimits", "calculus", mmcal::tests::runCalculusLimitsTests, "CalculusKnowledge"},
+    {"CalculusComposition", "calculus", mmcal::tests::runCalculusCompositionTests, "CalculusKnowledge"},
+    {"CalculusPiecewiseDerivatives", "calculus", mmcal::tests::runCalculusPiecewiseDerivativesTests, "CalculusKnowledge"},
+    {"CalculusRealDerivatives", "calculus", mmcal::tests::runCalculusRealDerivativesTests, "CalculusKnowledge"},
+    {"IntegrationImproper", "calculus", mmcal::tests::runIntegrationImproperTests, "CalculusKnowledge"},
+    {"CalculusHigherDerivatives", "calculus", mmcal::tests::runCalculusHigherDerivativesTests, "CalculusKnowledge"},
+    {"Differentiation", "calculus", mmcal::tests::runDifferentiationTests, ""},
+    {"RischCore", "calculus", mmcal::tests::runRischCoreTests, ""},
+    {"Series", "calculus", mmcal::tests::runSeriesTests, ""},
+    {"AggregateArrayElementary", "functions", mmcal::tests::runAggregateArrayElementaryTests, ""},
+    {"Statistics", "functions", mmcal::tests::runStatisticsTests, ""},
+    {"CombinatoricsSignal", "functions", mmcal::tests::runCombinatoricsSignalTests, ""},
+    {"SpecialFunctionExtension", "functions", mmcal::tests::runSpecialFunctionExtensionTests, ""},
+    {"RandomFunction", "functions", mmcal::tests::runRandomFunctionTests, ""},
+    {"Definedness", "semantics", mmcal::tests::runDefinednessTests, ""},
+    {"ValueFacts", "semantics", mmcal::tests::runValueFactsTests, ""},
+    {"KnowledgeContext", "semantics", mmcal::tests::runKnowledgeContextTests, ""},
+    {"Simplifier", "semantics", mmcal::tests::runSimplifierTests, ""},
+    {"HistoryDiagnostic", "session", mmcal::tests::runHistoryDiagnosticTests, ""},
+    {"BuiltinRegistry", "session", mmcal::tests::runBuiltinRegistryTests, ""},
+    {"KernelSession", "session", mmcal::tests::runKernelSessionTests, ""},
+    {"PlotAnalysis", "geometry", mmcal::tests::runPlotAnalysisTests, ""},
+    {"PlotProgram", "geometry", mmcal::tests::runPlotProgramTests, ""},
+    {"PlotSampling", "geometry", mmcal::tests::runPlotSamplingTests, ""},
+    {"GeometrySession", "geometry", mmcal::tests::runGeometrySessionTests, ""},
+    {"CircleConstraintSolver", "geometry", mmcal::tests::runCircleConstraintSolverTests, ""},
+    {"GeometryService", "geometry", mmcal::tests::runGeometryServiceTests, ""},
+    {"ExportService", "geometry", mmcal::tests::runExportServiceTests, ""},
+};
+
+bool selected(const Suite& suite, const std::vector<std::string_view>& names,
+              const std::vector<std::string_view>& groups) {
+    const auto contains = [](const auto& values, std::string_view value) {
+        return std::find(values.begin(), values.end(), value) != values.end();
+    };
+    return (names.empty() && groups.empty()) || contains(names, suite.name)
+        || (!suite.family.empty() && contains(names, suite.family)) || contains(groups, suite.group);
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     try {
         bool timings = false;
-        std::optional<std::string_view> suite;
+        bool list = false;
+        std::vector<std::string_view> names, groups;
         for (int i = 1; i < argc; ++i) {
             const std::string_view argument = argv[i];
-            if (argument == "--timings") {
-                timings = true;
-                continue;
+            if (argument == "--timings") { timings = true; continue; }
+            if (argument == "--list" || argument == "--list-suites") { list = true; continue; }
+            if (argument == "--help") {
+                std::cout << "Usage: mmCal.Tests [--group NAME] [--suite NAME] [--list] [--timings]\n"
+                    << "Repeated selectors form a union; each suite runs once. No selectors runs all suites.\n"
+                    << "Use --list to inspect groups and suites without running tests.\n"
+                    << "Family aliases: AdvancedIntegration, CalculusKnowledge.\n";
+                return 0;
             }
-            if (argument == "--suite") {
-                if (i + 1 >= argc) {
-                    std::cerr << "--suite requires a suite name\n";
-                    return 2;
+            const auto option = [&](std::string_view flag, auto& values) {
+                std::string_view value;
+                if (argument == flag) {
+                    if (i + 1 < argc) value = argv[++i];
+                } else if (argument.starts_with(flag) && argument.size() > flag.size()
+                           && argument[flag.size()] == '=') {
+                    value = argument.substr(flag.size() + 1);
+                } else {
+                    return false;
                 }
-                suite = std::string_view{argv[++i]};
-                continue;
-            }
-            constexpr std::string_view suitePrefix = "--suite=";
-            if (argument.starts_with(suitePrefix)) {
-                suite = argument.substr(suitePrefix.size());
-                if (suite->empty()) {
-                    std::cerr << "--suite requires a suite name\n";
-                    return 2;
-                }
-                continue;
-            }
+                if (value.empty() || value.starts_with("--"))
+                    throw std::invalid_argument(std::string{flag} + " requires a name");
+                values.push_back(value);
+                return true;
+            };
+            if (option("--suite", names) || option("--group", groups)) continue;
             std::cerr << "Unknown argument: " << argument << '\n';
             return 2;
         }
+        for (const auto name : names) {
+            if (std::none_of(std::begin(suites), std::end(suites), [&](const Suite& suite) {
+                return name == suite.name || (!suite.family.empty() && name == suite.family);
+            })) {
+                std::cerr << "Unknown test suite: " << name << '\n';
+                return 2;
+            }
+        }
+        for (const auto group : groups) {
+            if (std::none_of(std::begin(suites), std::end(suites), [&](const Suite& suite) {
+                return group == suite.group;
+            })) {
+                std::cerr << "Unknown test group: " << group << '\n';
+                return 2;
+            }
+        }
+        if (list) {
+            std::cout << "group\tsuite\n";
+            for (const auto& suite : suites)
+                if (selected(suite, names, groups))
+                    std::cout << suite.group << '\t' << suite.name << '\n';
+            return 0;
+        }
 
-        mmcal::tests::TestRunner tests;
-        bool suiteMatched = false;
-        const auto run = [&](std::string_view name, auto&& function) {
-            if (suite && *suite != name)
-                return;
-            suiteMatched = true;
+        TestRunner tests;
+        for (const auto& suite : suites) {
+            if (!selected(suite, names, groups)) continue;
             const auto started = std::chrono::steady_clock::now();
-            function();
+            suite.run(tests);
             if (timings) {
                 const auto elapsed = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - started).count();
-                std::cout << "[TIMING] " << name << ": " << elapsed << " ms\n";
+                std::cout << "[TIMING] " << suite.name << ": " << elapsed << " ms\n";
             }
-        };
-        run("Approximation", [&] { mmcal::tests::runApproximationTests(tests); });
-        run("RealInterval", [&] { mmcal::tests::runRealIntervalTests(tests); });
-        run("CertifiedConstant", [&] { mmcal::tests::runCertifiedConstantTests(tests); });
-        run("CertifiedSqrt", [&] { mmcal::tests::runCertifiedSqrtTests(tests); });
-        run("CertifiedTranscendental", [&] { mmcal::tests::runCertifiedTranscendentalTests(tests); });
-        run("CertifiedComplexTranscendental", [&] { mmcal::tests::runCertifiedComplexTranscendentalTests(tests); });
-        run("BigUInt", [&] { mmcal::tests::runBigUIntTests(tests); });
-        run("BigInt", [&] { mmcal::tests::runBigIntTests(tests); });
-        run("BigFloat", [&] { mmcal::tests::runBigFloatTests(tests); });
-        run("IntegerAlgorithm", [&] { mmcal::tests::runIntegerAlgorithmTests(tests); });
-        run("DecimalApproximation", [&] { mmcal::tests::runDecimalApproximationTests(tests); });
-        run("Rational", [&] { mmcal::tests::runRationalTests(tests); });
-        run("RealNumber", [&] { mmcal::tests::runRealNumberTests(tests); });
-        run("Number", [&] { mmcal::tests::runNumberTests(tests); });
-        run("Expr", [&] { mmcal::tests::runExprTests(tests); });
-        run("LinearAlgebra", [&] { mmcal::tests::runLinearAlgebraTests(tests); });
-        run("NumericalCalculus", [&] { mmcal::tests::runNumericalCalculusTests(tests); });
-        run("AggregateArrayElementary", [&] { mmcal::tests::runAggregateArrayElementaryTests(tests); });
-        run("Statistics", [&] { mmcal::tests::runStatisticsTests(tests); });
-        run("CombinatoricsSignal", [&] { mmcal::tests::runCombinatoricsSignalTests(tests); });
-        run("SpecialFunctionExtension", [&] { mmcal::tests::runSpecialFunctionExtensionTests(tests); });
-        run("RandomFunction", [&] { mmcal::tests::runRandomFunctionTests(tests); });
-        run("HistoryDiagnostic", [&] { mmcal::tests::runHistoryDiagnosticTests(tests); });
-        run("SessionApproximation", [&] { mmcal::tests::runSessionApproximationTests(tests); });
-        run("Integration", [&] { mmcal::tests::runIntegrationTests(tests); });
-        run("AdvancedIntegration", [&] { mmcal::tests::runAdvancedIntegrationTests(tests); });
-        run("CalculusKnowledge", [&] { mmcal::tests::runCalculusKnowledgeTests(tests); });
-        run("BuiltinRegistry", [&] { mmcal::tests::runBuiltinRegistryTests(tests); });
-        run("SymbolTable", [&] { mmcal::tests::runSymbolTableTests(tests); });
-        run("SymbolRegistry", [&] { mmcal::tests::runSymbolRegistryTests(tests); });
-        run("MathRegistry", [&] { mmcal::tests::runMathRegistryTests(tests); });
-        run("Definedness", [&] { mmcal::tests::runDefinednessTests(tests); });
-        run("ValueFacts", [&] { mmcal::tests::runValueFactsTests(tests); });
-        run("KnowledgeContext", [&] { mmcal::tests::runKnowledgeContextTests(tests); });
-        run("SolutionSet", [&] { mmcal::tests::runSolutionSetTests(tests); });
-        run("PlotAnalysis", [&] { mmcal::tests::runPlotAnalysisTests(tests); });
-        run("PlotProgram", [&] { mmcal::tests::runPlotProgramTests(tests); });
-        run("PlotSampling", [&] { mmcal::tests::runPlotSamplingTests(tests); });
-        run("Simplifier", [&] { mmcal::tests::runSimplifierTests(tests); });
-        run("ExactAlgebra", [&] { mmcal::tests::runExactAlgebraTests(tests); });
-        run("ExactTrigonometry", [&] { mmcal::tests::runExactTrigonometryTests(tests); });
-        run("ExactTranscendental", [&] { mmcal::tests::runExactTranscendentalTests(tests); });
-        run("Differentiation", [&] { mmcal::tests::runDifferentiationTests(tests); });
-        run("RischCore", [&] { mmcal::tests::runRischCoreTests(tests); });
-        run("Series", [&] { mmcal::tests::runSeriesTests(tests); });
-        run("Environment", [&] { mmcal::tests::runEnvironmentTests(tests); });
-        run("UserFunctionRegistry", [&] { mmcal::tests::runUserFunctionRegistryTests(tests); });
-        run("Evaluator", [&] { mmcal::tests::runEvaluatorTests(tests); });
-        run("ErrorMessage", [&] { mmcal::tests::runErrorMessageTests(tests); });
-        run("Lexer", [&] { mmcal::tests::runLexerTests(tests); });
-        run("Parser", [&] { mmcal::tests::runParserTests(tests); });
-        run("Lowerer", [&] { mmcal::tests::runLowererTests(tests); });
-        run("KernelSession", [&] { mmcal::tests::runKernelSessionTests(tests); });
-        run("GeometrySession", [&] { mmcal::tests::runGeometrySessionTests(tests); });
-        run("CircleConstraintSolver", [&] { mmcal::tests::runCircleConstraintSolverTests(tests); });
-        run("GeometryService", [&] { mmcal::tests::runGeometryServiceTests(tests); });
-        run("ExportService", [&] { mmcal::tests::runExportServiceTests(tests); });
-        if (suite && !suiteMatched) {
-            std::cerr << "Unknown test suite: " << *suite << '\n';
-            return 2;
         }
         return tests.result();
     }

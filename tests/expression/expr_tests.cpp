@@ -1,4 +1,4 @@
-// 式ASTと値表現の回帰テスト
+// Regression tests for expr.
 #include "expr_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"

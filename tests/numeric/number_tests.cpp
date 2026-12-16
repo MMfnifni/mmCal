@@ -1,4 +1,4 @@
-// 実数・複素数を統合するNumberの回帰テスト
+// Regression tests for number.
 #include "number_tests.hpp"
 
 #include "numeric/number.hpp"

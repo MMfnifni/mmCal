@@ -7,6 +7,10 @@
 #include <utility>
 #include <vector>
 
+namespace mmcal::mathematics {
+class MathRegistry;
+}
+
 namespace mmcal::symbolic::detail {
 
 // Cases/CaseBranchのAST形は微分・積分・極限・at/toNormalで共通である。
@@ -48,5 +52,12 @@ struct CaseBranchView final {
     return expression::Expr::call(
         builtins.symbol(evaluation::BuiltinId::Cases), std::move(branches));
 }
+
+// 有限の有理数境界を完全に分離できる条件から，点の左右で実際に選ばれる枝を返す。
+// 点だけの枝は片側極限へ使わず，条件や定義域を証明できなければnulloptを返す。
+[[nodiscard]] std::optional<expression::Expr> selectRationalCaseSide(
+    const expression::Expr& cases, const expression::Symbol& variable,
+    const expression::Expr& point, bool fromRight,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics);
 
 } // namespace mmcal::symbolic::detail

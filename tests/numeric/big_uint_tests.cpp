@@ -1,4 +1,4 @@
-// BigInt内部の符号なし多倍長整数の回帰テスト
+// Regression tests for big uint.
 #include "numeric/big_uint_tests.hpp"
 
 #include "numeric/detail/big_uint.hpp"
@@ -99,7 +99,7 @@ void testDecimalConversion(TestRunner& tests) {
         huge,
         "large decimal round trip");
 
-    // 10^9 chunk境界をまたぐ長さでも先頭chunkと0埋めを崩さないことを確認する。
+    // Crossing a 10^9 chunk boundary must preserve the leading chunk and zero padding.
     std::string chunked = "7";
     for (std::size_t i = 0; i < 120; ++i)
         chunked += "123456789";
@@ -108,7 +108,7 @@ void testDecimalConversion(TestRunner& tests) {
         chunked,
         "chunked decimal conversion round trip");
 
-    // 128 limbsを超えてdivide-and-conquer 10進変換へ入る長さでも、先頭0やblock幅を作らない。
+    // Lengths above 128 limbs enter divide-and-conquer decimal conversion without introducing leading zeros or invalid block widths.
     std::string divideAndConquer = "9";
     for (std::size_t i = 0; i < 360; ++i)
         divideAndConquer += "314159265";
@@ -531,8 +531,8 @@ void testDivision(TestRunner& tests) {
         "normalized division matches the binary reference implementation");
 
 
-    // 128-limb divisor / 96-limb quotientでBurnikel-Zieglerの既定thresholdを確実に跨ぐ。
-    // quotient/remainder既知の再構成形を使い、再帰block境界でもexactに復元できることを固定する。
+    // A 128-limb divisor and 96-limb quotient cross the default Burnikel-Ziegler threshold.
+    // Use reconstruction with known quotient/remainder to check exact recovery across recursive block boundaries.
     const BigUInt bzDivisor =
         (BigUInt{1} << (128 * 32 - 1))
         + (BigUInt{1} << (73 * 32 + 5))
@@ -550,8 +550,8 @@ void testDivision(TestRunner& tests) {
     tests.expect(bz.remainder == bzRemainder,
         "Burnikel-Ziegler division returns the exact large remainder");
 
-    // Burnikel-Ziegler dispatcherのdivisor/quotient境界を31/32/33 limbsで直接跨ぐ。
-    // algorithm選択そのものではなく，境界前後でdivmodのexact invariantが不変であることを固定する。
+    // Cross Burnikel-Ziegler dispatcher divisor/quotient boundaries directly at 31, 32, and 33 limbs.
+    // Check the unchanged exact divmod invariant on both sides of the boundaries rather than the selected algorithm.
     bool bzBoundaryCasesPass = true;
     for (const std::size_t divisorLimbs : {31U, 32U, 33U}) {
         for (const std::size_t quotientLimbs : {31U, 32U, 33U}) {

@@ -1,7 +1,5 @@
 # mmCalculator – Mathematical Machinery Calculator
 
-An exact-first CLI calculator and compact CAS for engineering, research, and manufacturing.
-
 © 2021–2026 mmKreutzef (aka Daiki.NIIMI)  
 Licensed under the BSD 3-Clause License
 
@@ -9,76 +7,104 @@ Licensed under the BSD 3-Clause License
 
 [English](README.md) | [日本語](README.ja.md)
 
-## Overview
+mmCal is a command-line calculator and compact computer algebra system. It keeps integers, fractions, radicals, and symbolic expressions exact whenever possible. Use `N[expr,digits]` to request a numerical approximation.
 
-mmCalculator (mmCal) is an exact-first CLI mathematical calculator / compact CAS designed for technical work such as research, engineering, and manufacturing.
+## Examples - Six short mathematical puzzles
 
-While it can be used as a general-purpose calculator, it also provides:
+Enter the expressions after the `>` prompts in order. Angles use the default setting of radians. Start `mmCal --layout single` to display arrays on one line as shown here. See the [cheatsheet](docs/CHEATSHEET.md) and [reference](docs/reference.md) for syntax.
 
-- **Computation with integers, fractions, and symbolic expressions kept in exact form whenever possible**
-- Continuous calculations using previous results
-- Variables and user-defined functions
-- Complex numbers, vectors, and matrices
-- Expansion, factorization, simplification, Taylor/Laurent/Puiseux/logarithmic series expansion, differentiation, integration, limits, and equation solving
-- Arbitrary-precision numerical approximation, special functions, statistics, and signal processing
+### Example 1 - How many digits does it take to spot the fraction?
 
-Unlike heavyweight systems, this tool aims to be:
-
-> **Lightweight and ready to use — a practical tool for real work**
-
-It also does not immediately convert input to `double` as many ordinary calculators do. Numerical approximation is performed only when needed.
-
-## Quick examples — details later
+Evaluate $e^{\pi\sqrt{163}}$ to 18 significant digits, then to 36.
 
 ```text
-In [1]> 999999999999999999999999999999^2
-Out[1]> 999999999999999999999999999998000000000000000000000000000001
+In [1]> N[exp[Pi*sqrt[163]],18]
+Out[1]> 262537412640768744.0
 
-In [2]> 0.1+0.2==0.3
-Out[2]> True
-
-In [3]> sqrt[72]+sin[Pi/6]
-Out[3]> 1/2+6sqrt[2]
-
-In [4]> factor[expand[(x+1)^3]-1]
-Out[4]> x*(x^2+3x+3)
-
-In [5]> fullSimplify[(x^2-1)/(x-1),x!=1]
-Out[5]> x+1
-
-In [6]> simplify[sqrt[x^2],element[x,Real]]
-Out[6]> abs[x]
-
-In [7]> D[exp[x^2],x]
-Out[7]> 2x exp[x^2]
-
-In [8]> integrate[x^2+sin[x],{x,0,Pi}]
-Out[8]> 2+Pi^3/3
-
-In [9]> limit[(1-cos[x])/x^2,x,0]
-Out[9]> 1/2
-
-In [10]> solve[1.1^x==x^2,x,Real]
-Out[10]> {x == -2lambertw[log[11/10]/2]/log[11/10], x == -2lambertw[-log[11/10]/2]/log[11/10], x == -2lambertw[-1, -log[11/10]/2]/log[11/10]}
-
-In [11]> N[%,20]
-Out[11]> {x == -0.95548727594562198165, x == 1.0513800237472769374, x == 95.716830168405222740}
-
-In [12]> inverse[{{1,2},{3,4}}]
-Out[12]> {{-2, 1}, {3/2, -1/2}}
-
-In [13]> ifft[fft[{1,2,3,4,5,6,7}]]
-Out[13]> {1, 2, 3, 4, 5, 6, 7}
+In [2]> N[exp[Pi*sqrt[163]],36]
+Out[2]> 262537412640768743.999999999999250073
 ```
 
-The following sections provide an overview only.
-For function specifications and implementation details, see the [reference](docs/reference.md) or the Markdown documents in the `docs` directory.
+The gap to the next integer is about $7.5\times10^{-13}$. The second line evaluates the original expression again at the higher precision.
 
-Finite-precision results retain provenance and information metadata rather than only display text. `ExactValue` and `CertifiedInterval` approximations carry rigorous enclosures and can participate in certified arithmetic, while residual-verified SVD / eigen candidates are explicitly tagged `VerifiedApproximation` instead of being promoted to mathematical point enclosures.
+### Example 2 - Two and four are solutions. Is there a third?
+
+Substitution confirms that $2^x=x^2$ holds at $x=2$ and $x=4$. Where else do the curves meet?
+
+```text
+In [3]> N[at[solve[2^x==x^2,x,Real],x],10]
+Out[3]> {-0.7666646960, 2.0, 4.0}
+```
+
+For negative $x$, the exponential increases while the square decreases. They switch order between $-1$ and $0$, so they meet exactly once in that interval.
+
+### Example 3 - Can you tell the dice apart by their sum?
+
+Roll two fair six-sided dice independently. Relabel one die with `1,2,2,3,3,4` and the other with `1,3,4,5,6,8`. How does the distribution of the sum change?
+
+```text
+In [4]> convolve[{1,1,1,1,1,1},{1,1,1,1,1,1}]
+Out[4]> {1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1}
+
+In [5]> convolve[{1,2,2,1},{1,0,1,1,1,1,0,1}]==%
+Out[5]> True
+```
+
+Each input lists the number of faces marked 1, then 2, and so on. For example, `{1,2,2,1}` describes one 1, two 2s, two 3s, and one 4. Convolution counts the ways to make each sum from 2 through 12. Comparing with the previous result using `%` shows that all eleven counts match those of ordinary dice.
+
+### Example 4 - Two integers hiding in a square root
+
+Approximate $\sqrt{2}$ to 12 digits, recover a fraction, and try its numerator and denominator in Pell’s equation $p^2-2q^2=1$.
+
+```text
+In [6]> rationalize[N[sqrt[2],12]]
+Out[6]> 665857/470832
+
+In [7]> 665857^2-2*470832^2
+Out[7]> 1
+
+In [8]> expand[(3+2sqrt[2])^8]
+Out[8]> 665857+470832sqrt[2]
+```
+
+The same integers turn up as coefficients in the expansion. The product of $3+2\sqrt{2}$ and $3-2\sqrt{2}$ is 1. Raising both factors to the eighth power preserves that product.
+
+### Example 5 - A Fibonacci number as a residue
+
+With $F_0=0$ and $F_1=1$, the coefficients of $1/(1-x-x^2)=1+x+2x^2+3x^3+5x^4+\cdots$ are the Fibonacci numbers starting at $F_1$. The coefficient of $x^{20}$ is $F_{21}$.
+
+```text
+In [9]> seriesCoefficient[1/(1-x-x^2),{x,0,20}]
+Out[9]> 10946
+
+In [10]> residue[1/(z^21*(1-z-z^2)),{z,0}]
+Out[10]> 10946
+```
+
+Dividing by $z^{21}$ shifts the $z^{20}$ term to $z^{-1}$. Its coefficient is the residue at the origin.
+
+### Example 6 - A quarter circle and two more ways to get its area
+
+Compare the area of a quarter of the unit disk, a limit of finite sums, and an integral with an arbitrary real exponent $n>0$.
+
+```text
+In [11]> integrate[sqrt[1-x^2],{x,0,1}]
+Out[11]> Pi/4
+
+In [12]> limit[sum[n/(n^2+k^2),{k,1,n}],n,Infinity]
+Out[12]> Pi/4
+
+In [13]> integrate[sin[x]^n/(sin[x]^n+cos[x]^n),{x,0,Pi/2},n>0]
+Out[13]> Pi/4
+```
+
+Each term is $\frac{1}{n}\frac{1}{1+(k/n)^2}$. This gives a Riemann sum for $1/(1+x^2)$ on $[0,1]$, so the limit is $\arctan 1-\arctan 0$.
+
+In the last integral, replacing $x$ with $\pi/2-x$ swaps sine and cosine. The two integrands add to 1, so the integral is half the length of the interval for every positive $n$.
 
 ## v1.6.1
 
-v1.6.1 is a correctness and boundary-quality release. It removes the direct `sin` / `cos` power-integration cliff at orders 256–257, replaces the single global `nintegrate` error bound with certified adaptive subdivision, extends generic Gamma beyond the former 500–600 digit boundary, and emits explicit warnings when `expand` or number-theory frontends return a held result because a backend limit was reached. See [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
+Use `at[solutions,variable]` to extract all values of a variable from a finite solution set. New functions handle implicit, inverse, and parametric derivatives, areas between curves, arc lengths, and proofs of inequalities on closed intervals. The CLI accepts multiline input and exports graphics to PNG and WebP. See the [changelog](CHANGELOG.md) for compatibility changes, including unit syntax and the return value of `factorint`.
 
 ## v1.6.0
 
@@ -86,7 +112,7 @@ v1.6.0 adds **first-class plotting/export infrastructure and moves the exact sym
 
 Major changes include:
 
-- **Plot and Graphics**: added `Plot`, `ParametricPlot`, `ListPlot`, `Show`, `PlotRange`, `AspectRatio`, `Ticks`, `PlotPoints`, and SVG / EPS / PDF / PNG / WebP export. Parametric polynomials through degree three are recognized as exact Bézier geometry, while same-phase `C+A cos+B sin` forms become exact circles, ellipses, or elliptic arcs before sampling
+- **Plot and Graphics**: added `Plot`, `ParametricPlot`, `ListPlot`, `Show`, `PlotRange`, `AspectRatio`, `Ticks`, `PlotPoints`, and SVG / EPS / PDF export. Parametric polynomials through degree three are recognized as exact Bézier geometry, while same-phase `C+A cos+B sin` forms become exact circles, ellipses, or elliptic arcs before sampling
 - **Rules and language composition**: added first-class `Rule[lhs,rhs]` and the right-associative `lhs -> rhs` operator, allowing Plot options to remain ordinary Symbols interpreted by their consumer
 - **General factorization**: connected `Q[x]` square-free decomposition, Berlekamp / Cantor–Zassenhaus, multi-good-prime factor-degree filtering, quadratic Hensel lifting, Zassenhaus recombination, and CLD + exact LLL as a bounded pipeline
 - **Symbolic integration**: extended Hermite reduction / compact LRT residues, the Risch differential equation over `Q(x)`, single primitive/exponential differential towers, and primitive rational cases with exact reconstruction certificates
@@ -99,12 +125,14 @@ See **v1.6.0** in [`CHANGELOG.md`](CHANGELOG.md) for that release's detailed his
 
 On Windows, simply launch `mmCal.exe`.
 
+Enter `:help` for help and `:quit` to exit. An open delimiter lets you continue the expression on the next line. Enter `:cancel` at the `...>` prompt to discard it.
+
 The display precision and default angle unit can also be specified at startup.
 
 ```text
-mmCal --fix 16 --angle deg
-mmCal --angle rad
-mmCal --angle grad --fix 8
+mmCal --fix 16 --angle Deg
+mmCal --angle Rad
+mmCal --angle Grad --fix 8
 mmCal --layout multi
 mmCal --eval "factor[x^2-1]"
 mmCal --batch < expressions.txt
@@ -112,9 +140,9 @@ mmCal --version
 ```
 
 - `--fix 16`: Display results with **up to 16(0..1000) digits after the decimal point**. Unnecessary trailing zeros are omitted
-- `--angle deg`: Treat trigonometric inputs without an explicit angle unit as degrees
-- `--angle rad`: Radians. This is the default
-- `--angle grad`: Gradians
+- `--angle Deg`: Treat trigonometric inputs without an explicit angle unit as degrees
+- `--angle Rad`: Radians. This is the default
+- `--angle Grad`: Gradians
 - `--layout auto|single|multi`: Interactive REPL layout. The default `auto` structurally expands Arrays/Lists/`cases`/solution sets on a TTY and falls back to one-line output through pipes or redirects
 - `--eval expr`: Evaluate one expression and write only its value to standard output
 - `--batch`: Evaluate standard input one line at a time in one session.
@@ -179,6 +207,8 @@ See the Cheatsheet / Reference for assignment, comparisons, conditions, implicit
 ## 4. Angles
 
 Radians are the default. `angleMode` changes the session default, while `Deg` / `Rad` / `Grad` can be written explicitly in an expression.
+
+Only `Deg`, `Rad`, and `Grad` are angle-unit names, including for `--angle`. The old suffixes `m`, `mm`, `cm`, `inch`, `deg`, `rad`, and `grad` are ordinary symbols: `2m^2` means `2*m^2`. The gradient function `grad[...]` remains available.
 
 ```text
 sin[Pi/6]
@@ -247,7 +277,7 @@ The names below are the main canonical function names. Use `:help functions` for
 
 `series`, `normal`, `toNormal`
 
-`D`, `diff`, `integrate`, `nintegrate`, `limit`
+`D`, `implicitD`, `inverseD`, `parametricD`, `diff`, `integrate`, `nintegrate`, `limit`
 
 `solve`, `root`, `groebnerBasis`, `polynomialReduce`, `element`, `if`
 
@@ -318,7 +348,6 @@ Signal processing: `dft`, `fft`, `ifft`, `convolve`
 Random numbers: `randSeed`, `rand`, `randint`, `choice`, `randn`
 
 Random generators keep session state and reproduce the same sequence when reseeded with the same value. They are not cryptographic generators.
-
 
 ## 10. Plot, Graphics, and Export
 
@@ -400,7 +429,7 @@ If mmCal is used in an academic publication or product, attribution beyond the B
 
 ## 16. Tests and development environment
 
-v1.6.1 has been verified on a Linux Release (GCC, LTO-off) validation build with **5526 / 5526** internal regression tests, **2762 / 2762** black-box tests across all ten files, and **22 / 22** CLI automation contracts passing. The shape/health audit also passed 460 randomized arithmetic/numerical cases, 512 grammar-generated expression cases (maximum depth 8), 128 certification-boundary cases (seed `20261003`), and an eight-response Engine protocol session covering normalization and error recovery.
+After the 2026-10-14 integration optimization, Linux GCC validation passed **10,441 / 10,441 assertions** in nine groups and 73 internal suites, **3,515 / 3,515 public input rows** across 16 black-box files, **27 / 27** CLI automation contracts, **38 / 38** runner test methods, and **16 / 16** Engine workflows. See [test organization and review](tests/README.md) for responsibilities, redundancy, remaining gaps and group selection, and the [black-box guide](test_set/README.en.md) for corpus and session rules.
 They focus especially on exact arithmetic, boundary values, domains, error classification, formatter round-trip parsing, and certified numerical enclosures. A separate `mmCal.Benchmarks` project provides fixed-seed randomized correctness checks, algorithm-threshold sweeps, and performance comparisons without mixing benchmark workloads into the ordinary test suite.
 
 Primary Windows development environment:
@@ -443,4 +472,3 @@ Please submit requests, bug reports, and implementation proposals on GitHub. The
 ## Future ideas
 
 - It would be nice to have something like `for`
-- A `plot` function for graphing

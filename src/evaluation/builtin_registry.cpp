@@ -4,11 +4,41 @@
 #include "builtins/names.hpp"
 #include "expression/expr.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <stdexcept>
+#include <vector>
 #include <utility>
 
 namespace mmcal::evaluation {
 namespace {
+
+[[nodiscard]] std::size_t damerauLevenshtein(
+    std::string_view left,
+    std::string_view right) {
+    const std::size_t width = right.size() + 1;
+    std::vector<std::size_t> distances((left.size() + 1) * width);
+    for (std::size_t i = 0; i <= left.size(); ++i)
+        distances[i * width] = i;
+    for (std::size_t j = 0; j <= right.size(); ++j)
+        distances[j] = j;
+
+    for (std::size_t i = 1; i <= left.size(); ++i) {
+        for (std::size_t j = 1; j <= right.size(); ++j) {
+            const std::size_t substitution = distances[(i - 1) * width + j - 1]
+                + (left[i - 1] == right[j - 1] ? 0U : 1U);
+            const std::size_t deletion = distances[(i - 1) * width + j] + 1;
+            const std::size_t insertion = distances[i * width + j - 1] + 1;
+            std::size_t best = std::min({substitution, deletion, insertion});
+            if (i > 1 && j > 1 && left[i - 1] == right[j - 2]
+                && left[i - 2] == right[j - 1]) {
+                best = std::min(best, distances[(i - 2) * width + j - 2] + 1);
+            }
+            distances[i * width + j] = best;
+        }
+    }
+    return distances[left.size() * width + right.size()];
+}
 
 struct BuiltinSpec final {
     std::string_view name;
@@ -66,6 +96,22 @@ constexpr BuiltinSpec defaultBuiltins[] = {
 
     // 記号演算・離散数学。
     variadic(builtins::names::derivative, BuiltinId::Derivative, 2, ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::implicitDerivative, BuiltinId::ImplicitDerivative, 3, 4,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::inverseDerivative, BuiltinId::InverseDerivative, 2, 3,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::parametricDerivative, BuiltinId::ParametricDerivative, 2, 3,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::smoothQ, BuiltinId::SmoothQ, 3, 4,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::prove, BuiltinId::Prove, 2, 3,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::integralBounds, BuiltinId::IntegralBounds, 2, 3,
+        ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::areaBetween, BuiltinId::AreaBetween, 2, 4, ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::revolutionVolume, BuiltinId::RevolutionVolume, 2, 4, ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::arcLength, BuiltinId::ArcLength, 2, 3, ArgumentEvaluation::HoldAll, true),
+    range(builtins::names::surfaceOfRevolution, BuiltinId::SurfaceOfRevolution, 2, 3, ArgumentEvaluation::HoldAll, true),
     range(builtins::names::symbolicIntegral, BuiltinId::SymbolicIntegral, 2, 3,
         ArgumentEvaluation::HoldFirstAndIteratorSpec, true),
     range(builtins::names::limit, BuiltinId::Limit, 2, 4,
@@ -78,6 +124,8 @@ constexpr BuiltinSpec defaultBuiltins[] = {
         ArgumentEvaluation::All, true),
     fixed(builtins::names::seriesTerms, BuiltinId::SeriesTerms, 1,
         ArgumentEvaluation::All, true),
+    fixed(builtins::names::inputForm, BuiltinId::InputForm, 1, ArgumentEvaluation::All, true),
+    range(builtins::names::solutionSet, BuiltinId::SolutionSet, 2, 3, ArgumentEvaluation::HoldAll, true),
     range(builtins::names::solutionValues, BuiltinId::SolutionValues, 1, 2,
         ArgumentEvaluation::HoldSecond, true),
     fixed(builtins::names::residue, BuiltinId::Residue, 2,
@@ -526,6 +574,59 @@ std::unordered_set<std::string> BuiltinRegistry::sourceFunctionNames() const {
             result.insert(definition.symbol.name());
     }
     return result;
+}
+
+std::string BuiltinRegistry::suggestSpelling(
+    std::string_view requested, std::span<const std::string_view> extraNames) const {
+    if (requested.empty() || requested.size() > 128)
+        return {};
+
+    // これらは案内用の略記であり，呼出し可能な別名ではない。
+    constexpr std::pair<std::string_view, std::string_view> commonShorthands[] = {
+        {"qr", "qrDecomposition"},
+        {"lu", "luDecomposition"},
+    };
+    for (const auto& [shortName, fullName] : commonShorthands) {
+        if (requested == shortName)
+            return std::string{fullName};
+    }
+
+    const auto available = sourceFunctionNames();
+    std::vector<std::string_view> names(available.begin(), available.end());
+    names.insert(names.end(), extraNames.begin(), extraNames.end());
+    std::sort(names.begin(), names.end());
+    if (requested.size() == 1) {
+        for (const auto name : names)
+            if (name.size() == 1 && std::tolower(static_cast<unsigned char>(name.front()))
+                    == std::tolower(static_cast<unsigned char>(requested.front())))
+                return std::string{name};
+        return {};
+    }
+    std::string prefixMatch;
+    for (const auto name : names) {
+        if (name.starts_with(requested)
+            && (prefixMatch.empty() || name.size() < prefixMatch.size())) {
+            prefixMatch = name;
+        }
+    }
+    if (!prefixMatch.empty())
+        return prefixMatch;
+
+    std::string bestName;
+    std::size_t bestDistance = std::numeric_limits<std::size_t>::max();
+    for (const auto name : names) {
+        const std::size_t distance = damerauLevenshtein(requested, name);
+        if (distance < bestDistance
+            || (distance == bestDistance && (bestName.empty() || name.size() < bestName.size()))
+            || (distance == bestDistance && name.size() == bestName.size() && name < bestName)) {
+            bestDistance = distance;
+            bestName = name;
+        }
+    }
+
+    const std::size_t threshold = requested.size() <= 4 ? 1
+        : requested.size() <= 8 ? 2 : 3;
+    return bestDistance <= threshold ? bestName : std::string{};
 }
 
 std::size_t BuiltinRegistry::size() const noexcept {

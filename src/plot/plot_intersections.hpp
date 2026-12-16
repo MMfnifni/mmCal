@@ -8,17 +8,21 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace mmcal::plot {
 
 struct CurveIntersectionOptions final {
-    std::size_t refinementIterations = 36;
-    std::size_t tangencyRefinementIterations = 32;
+    std::size_t refinementIterations = 64;
+    std::size_t tangencyRefinementIterations = 64;
     std::size_t maxTangencyCandidates = 512;
     std::size_t maxIntersections = 256;
-    double minimumRefinementSpanMm = 0.10;
-    double maximumSnapDistanceMm = 0.10;
+    // ベクトル出力を拡大しても曲線が折れないよう，画面の標本間隔より厳しく精密化する。
+    double minimumRefinementSpanMm = 1.0e-9;
+    double maximumSnapDistanceMm = 1.0e-9;
+    // 元の両函数で相対残差を検証する。0を明示した場合だけ物理距離のみで判定する。
+    std::size_t requiredResidualBits = 40;
 };
 
 enum class CurveIntersectionStatus {
@@ -58,6 +62,7 @@ struct CurveIntersectionResult final {
     const std::vector<SampledCurve>& curves,
     mathematics::AngleSemantics angles,
     const CurveIntersectionOptions& options = {},
-    const PlotViewTransform* transform = nullptr);
+    const PlotViewTransform* transform = nullptr,
+    std::span<const PlotRequest> requests = {});
 
 } // namespace mmcal::plot

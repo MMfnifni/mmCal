@@ -1,4 +1,4 @@
-// 実区間の回帰テスト
+// Regression tests for real interval.
 #include "real_interval_tests.hpp"
 
 #include "approximation/real_interval.hpp"

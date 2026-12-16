@@ -725,16 +725,33 @@ Frame ExportService::exportGraphics(
         for (const auto& object : request.objects) {
             if (object.kind != ExportObject::Kind::Function)
                 continue;
-            const auto expression = session_.parseExpression(object.expression);
             const auto variable = session_.parseExpression(object.variable);
             if (!variable.isSymbol())
                 throw ProtocolError{"Export Function variable must be a symbol"};
+            const auto expression = session_.preparePlotExpression(
+                object.expression, variable.asSymbol(), &cancellation);
+            std::vector<expression::Expr> expressions;
+            if (expression.isArray()) {
+                if (expression.asArray().rank() != 1 || expression.asArray().empty())
+                    throw ProtocolError{"Export Function array must be a non-empty vector"};
+                expressions = expression.asArray().materialize();
+            }
+            else if (expression.isList()) {
+                if (expression.asList().elements.empty())
+                    throw ProtocolError{"Export Function list must not be empty"};
+                expressions = expression.asList().elements;
+            }
+            else {
+                expressions.push_back(expression);
+            }
             plot::PlotRequestOptions options;
             options.plotRange = plot::PlotRangeOption{yMinimum, yMaximum};
             options.plotPoints = static_cast<std::size_t>(request.plotPoints);
-            functionRequests.push_back(plot::PlotRequest{
-                expression, variable.asSymbol(), xMinimum, xMaximum, std::move(options)});
-            functionObjects.push_back(&object);
+            for (auto& component : expressions) {
+                functionRequests.push_back(plot::PlotRequest{
+                    std::move(component), variable.asSymbol(), xMinimum, xMaximum, options});
+                functionObjects.push_back(&object);
+            }
         }
         std::optional<plot::PlotScene> jointFunctions;
         if (!functionRequests.empty()) {
@@ -779,16 +796,20 @@ Frame ExportService::exportGraphics(
                 if (!jointFunctions || functionIndex >= jointFunctions->curves.size())
                     throw ProtocolError{"Export Function curve index is missing"};
                 plot::PlotScene ownCurve;
-                ownCurve.curves.push_back(std::move(jointFunctions->curves[functionIndex++]));
+                // 一つの式が返した複数の曲線にも，元オブジェクトの色と重ね順を適用する。
+                while (functionIndex < functionObjects.size() && functionObjects[functionIndex] == &object)
+                    ownCurve.curves.push_back(std::move(jointFunctions->curves[functionIndex++]));
                 appendPlotCurveNodes(scene, ownCurve, *transform, *axes.layout, object.color);
                 continue;
             }
 
-            const auto xExpression = session_.parseExpression(object.xExpression);
-            const auto yExpression = session_.parseExpression(object.yExpression);
             const auto parameter = session_.parseExpression(object.parameter);
             if (!parameter.isSymbol())
                 throw ProtocolError{"Export Parametric parameter must be a symbol"};
+            const auto xExpression = session_.preparePlotExpression(
+                object.xExpression, parameter.asSymbol(), &cancellation);
+            const auto yExpression = session_.preparePlotExpression(
+                object.yExpression, parameter.asSymbol(), &cancellation);
             const auto lower = session_.parseExpression(object.lower);
             const auto upper = session_.parseExpression(object.upper);
             plot::PlotRequestOptions requestOptions;

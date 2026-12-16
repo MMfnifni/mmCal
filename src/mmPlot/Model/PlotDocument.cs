@@ -566,13 +566,26 @@ public sealed class PlotDocument
     ];
 
     private ulong _nextObjectId = 1;
+    private ulong _nextGapId = 1;
     private int _nextFormulaIndex = 1;
     private int _nextParametricIndex = 1;
     private int _nextColorIndex;
 
     public ObservableCollection<DocumentItem> Items { get; } = [];
 
-    public ulong AllocateObjectId() => _nextObjectId++;
+    // 0 は未指定，最大の二つは作図時の X 軸と Y 軸である。
+    internal static bool IsObjectId(ulong id) => id > 0 && id < ulong.MaxValue - 1;
+
+    public ulong AllocateObjectId()
+    {
+        if (IsObjectId(_nextObjectId))
+            return _nextObjectId++;
+
+        // 上限直前の ID を含む文書では，予約値へ進む代わりに空き番号を探す。
+        while (Items.Any(item => item.Id == _nextGapId))
+            ++_nextGapId;
+        return _nextGapId++;
+    }
 
     public FormulaDocumentItem AddFormula(string expression, string variable = "x")
     {
@@ -666,6 +679,7 @@ public sealed class PlotDocument
     public void RebuildAllocators()
     {
         _nextObjectId = Items.Count == 0 ? 1 : Items.Max(item => item.Id) + 1;
+        _nextGapId = 1;
         _nextFormulaIndex = NextNameIndex(Items.OfType<FormulaDocumentItem>().Select(item => item.FunctionName), 'f');
         _nextParametricIndex = NextNameIndex(Items.OfType<ParametricDocumentItem>().Select(item => item.CurveName), 'p');
         _nextColorIndex = Items.Count;

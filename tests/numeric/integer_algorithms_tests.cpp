@@ -1,4 +1,4 @@
-// 整数平方根・階乗などの整数算法の回帰テスト
+// Regression tests for integer algorithms.
 #include "integer_algorithms_tests.hpp"
 
 #include "numeric/integer_algorithms.hpp"

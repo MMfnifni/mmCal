@@ -5,9 +5,15 @@
 #include "numeric/rational.hpp"
 #include "numeric/real_number.hpp"
 
+#include <cstdint>
 #include <optional>
 
 namespace mmcal::mathematics {
+
+// A missing result for a nonnegative input and positive degree proves that
+// at least one reduced rational component is not a perfect power.
+[[nodiscard]] std::optional<numeric::Rational> perfectPositiveRationalNthRoot(
+    const numeric::Rational& value, std::uint64_t degree);
 
 // 正の有理数 q に対して
 //     sqrt(q) = coefficient * sqrt(radicand)

@@ -43,6 +43,18 @@
     <MmCalEnginePath>$(RepoRoot)build\$(MmCalEnginePlatform)\$(Configuration)\mmCal.Engine.exe</MmCalEnginePath>
     <MmPlotIconPath>$(RepoRoot)res\icon\mmPlot.ico</MmPlotIconPath>
     <ApplicationIcon>$(MmPlotIconPath)</ApplicationIcon>
+    <StartupObject></StartupObject>
+    <SignAssembly>False</SignAssembly>
+    <Authors>mmKreutzef(Daiki.NIIMI.)</Authors>
+    <NeutralLanguage>ja-JP</NeutralLanguage>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x86'">
+    <DebugType>none</DebugType>
   </PropertyGroup>
 
   <ItemGroup>
@@ -55,8 +67,7 @@
       <Link>App.xaml</Link>
     </ApplicationDefinition>
 
-    <Page Include="$(MmPlotSourceRoot)\**\*.xaml"
-          Exclude="$(MmPlotSourceRoot)\App.xaml">
+    <Page Include="$(MmPlotSourceRoot)\**\*.xaml" Exclude="$(MmPlotSourceRoot)\App.xaml">
       <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
     </Page>
 
@@ -71,17 +82,12 @@
   <!-- Visual Studioの公開プロファイルではMSBuildにネイティブエンジンの先行ビルドを要求できる。dotnet publishはこのターゲットを省略し，publish-mmPlot.cmdがVisual Studio MSBuildでエンジンをビルドしてから.NET SDKを呼ぶ。
        
        -->
-  <Target Name="BuildMmCalEngineForVisualStudioPublish"
-          BeforeTargets="EnsureMmPlotBuildInputs"
-          Condition="'$(BuildEngineBeforePublish)' == 'true' and '$(MSBuildRuntimeType)' == 'Full' and '$(DesignTimeBuild)' != 'true'">
-    <MSBuild Projects="$(MSBuildProjectDirectory)\..\mmCal.Engine\mmCal.Engine.vcxproj"
-             Targets="Build"
-             Properties="Configuration=$(Configuration);Platform=$(MmCalEnginePlatform);SolutionDir=$(MSBuildProjectDirectory)\..\..\" />
+  <Target Name="BuildMmCalEngineForVisualStudioPublish" BeforeTargets="EnsureMmPlotBuildInputs" Condition="'$(BuildEngineBeforePublish)' == 'true' and '$(MSBuildRuntimeType)' == 'Full' and '$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\mmCal.Engine\mmCal.Engine.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(MmCalEnginePlatform);SolutionDir=$(MSBuildProjectDirectory)\..\..\" />
   </Target>
 
   <Target Name="EnsureMmPlotBuildInputs" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Error Condition="!Exists('$(MmCalEnginePath)')"
-           Text="mmCal.Engine was not built at $(MmCalEnginePath). Build the solution first, use the mmPlot publish profile in Visual Studio, or run publish-mmPlot.cmd." />
+    <Error Condition="!Exists('$(MmCalEnginePath)')" Text="mmCal.Engine was not built at $(MmCalEnginePath). Build the solution first, use the mmPlot publish profile in Visual Studio, or run publish-mmPlot.cmd." />
     <Error Condition="!Exists('$(MmPlotIconPath)')" Text="mmPlot icon was not found at $(MmPlotIconPath)." />
   </Target>
 </Project>

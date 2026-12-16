@@ -5,6 +5,7 @@
 /CMakeCache.txt
 /cmake_install.cmake
 /CTestTestfile.cmake
+/Testing/
 RCa11144
 
 # Visual Studio
@@ -14,6 +15,7 @@ RCa11144
 *.suo
 *.user
 *.ipch
+*.aps
 *.ipdb
 *.iobj
 *.pdb
@@ -21,9 +23,7 @@ RCa11144
 *.obj
 *.lib
 *.exe
-/projects/**/*.svg
-/projects/**/*.eps
-/projects/**/*.pdf
+/projects/mmCal.Linux/x64/
 
 # CMake generators
 Makefile
@@ -42,3 +42,9 @@ tools/FFT_tool/*.txt
 # .NET
 /projects/**/bin/
 /projects/**/obj/
+
+# Test output and Python caches
+/test_results/
+/test_set/calculus_results/
+__pycache__/
+*.pyc

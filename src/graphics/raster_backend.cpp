@@ -932,7 +932,12 @@ RasterRenderResult renderRaster(const GraphicsScene& scene, const RasterRenderOp
         dpiX = static_cast<double>(width) * 25.4 / scene.extent.widthMm;
         dpiY = static_cast<double>(height) * 25.4 / scene.extent.heightMm;
         const double relativeDifference = std::abs(dpiX - dpiY) / std::max(dpiX, dpiY);
-        if (relativeDifference > 0.002)
+        // A single physical scale may round to different effective x/y DPI on a small raster.
+        const double minimumScale = std::max((width - 0.5) / scene.extent.widthMm,
+            (height - 0.5) / scene.extent.heightMm);
+        const double maximumScale = std::min((width + 0.5) / scene.extent.widthMm,
+            (height + 0.5) / scene.extent.heightMm);
+        if (relativeDifference > 0.002 && minimumScale >= maximumScale)
             return RasterRenderResult{RasterRenderStatus::InvalidOptions, std::nullopt};
     }
     width = std::max<std::uint32_t>(1, width);

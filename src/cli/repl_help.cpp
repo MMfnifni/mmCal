@@ -50,7 +50,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "n: A non-negative integer.",
         "fact[10]  ->  3628800"),
 
-    HELP(Derivative,
+    HELP_NOTE(Derivative,
         "Differentiates an expression symbolically.",
         "D[expression, variable]\n"
         "D[expression, {variable, order}]\n"
@@ -58,9 +58,94 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "expression: Held while differentiation variables are bound.\n"
         "variable: A symbol.\n"
         "order: A non-negative integer; specifications are applied left to right.",
+        "Polynomial-predicate cases can certify rational boundaries using safe elementary local series. Missing points and unproved joins retain D. Real absolute powers include proved smooth zeros; arbitrary function smoothness is not classified. Integral-function differentiation uses the formal Leibniz rule and skips stationary endpoint values.",
         "D[exp[x^2], x]  ->  2x exp[x^2]\n"
         "D[x^2 y^3, x, y]  ->  6x y^2\n"
-        "D[sin[x], {x, 4}]  ->  sin[x]"),
+        "D[sin[x], {x, 4}]  ->  sin[x]\n"
+        "D[cases[(exp[x]-1)/x if x!=0;1 if x==0], x]"),
+    HELP_NOTE(ImplicitDerivative,
+        "Differentiates a regular local implicit function y(x).",
+        "implicitD[F, y, x]\n"
+        "implicitD[lhs == rhs, y, {x, order}, assumptions]",
+        "F: A scalar relation F == 0, equality, or array of independent relations.\n"
+        "y: The dependent symbol; x: The distinct independent symbol.\n"
+        "order: A nonnegative exact integer; default 1. Assumptions are optional.",
+        "Returns -F_x/F_y and repeated total derivatives partial_x + y' partial_y. The relation and regularity/domain conditions remain in cases. Both symbols are locally held. It does not select an implicit branch or assign y.",
+        "implicitD[x^2+y^2 == 1, y, x]\n"
+        "implicitD[y-x^3, y, {x, 2}]"),
+    HELP_NOTE(InverseDerivative,
+        "Differentiates a regular local inverse at the image f(x).",
+        "inverseD[f, x]\n"
+        "inverseD[f, {x, order}, assumptions]",
+        "f: A scalar expression in x, or an array of expressions.\n"
+        "x: The held preimage symbol.\n"
+        "order: A nonnegative exact integer; default 1. Assumptions are optional.",
+        "The result is (f^-1)^(order)(f(x)), expressed in x, using (1/f') d/dx. It does not compute or choose a global inverse. f' != 0 and source/derivative domains remain in cases; order zero returns x on the regular local-inverse domain.",
+        "inverseD[x^3, x]\n"
+        "inverseD[exp[x], {x, 2}]"),
+    HELP_NOTE(ParametricDerivative,
+        "Computes dy/dx and higher derivatives along a regular parametric curve.",
+        "parametricD[{X, Y}, t]\n"
+        "parametricD[{X, Y}, {t, order}, assumptions]",
+        "X, Y: Scalar coordinate expressions in the held parameter t.\n"
+        "order: A nonnegative exact integer; default 1. Assumptions are optional.",
+        "Uses (1/X') d/dt repeatedly. X' != 0 and coordinate/derivative domains remain in cases, including when factors cancel. Vertical or stationary parametrizations are not assigned a finite slope. Order zero returns Y on the regular graph domain. Angle units retain their session or explicit meaning.",
+        "parametricD[{t^2,t^3}, t]\n"
+        "parametricD[{t^2,t^3}, {t, 2}]"),
+    HELP_NOTE(SmoothQ,
+        "Checks finite-order smoothness along a real variable.",
+        "smoothQ[expression, {x, point}, order]\n"
+        "smoothQ[expression, {x, lower, upper}, order, assumptions]",
+        "order: 0 (continuous), 1 (C1), or 2 (C2). x is held and real.\n"
+        "Bounds: Real, finite and provably lower < upper. Assumptions are optional.",
+        "Point queries use both sides; closed-interval endpoints use the inward side. True is proved, False is disproved or undefined, and Unknown retains smoothQ without a warning. Arrays are checked componentwise as one vector-valued function. Polynomial/rational domains, finite rational cases boundaries and safe elementary compositions are supported. This does not certify arbitrary C-infinity regularity or analyticity.",
+        "smoothQ[abs[x], {x,0}, 1]  ->  False\n"
+        "smoothQ[abs[x]^3, {x,-1,1}, 2]  ->  True\n"
+        "smoothQ[f[x], {x,0}, 1]  ->  smoothQ[f[x], {x,0}, 1]"),
+    HELP_NOTE(AreaBetween,
+        "Constructs unsigned area between real scalar graphs.",
+        "areaBetween[f, {x, lower, upper}]\nareaBetween[f, g, {x, lower, upper}, parameterAssumptions]",
+        "One graph uses the x-axis as its second boundary. The variable is held; bounds are finite real values. Assumptions are optional.",
+        "Requires proved finite real ranges or supported bounded piecewise graphs, then integrates abs[f-g] with supported exact intersection/sign partitions. Reversed bounds preserve area. Unproved source domains retain the call; unsupported integration remains explicit. An unspecified closed region is not inferred.",
+        "areaBetween[x,x^2,{x,0,1}]  ->  1/6\nareaBetween[x^2,2,{x,-2,2}]  ->  (16sqrt[2]-8)/3"),
+    HELP_NOTE(RevolutionVolume,
+        "Constructs disk or washer volume about the horizontal axis.",
+        "revolutionVolume[radius, {x, lower, upper}]\nrevolutionVolume[outerRadius, innerRadius, {x, lower, upper}, parameterAssumptions]",
+        "Radii are scalar real curves in the held variable. One signed curve uses its square. Finite real bounds; optional parameter assumptions.",
+        "Two radii require 0 <= innerRadius <= outerRadius throughout the interval. Returns Pi times the integral of their squared difference. Crossing or unproved radii retain the call. Reversed bounds preserve volume. Arbitrary cross sections and shell axes require explicit construction.",
+        "revolutionVolume[x,{x,0,1}]  ->  Pi/3\nrevolutionVolume[2,x,{x,0,1}]  ->  11Pi/3"),
+    HELP_NOTE(ArcLength,
+        "Constructs graph or parametric Euclidean arc length.",
+        "arcLength[curve, {t, lower, upper}]\narcLength[curve, {t, lower, upper}, parameterAssumptions]",
+        "curve is a scalar graph or a rank-1 Array with 2 through 16 coordinates. The real parameter is held; endpoints are finite.",
+        "Requires proved real C1 coordinates, then integrates sqrt[sum[D[coordinate,t]^2]]. Exact trig-square reduction connects supported elliptic E speeds and cycloids. Reversed bounds preserve length. Unproved corners or singular parameterizations retain the call and may be split manually. Repeated traversal counts repeatedly.",
+        "arcLength[x^2,{x,0,1}]\narcLength[{cos[t],sin[t]},{t,0,2Pi}]  ->  2Pi\narcLength[{t-sin[t],1-cos[t]},{t,0,2Pi}]  ->  8 (Rad)"),
+    HELP_NOTE(SurfaceOfRevolution,
+        "Constructs area swept about the horizontal axis.",
+        "surfaceOfRevolution[curve, {t, lower, upper}]\nsurfaceOfRevolution[curve, {t, lower, upper}, parameterAssumptions]",
+        "curve is a scalar graph or {horizontalCoordinate,signedRadius}. Finite real bounds and optional parameter assumptions; the parameter is held.",
+        "Requires proved real C1 coordinates and integrates 2Pi abs[radius] times Euclidean speed. Reversed bounds preserve area. Parameterization multiplicity is retained; caps and overlaps in a physical boundary require separate construction.",
+        "surfaceOfRevolution[x,{x,0,1}]  ->  Pi sqrt[2]\nsurfaceOfRevolution[1,{x,0,2}]  ->  4Pi"),
+    HELP_NOTE(Prove,
+        "Proves a scalar relation on a closed real interval.",
+        "prove[condition, {x, lower, upper}]\n"
+        "prove[condition, {x, lower, upper}, parameterAssumptions]",
+        "condition: Equality, inequality, or conjunction of relations.\n"
+        "x: A locally held real symbol. Bounds must be finite and ordered.\n"
+        "Optional assumptions concern parameters; the x-domain comes from the interval.",
+        "True requires a domain-aware exact identity, a sufficient range bound, or a derivative/convexity certificate. False requires a defined counterexample. Unsupported or undefined domains retain prove without a warning. Finite source-defined integral functions are supported when their integrands have proved continuous real ranges. Inner formal D/FTC expressions are used only after proving the original source finite and continuous, including inside finite sums and user functions. Nested calculus diagnostics retain their normal contract. This is a bounded sufficient-condition prover.",
+        "prove[x-sin[x]>=0, {x,0,Pi}]\n"
+        "prove[exp[x]>=1+x, {x,-2,2}]\n"
+        "prove[log[x^2]==2*log[x], {x,1,2}]"),
+    HELP_NOTE(IntegralBounds,
+        "Returns proved lower and upper bounds for a finite real integral.",
+        "integralBounds[expression, {x, lower, upper}]\n"
+        "integralBounds[expression, {x, lower, upper}, parameterAssumptions]",
+        "expression: A real scalar function in the held variable x.\n"
+        "Bounds: Finite real values. Reversed bounds reverse the resulting enclosure.",
+        "Returns {lowerBound, upperBound}, using proved continuous ranges, exact Bernstein polynomial coefficients, and monotone elementary range rules. Bounds need not be optimal. Poles, holes, unsupported branches and unproved parameter domains retain the request. It does not certify arbitrary improper integrals.",
+        "integralBounds[exp[-x^2], {x,0,1}]\n"
+        "integralBounds[x^2, {x,-1,1}]"),
     HELP_NOTE(SymbolicIntegral,
         "Integrates an expression symbolically, optionally over exact bounds and assumptions.",
         "integrate[expression, variable]\n"
@@ -70,11 +155,31 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "expression: Held while the integration variable is locally bound.\n"
         "variable: A symbol, or {symbol, lower, upper} for a definite integral.\n"
         "assumptions: A predicate such as x >= 0 or element[x, Real].",
-        "Arrays and ragged braces are integrated scalar leaf by scalar leaf, preserving shape, assumptions, and successful components. Indefinite results omit the arbitrary additive constant. Singularities are checked over a definite interval; Cauchy principal values are not assumed.",
+        "Arrays and ragged braces are integrated scalar leaf by scalar leaf, preserving shape, assumptions, and successful components. Indefinite results omit the arbitrary additive constant. Supported families include polynomial-exp-log-trig products, Gaussian-trig moments, complex resonances, finite mixed-phase trig powers, and bounded Euler substitutions for a single Rational quadratic radical. Rational trig paths share compatible phases and angle scales. Finite definite intervals also use proved odd/even symmetry and f(x)+f(a+b-x) reductions, including King ratios with positive real exponents. Reflection requires continuity of the original source on the whole closed interval; large or symbolic powers need not be expanded. Default and explicit angle units and reversed bounds are preserved. Other finite paths join proved local charts, partition supported real affine, Rational-quadratic and affine-trig cases/abs boundaries, and use proved inward endpoint limits. Commensurate affine trig periods reduce long intervals to one finite period and a remainder. Wallis powers use Beta when exponents exceed -1. Reciprocal log-rational kernels give zero only after proving convergence. Finite polynomial-exp parameter moments include their zero-rate value, and D carries open parameter assumptions into nested integrals. Moving jumps must first be integrated or the outer D remains held. Removable internal points use separate finite one-sided limits and open-interval proofs; radial Beta moments cover supported pairs of singular endpoints. Point assumptions on the integration variable cannot remove poles or fill the original function. Euler quadratic-constant-field chart connections remain held. Direct-chain squares, mixed principal rational powers and short tan/cot substitutions are also recognized. Log-sin/cos/tan moments through order two, supported Wallis-weighted log moments and real Jensen log-trig families now close on proved physical phase intervals. Short finite sum/product/quotient decomposition requires each ordinary component integral to converge. Generated product/quotient differential primitives are checked by exact differentiation. Cauchy principal values are not assumed. Positive Rational inverse powers of a nonzero-slope affine base are integrated without degree expansion. Proved real quadratic coefficients with a positive completed-square offset use local atan/asinh/asin primitives and safe finite intervals. Positive affine Euler Beta intervals support scaled powers and roots; Gamma densities accept products, reciprocal powers, sqrt/cbrt and denominator exponentials on the proved positive half-line. Parameter dilogarithm kernels retain their principal branches. Large supported Wallis intervals can remain in compact Beta form. These are bounded family extensions, not a complete elementary decision procedure.",
         "integrate[x^2, x]  ->  x^3/3\n"
         "integrate[sin[x], {x, 0, Pi}]  ->  2\n"
-        "integrate[abs[x], x, x >= 0]  ->  x^2/2"),
-    HELP(Limit,
+        "integrate[x*exp[cos[x]], {x,-Pi,Pi}]  ->  0 (Rad)\n"
+        "integrate[x*sin[x]/(1+cos[x]^2), {x,0,Pi}]  ->  Pi^2/4 (Rad)\n"
+        "integrate[sin[x]^n/(sin[x]^n+cos[x]^n), {x,0,Pi/2}, n>0]  ->  Pi/4 (Rad)\n"
+        "integrate[abs[x], x, x >= 0]  ->  x^2/2\n"
+        "integrate[atan[x]/(1+x^2), x]  ->  atan[x]^2/2 (Rad)\n"
+        "integrate[1/(sqrt[x]+x^(1/3)), x]\n"
+        "integrate[exp[x]*log[x], x]  ->  exp[x]log[x]-Ei[x]\n"
+        "integrate[x^2*exp[-x^2], x]  ->  sqrt[Pi]erf[x]/4-x exp[-x^2]/2\n"
+        "integrate[1/(2+cos[x]), {x,0,2*Pi}]  ->  2Pi/sqrt[3] (Rad)\n"
+        "integrate[abs[sin[x]], {x,0,1000000*Pi}]  ->  2000000 (Rad)\n"
+        "integrate[log[x]/(1+x^2), {x,0,Infinity}]  ->  0\n"
+        "integrate[sin[x]^n, {x,0,Pi/2}, n>-1]  ->  beta[(n+1)/2,1/2]/2 (Rad)\n"
+        "integrate[1/(x+sqrt[x^2+1]), x]\n"
+        "integrate[exp[x]*log[x]*sin[x], x]\n"
+        "integrate[1/sqrt[1-x^2], {x,-1,1}]  ->  Pi\n"
+        "integrate[cases[-1 if x<0;2], {x,-1,1}]  ->  1\n"
+        "integrate[log[sin[x]], {x,0,Pi/2}]  ->  -Pi log[2]/2 (Rad)\n"
+        "integrate[(x*cos[x]-sin[x])/x^2, x]  ->  sin[x]/x\n"
+        "integrate[1/(1+x)^64, x]  ->  -1/(63(x+1)^63)\n"
+        "integrate[1/sqrt[a*x^2+b], x, {a>0,b>0}]  ->  asinh[x sqrt[a]/sqrt[b]]/sqrt[a]\n"
+        "integrate[sqrt[x]*exp[-a*x^2], {x,0,Infinity}, a>0]  ->  gamma[3/4]/(2a^(3/4))"),
+    HELP_NOTE(Limit,
         "Computes an exact or symbolic limit, including one-sided limits.",
         "limit[expression, variable, point]\n"
         "limit[expression, variable, point, direction]\n"
@@ -82,6 +187,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "expression: Held while variable is locally bound.\n"
         "variable: The symbol tending to point.\n"
         "direction: Optional -1 for the left or 1 for the right; omission requests a two-sided limit. The compact brace form is equivalent to the four-argument form. Proven periodic oscillation with no single limiting value returns Indeterminate.",
+        "Uniform left/right/midpoint Riemann sums connect to a finite integral after proving bounded real integrability. Infinity cases select the eventual rational branch. Polynomial-exponential-logarithmic leading growth and balanced positive-affine Gamma ratios are compared exactly. Supported Wallis/Beta integrals use eventual parameter assumptions. Unknown cancellation, branches or recurrence families remain held.",
         "limit[sin[x]/x, x, 0]  ->  1\n"
         "limit[sin[1/x], x, 0, 1]  ->  Indeterminate\n"
         "limit[x sin[1/x], x, 0]  ->  0\n"
@@ -119,6 +225,20 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "seriesData: The evaluated result of series, before normal/toNormal.",
         "Rows are {exponent, logPower, coefficient}, representing coefficient*t^exponent*log[t]^logPower. t=x-center, or t=1/x at Infinity. Terms outside the known truncation range are never invented. The result is an N x 3 Array, including shape {0,3} for a zero series. Use map for multiple series.",
         "seriesTerms[series[1/x, {x, 0, 3}]]  ->  {{-1, 0, 1}}"),
+    HELP_NOTE(InputForm,
+        "Prints an exact result for reuse, independently of fixed display digits.",
+        "inputForm[expression]",
+        "expression: The value to display, including an exact solution set or an array of solutions.",
+        "The printed solutionSet constructor retains solver variables, domains, branch parameters, conditions and multiplicity. Plot, ParametricPlot and ListPlot carry an explicit AngleUnit option so pasted curves retain their original angle unit.",
+        "inputForm[1/1000000]  ->  1/1000000\n"
+        "inputForm[solve[x==x,x,Real]]  ->  solutionSet[{element[x, Real]}, All]"),
+    HELP_NOTE(SolutionSet,
+        "Reads an exact solution-set constructor emitted by inputForm.",
+        "solutionSet[{variables and domains}, outcome]\n"
+        "solutionSet[{variables and domains}, outcome, conditions]",
+        "Variables use element[x, Real]. Outcomes include finite branches, {}, All, Unresolved and solutionCases.",
+        "Variables, bound values and branch conditions are held independently of current assignments.",
+        "solutionValues[solutionSet[{element[x, Real]}, {x==1}],x]  ->  {1}"),
     HELP_NOTE(SolutionValues,
         "Extracts values of unconditional finite isolated solution branches.",
         "solutionValues[solutions]\n"
@@ -501,7 +621,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "expression: Held while variable is bound and first differentiated by D.\n"
         "variable: A symbol.\n"
         "point: An exact value at which to evaluate.\n"
-        "digits: Optional significant decimal digits; default 16.",
+        "digits: Optional fractional decimal places; default 16.",
         "This is not a finite-difference formula: mmCal constructs D[expression,variable] first.",
         "diff[x^2, x, 3]  ->  6.0\n"
         "diff[sin[x], x, 0, 20]  ->  1.0000000000000000000"),
@@ -511,10 +631,11 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "nintegrate[expression, {variable, a, b}, digits]",
         "expression: Held while variable is locally bound.\n"
         "{variable,a,b}: A three-item iterator with finite exact bounds.\n"
-        "digits: Optional significant decimal digits; default 16.",
-        "Certified quadrature and derivative bounds must prove the final rounding. The whole interval is preflighted for singularities.",
+        "digits: Optional fractional decimal places; default 16.",
+        "Certified quadrature and derivative bounds must prove the final rounding. Wide real sin/cos intervals use certified ranges and adaptive subdivision. The whole interval is preflighted for singularities.",
         "nintegrate[x^2, {x, 0, 1}, 12]  ->  0.333333333333\n"
-        "nintegrate[sin[x], {x, 0, Pi}, 12]  ->  2.00000000000"),
+        "nintegrate[sin[x], {x, 0, Pi}, 12]  ->  2.00000000000\n"
+        "nintegrate[sin[10*x], {x, 0, 1}, 6]  ->  0.183907"),
 
     HELP(Cbrt,
         "Computes the real cube root of a real value.",
@@ -638,6 +759,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Branches shorter than a requested level are unchanged. Equal result shapes become dense arrays; differing lengths/ranks retain a general brace and outer row/block nesting. No selected entries means no function call and preserves all empty axes; existing empty rows are still visited at their selected level.",
         "map[sin, {0, Pi/2, Pi}]  ->  {0, 1, 0}\n"
         "map[sum, {{1,2},{3,4}}, 1]  ->  {3, 7}\n"
+        "map[mean, transpose[{{1,2},{3,4}}], 1]  ->  {2, 3}\n"
         "map[solve, {x==1,x^2==4}, {x,Real}]"),
     HELP(Range,
         "Builds an inclusive exact arithmetic progression.",
@@ -895,15 +1017,17 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
     HELP_NOTE(ArrayGet,
         "Extracts an array element/slice or a finite SolutionSet branch with zero-based indices.",
         "at[array, index1, index2, ...]\n"
+        "at[solutions, symbol]\n"
         "at[solutions, branchIndex]\n"
         "at[solutions, branchIndex, symbol]",
         "array: A dense array or general brace.\n"
         "indices: One or more zero-based integers within the corresponding dimensions.\n"
-        "solutions: A finite SolutionSet returned by solve.\n"
+        "solutions: A SolutionSet returned by solve.\n"
         "branchIndex: A zero-based explicit solution-branch index.\n"
         "symbol: A solved variable whose binding value is requested.",
-        "Array prefixes return the remaining subarray. SolutionSet branch selection preserves branch conditions, free variables, multiplicity, and solver-variable domains; the three-argument form returns only the selected binding value.",
+        "at[solutions,symbol] returns one value per unconditional finite branch as a vector, including {} for an empty result. The solver symbol is held even when assigned. Use at[solutions,0] to inspect the first branch and its conditions. Array prefixes return the remaining subarray. SolutionSet branch selection preserves branch conditions, free variables, multiplicity, and solver-variable domains; the three-argument form returns only the selected binding value.",
         "at[{{1, 2}, {3, 4}}, 1, 0]  ->  3\n"
+        "at[solve[x^2 == 1, x], x]  ->  {1, -1}\n"
         "at[solve[x^2 == 1, x], 0]  ->  {x == 1}\n"
         "at[solve[{x+y == 3, x*y == 2}, {x,y}], 1, y]  ->  1"),
     HELP_NOTE(Reshape,
@@ -1721,7 +1845,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "equation: An equality, ordered inequality, or brace of equations.\n"
         "variable: A user symbol, or a brace of symbols for a system.\n"
         "domain: Integer, Rational, Real, or Complex; default equation domain is Complex. A constraint may be used instead.",
-        "The domain-only shorthand infers a variable only when exactly one unknown user symbol exists. Square symbolic-coefficient linear systems use compact triangular/block solutions, pivot-free determinant coefficients, or held exact det expressions for large independent-parameter matrices. The nonsingular case is conditional on det != 0; singular parameter cases may remain unresolved. Affine Exp/Sin/Cos/Tan equations in the default Complex domain return integer-parameter periodic families. Principal inverse restrictions remain attached as branch conditions.",
+        "Extract a vector of unconditional values with at[solutions,x]. Inspect a branch with at[solutions,0]. The domain-only shorthand infers a variable only when exactly one unknown user symbol exists. Square symbolic-coefficient linear systems use compact triangular/block solutions, pivot-free determinant coefficients, or held exact det expressions for large independent-parameter matrices. The nonsingular case is conditional on det != 0; singular parameter cases may remain unresolved. Affine Exp/Sin/Cos/Tan equations in the default Complex domain return integer-parameter periodic families. Principal inverse restrictions remain attached as branch conditions.",
         "solve[x^2==1, x]  ->  {x==1, x==-1}\n"
         "solve[x^2+1==0, x, Real]  ->  {}\n"
         "solve[{2x+3y==5, x-2y==9}, {x, y}]  ->  {{x==37/7, y==-13/7}}\n"
@@ -1760,8 +1884,9 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Retrieves a previous input expression and reevaluates it in the current session.",
         "In[index]",
         "index: A nonzero integer. Positive values are absolute prompt numbers; negative values count prior input slots relative to the current input.",
-        "In uses current definitions and RNG state. @, @@, @@@, ... abbreviate In[-1], In[-2], In[-3], ... .",
-        "In[1]\n"
+        "In uses current definitions and RNG state. @, @@, @@@, ... abbreviate In[-1], In[-2], In[-3], ... . During replay a nested relative In counts from the saved line.",
+        "2+3  ->  5\n"
+        "In[1]  ->  5\n"
         "In[-1]\n"
         "N[@, 30]"),
     HELP_NOTE(OutputHistory,
@@ -1769,7 +1894,8 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Out[index]",
         "index: A nonzero integer. Positive values are absolute input numbers; negative values count successful outputs from the most recent.",
         "%, %%, %%%, ... abbreviate Out[-1], Out[-2], Out[-3], ... . Failed evaluations have no positive Out snapshot.",
-        "Out[1]\n"
+        "2+3  ->  5\n"
+        "Out[1]  ->  5\n"
         "Out[-1]\n"
         "%"),
     HELP(Exit,
@@ -1826,6 +1952,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "Plot[expression, {variable, lower, upper}, AspectRatio -> r]\n"
         "Plot[expression, {variable, lower, upper}, Ticks -> True|False]\n"
         "Plot[expression, {variable, lower, upper}, PlotPoints -> n]\n"
+        "Plot[expression, {variable, lower, upper}, AngleUnit -> Rad|Deg|Grad]\n"
         "Plot[{expression1, expression2, ...}, {variable, lower, upper}]",
         "expression: A scalar expression in the bound variable; a one-dimensional array plots multiple curves.\n"
         "variable: The locally bound plot variable.\n"
@@ -1848,6 +1975,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "ParametricPlot[{x, y}, {parameter, lower, upper}, PlotPoints -> n]",
         "x, y: Scalar coordinate expressions in the bound parameter.\n"
         "parameter: The locally bound sampling parameter.\n"
+        "AngleUnit: Rad, Deg or Grad, applying to both coordinates and the bounds.\n"
         "lower, upper: Finite parameter bounds.\n"
         "AspectRatio: Optional positive finite height/width ratio.\n"
         "Ticks: True by default; False hides major tick marks and labels while keeping axes.\n"
@@ -1871,7 +1999,7 @@ constexpr FunctionHelpEntry functionHelpEntries[] = {
         "ListPlot[{{x1, y1}, {x2, y2}, ...}]\n"
         "ListPlot[data, Joined -> True|False]\n"
         "ListPlot[data, AspectRatio -> r, Ticks -> True|False]",
-        "data: A non-empty 1D array, N x 1 array, or N x 2 array. Options: Joined, AspectRatio, Ticks.",
+        "data: A non-empty 1D array, N x 1 array, or N x 2 array. Options: Joined, AspectRatio, Ticks, AngleUnit -> Rad|Deg|Grad.",
         "A one-dimensional array is placed on the number line as {x,0}. Nx1 data is equivalent. Nx2 data is interpreted as explicit 2D points. Higher-rank, three-column, and ragged data are rejected rather than projected implicitly. Joined defaults to False; Joined -> True preserves point markers and adds a polyline in input order. PlotPoints is not accepted because the input points are already explicit.",
         "ListPlot[{1, 2, 3, 4}]\n"
         "ListPlot[{{1, 2}, {3, 4}, {5, 1}}, Joined -> True]\n"
@@ -2085,92 +2213,9 @@ void printReplHelpSummary(std::ostream& output) {
         << "  :fix <0..1000>|off         set fixed display digits\n"
         << "  :layout <auto|single|multi> set interactive output layout\n"
         << "  :status                    show session status\n"
+        << "  :cancel                    discard unfinished interactive input at ...>\n"
         << "  :quit, :exit               leave the current session\n"
         << "  Exit[]                     leave the calculator\n";
-}
-
-[[nodiscard]] std::size_t damerauLevenshtein(
-    std::string_view left,
-    std::string_view right) {
-    const std::size_t width = right.size() + 1;
-    std::vector<std::size_t> distances((left.size() + 1) * width);
-    for (std::size_t i = 0; i <= left.size(); ++i)
-        distances[i * width] = i;
-    for (std::size_t j = 0; j <= right.size(); ++j)
-        distances[j] = j;
-
-    for (std::size_t i = 1; i <= left.size(); ++i) {
-        for (std::size_t j = 1; j <= right.size(); ++j) {
-            const std::size_t substitution = distances[(i - 1) * width + j - 1]
-                + (left[i - 1] == right[j - 1] ? 0U : 1U);
-            const std::size_t deletion = distances[(i - 1) * width + j] + 1;
-            const std::size_t insertion = distances[i * width + j - 1] + 1;
-            std::size_t best = std::min({substitution, deletion, insertion});
-            if (i > 1 && j > 1 && left[i - 1] == right[j - 2]
-                && left[i - 2] == right[j - 1]) {
-                best = std::min(best, distances[(i - 2) * width + j - 2] + 1);
-            }
-            distances[i * width + j] = best;
-        }
-    }
-    return distances[left.size() * width + right.size()];
-}
-
-[[nodiscard]] std::vector<std::string> helpTopicNames(
-    const evaluation::BuiltinRegistry& registry) {
-    const auto available = registry.sourceFunctionNames();
-    std::vector<std::string> names{available.begin(), available.end()};
-    names.reserve(names.size() + std::size(constantHelpEntries));
-    for (const ConstantHelpEntry& entry : constantHelpEntries)
-        names.emplace_back(entry.name);
-    std::sort(names.begin(), names.end());
-    return names;
-}
-
-[[nodiscard]] std::string suggestHelpTopic(
-    std::string_view requested,
-    const evaluation::BuiltinRegistry& registry) {
-    if (requested.empty() || requested.size() > 128)
-        return {};
-
-    // これらは案内用の略記であり，呼出し可能な別名ではない。
-    constexpr std::pair<std::string_view, std::string_view> commonShorthands[] = {
-        {"qr", "qrDecomposition"},
-        {"lu", "luDecomposition"},
-    };
-    for (const auto& [shortName, fullName] : commonShorthands) {
-        if (requested == shortName)
-            return std::string{fullName};
-    }
-
-    const std::vector<std::string> names = helpTopicNames(registry);
-    std::string prefixMatch;
-    if (requested.size() >= 2) {
-        for (const std::string& name : names) {
-            if (name.starts_with(requested)
-                && (prefixMatch.empty() || name.size() < prefixMatch.size())) {
-                prefixMatch = name;
-            }
-        }
-    }
-    if (!prefixMatch.empty())
-        return prefixMatch;
-
-    std::string bestName;
-    std::size_t bestDistance = std::numeric_limits<std::size_t>::max();
-    for (const std::string& name : names) {
-        const std::size_t distance = damerauLevenshtein(requested, name);
-        if (distance < bestDistance
-            || (distance == bestDistance && (bestName.empty() || name.size() < bestName.size()))
-            || (distance == bestDistance && name.size() == bestName.size() && name < bestName)) {
-            bestDistance = distance;
-            bestName = name;
-        }
-    }
-
-    const std::size_t threshold = requested.size() <= 4 ? 1
-        : requested.size() <= 8 ? 2 : 3;
-    return bestDistance <= threshold ? bestName : std::string{};
 }
 
 void printConstantHelp(const ConstantHelpEntry& entry, std::ostream& output) {
@@ -2220,6 +2265,10 @@ bool handleReplHelpCommand(
         output << "Usage: :status\n";
         return true;
     }
+    if (requested == ":cancel" || requested == "cancel") {
+        output << "At the ...> prompt, type :cancel on its own line to discard unfinished input.\n";
+        return true;
+    }
     if (requested == ":quit" || requested == "quit"
         || requested == ":exit" || requested == "exit") {
         output << "Usage: :quit\nAlias: :exit\n";
@@ -2233,7 +2282,10 @@ bool handleReplHelpCommand(
     const evaluation::BuiltinDefinition* definition = registry.find(requested);
     if (!definition || !definition->sourceCallable) {
         output << "No help for '" << requested << "'.";
-        const std::string suggestion = suggestHelpTopic(requested, registry);
+        std::vector<std::string_view> constants;
+        for (const auto& entry : constantHelpEntries)
+            constants.push_back(entry.name);
+        const std::string suggestion = registry.suggestSpelling(requested, constants);
         if (!suggestion.empty())
             output << " Did you mean '" << suggestion << "'?";
         output << "\nUse :help functions or :help constants to list available topics.\n";

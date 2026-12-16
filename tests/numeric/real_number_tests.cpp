@@ -1,4 +1,4 @@
-// 整数・有理数を統合するRealNumberの回帰テスト
+// Regression tests for real number.
 #include "real_number_tests.hpp"
 
 #include "numeric/real_number.hpp"

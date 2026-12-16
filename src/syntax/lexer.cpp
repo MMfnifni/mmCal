@@ -140,6 +140,13 @@ std::vector<Token> Lexer::tokenize() {
         case '%':
             append(makeToken(TokenKind::Percent, begin));
             break;
+        case '&':
+            if (current() != '&')
+                error::throwCalcError(error::CalcErrorType::Syntax,
+                    "Logical conjunction uses '&&'", makeToken(TokenKind::End, begin).span);
+            advance();
+            append(makeToken(TokenKind::LogicalAnd, begin));
+            break;
         case '@':
             append(makeToken(TokenKind::At, begin));
             break;
@@ -185,11 +192,24 @@ std::vector<Token> Lexer::tokenize() {
             else
                 append(makeToken(TokenKind::Bang, begin));
             break;
-        default:
-            error::throwCalcError(
-                error::CalcErrorType::Syntax,
-                std::string{"Unexpected character: "} + value,
+        default: {
+            const auto text = sourceText_.substr(begin.offset);
+            const auto bytes = source::utf8ScalarLength(text);
+            if (!bytes)
+                error::throwCalcError(error::CalcErrorType::Syntax, "Invalid UTF-8 byte in input",
+                    makeToken(TokenKind::End, begin).span);
+            for (std::size_t i = 1; i < bytes; ++i)
+                advance();
+            const auto character = text.substr(0, bytes);
+            std::string message{"Unexpected character: "};
+            message += character;
+            if (character == "°")
+                message += ". Write angles in degrees as 30 Deg.";
+            else if (character == "π")
+                message += ". Use Pi for the circle constant.";
+            error::throwCalcError(error::CalcErrorType::Syntax, std::move(message),
                 makeToken(TokenKind::End, begin).span);
+        }
         }
     }
 }
@@ -221,7 +241,7 @@ char Lexer::advance() noexcept {
         ++line_;
         column_ = 1;
     }
-    else
+    else if ((static_cast<unsigned char>(value) & 0xc0) != 0x80)
         ++column_;
 
     return value;
@@ -289,6 +309,14 @@ Token Lexer::lexNumber() {
                     "Prefixed integer requires at least one digit",
                     source::SourceSpan{begin, position()});
 
+            if (current() == '.') {
+                advance();
+                while (isRadixDigit(current()))
+                    advance();
+                error::throwCalcError(error::CalcErrorType::Syntax,
+                    "A radix fraction uses base#digits, for example 2#11.01 or 16#3.5",
+                    source::SourceSpan{begin, position()});
+            }
             return makeToken(TokenKind::Number, begin);
         }
 
@@ -314,7 +342,7 @@ Token Lexer::lexNumber() {
             while (current() >= '0' && current() <= '9')
                 advance();
         }
-        else if (hasSign) {
+        else if (hasSign && peek(2) == '\0') {
             advance();
             advance();
             error::throwCalcError(
@@ -346,6 +374,19 @@ Token Lexer::lexString() {
 
     bool escaped = false;
     while (!atEnd()) {
+        if (static_cast<unsigned char>(current()) >= 0x80) {
+            const auto scalar = position();
+            const auto bytes = source::utf8ScalarLength(sourceText_.substr(index_));
+            if (!bytes) {
+                advance();
+                error::throwCalcError(error::CalcErrorType::Syntax, "Invalid UTF-8 byte in input",
+                    source::SourceSpan{scalar, position()});
+            }
+            for (std::size_t i = 0; i < bytes; ++i)
+                advance();
+            escaped = false;
+            continue;
+        }
         const char value = advance();
 
         if (escaped) {

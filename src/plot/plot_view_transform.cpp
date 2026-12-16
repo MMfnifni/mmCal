@@ -3,6 +3,7 @@
 #include "numeric/big_int.hpp"
 #include "numeric/rounding_mode.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -66,7 +67,11 @@ using numeric::RoundingMode;
         return std::nullopt;
     const auto width = numeric::subtract(maximum, minimum, precisionBits, RoundingMode::NearestEven);
     const auto offset = numeric::subtract(value, minimum, precisionBits, RoundingMode::NearestEven);
-    const auto ratio = numeric::divide(offset, width, precisionBits, RoundingMode::NearestEven);
+    // Only the normalized ratio enters the graphics backend. Its raw mantissa
+    // can exceed double's exponent range even when the ratio is between 0 and 1.
+    const auto ratio = numeric::divide(offset, width,
+        std::min<std::size_t>(precisionBits, std::numeric_limits<double>::digits),
+        RoundingMode::NearestEven);
     const double result = unitToDouble(ratio);
     if (!std::isfinite(result))
         return std::nullopt;
@@ -141,10 +146,11 @@ std::optional<PlotViewTransform> makePlotViewTransform(
     std::optional<BigFloat> xMinimum;
     std::optional<BigFloat> xMaximum;
     for (const auto& request : requests) {
+        const auto curveAngles = request.options.anglesOr(angles);
         const auto lower = evaluateConstant(
-            request.lower, request, builtins, mathematics, angles, precisionBits);
+            request.lower, request, builtins, mathematics, curveAngles, precisionBits);
         const auto upper = evaluateConstant(
-            request.upper, request, builtins, mathematics, angles, precisionBits);
+            request.upper, request, builtins, mathematics, curveAngles, precisionBits);
         if (!lower || !upper || !(*lower < *upper))
             return std::nullopt;
         if (!xMinimum || *lower < *xMinimum)

@@ -37,6 +37,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
         return ">";
     case TokenKind::GreaterEqual:
         return ">=";
+    case TokenKind::LogicalAnd:
+        return "&&";
     case TokenKind::EqualEqual:
         return "==";
     case TokenKind::BangEqual:

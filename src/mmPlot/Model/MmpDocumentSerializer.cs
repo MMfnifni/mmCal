@@ -9,9 +9,12 @@ namespace mmPlot.Model;
 
 public sealed class MmpDocumentData
 {
+    [JsonRequired]
     public string Format { get; set; } = "mmPlot";
+    [JsonRequired]
     public int SchemaVersion { get; set; } = 1;
     public MmpViewData View { get; set; } = new();
+    [JsonRequired]
     public List<MmpItemData> Items { get; set; } = [];
 }
 
@@ -60,6 +63,7 @@ public static class MmpDocumentSerializer
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
+        AllowDuplicateProperties = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         // .mmpはHTMLへ埋め込むJSONではない。CAS式のx+1などを既定encoderの
@@ -110,9 +114,38 @@ public static class MmpDocumentSerializer
         if (data.SchemaVersion != CurrentSchemaVersion)
             throw new InvalidDataException(
                 $"Unsupported .mmp schema version {data.SchemaVersion}; this build supports version {CurrentSchemaVersion}.");
-        var range = new PlotViewRange(data.View.XMin, data.View.XMax, data.View.YMin, data.View.YMax);
-        if (!range.IsValid)
+        if (data.View is null || !ViewRange(data).IsValid)
             throw new InvalidDataException("The .mmp file contains an invalid view range.");
+        if (data.Items is null)
+            throw new InvalidDataException("The .mmp file has no item list.");
+
+        // 数式と図形は同じ ID 空間を使う。復元後に別の要素を更新・削除しないよう，
+        // エンジンに要求を送る前に，前方参照を含む文書全体で照合する。
+        var ids = new HashSet<ulong>();
+        var points = new HashSet<ulong>();
+        foreach (var item in data.Items)
+        {
+            if (item is null)
+                throw new InvalidDataException("The .mmp file contains a null item.");
+            if (!PlotDocument.IsObjectId(item.Id) || !ids.Add(item.Id))
+                throw new InvalidDataException($"Invalid or duplicate .mmp object ID {item.Id}.");
+            if (item.Type == "geometry" && item.Definition is "freePoint" or "midpoint")
+                points.Add(item.Id);
+        }
+        foreach (var item in data.Items)
+        {
+            if (item.Type != "geometry")
+                continue;
+            var expected = ParseDefinition(item.Definition) switch
+            {
+                GeometryDefinitionKind.FreePoint or GeometryDefinitionKind.ExplicitLine => 0,
+                GeometryDefinitionKind.CircleCenterRadius => 1,
+                _ => 2
+            };
+            if ((item.Dependencies?.Count ?? 0) != expected ||
+                item.Dependencies?.Any(id => id == item.Id || !points.Contains(id)) == true)
+                throw new InvalidDataException($"Invalid point references for .mmp object {item.Id}.");
+        }
         return data;
     }
 
@@ -264,8 +297,10 @@ public static class MmpDocumentSerializer
 
     private static string FormatColor(uint argb) => $"#{argb:X8}";
 
-    private static uint ParseColor(string text)
+    private static uint ParseColor(string? text)
     {
+        if (string.IsNullOrWhiteSpace(text))
+            throw new InvalidDataException("The .mmp file contains an empty color.");
         var value = text.StartsWith('#') ? text[1..] : text;
         if (value.Length != 8 || !uint.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var argb))
             throw new InvalidDataException($"Invalid ARGB color '{text}'.");

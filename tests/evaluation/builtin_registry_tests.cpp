@@ -1,4 +1,4 @@
-// 組込み函数登録と属性の回帰テスト
+// Regression tests for builtin registry.
 #include "builtin_registry_tests.hpp"
 
 #include "builtins/names.hpp"
@@ -166,7 +166,7 @@ void runBuiltinRegistryTests(TestRunner& tests) {
 
     SymbolTable table;
     BuiltinRegistry registry = BuiltinRegistry::defaults(table);
-    tests.expectEqual(registry.size(), std::size_t{292},
+    tests.expectEqual(registry.size(), std::size_t{304},
         "BuiltinRegistry: registers all current builtins");
     tests.expect(registry.contains(builtins::names::sqrt),
         "BuiltinRegistry: contains sqrt");
@@ -262,8 +262,16 @@ void runBuiltinRegistryTests(TestRunner& tests) {
         && tableBuiltin->acceptsArity(2),
         "BuiltinRegistry: table holds the body and binds its iterator specification");
 
+    for (const auto name:{"prove","integralBounds"}) {
+        const auto* definition=registry.find(name);
+        tests.expect(definition && definition->argumentEvaluation==ArgumentEvaluation::HoldAll
+            && definition->sourceCallable && definition->acceptsArity(2) && definition->acceptsArity(3)
+            && !definition->acceptsArity(1) && !definition->acceptsArity(4),
+            std::string{"Interval proof frontend keeps its binder and optional assumptions: "}+name);
+    }
+
     const auto sourceFunctions = registry.sourceFunctionNames();
-    tests.expectEqual(sourceFunctions.size(), std::size_t{272},
+    tests.expectEqual(sourceFunctions.size(), std::size_t{284},
         "BuiltinRegistry: exports the documented source-callable name count");
     tests.expect(sourceFunctions.contains("explain")
         && sourceFunctions.contains("sqrt") && sourceFunctions.contains("sin")
@@ -287,9 +295,12 @@ void runBuiltinRegistryTests(TestRunner& tests) {
         && sourceFunctions.contains("simplify") && sourceFunctions.contains("fullSimplify")
         && sourceFunctions.contains("expand") && sourceFunctions.contains("factor")
         && sourceFunctions.contains("collect") && sourceFunctions.contains("solve")
+        && sourceFunctions.contains("inputForm") && sourceFunctions.contains("solutionSet")
         && sourceFunctions.contains("solutionValues") && sourceFunctions.contains("seriesCoefficients")
         && sourceFunctions.contains("seriesTerms")
-        && sourceFunctions.contains("D") && sourceFunctions.contains("floor")
+        && sourceFunctions.contains("D") && sourceFunctions.contains("implicitD")
+        && sourceFunctions.contains("inverseD") && sourceFunctions.contains("parametricD")
+        && sourceFunctions.contains("floor")
         && sourceFunctions.contains("ceil") && sourceFunctions.contains("trunc")
         && sourceFunctions.contains("round") && sourceFunctions.contains("frac")
         && sourceFunctions.contains("gcd") && sourceFunctions.contains("lcm")
@@ -376,7 +387,7 @@ void runBuiltinRegistryTests(TestRunner& tests) {
 
     const std::filesystem::path root = projectRoot();
     const std::vector<std::string> japaneseReference = referenceSourceFunctions(
-        root / "docs/reference.ja.md", "現在のsource-callable函数一覧");
+        root / "docs/reference.ja.md", "\u73fe\u5728\u306esource-callable\u51fd\u6570\u4e00\u89a7");
     const std::vector<std::string> englishReference = referenceSourceFunctions(
         root / "docs/reference.md", "Current source-callable function list");
     tests.expectEqual(
@@ -399,7 +410,7 @@ void runBuiltinRegistryTests(TestRunner& tests) {
         "BuiltinRegistry: Japanese and English Reference source-callable lists use the same order");
     tests.expect(std::is_sorted(japaneseReference.begin(), japaneseReference.end()),
         "BuiltinRegistry: Reference source-callable list is kept in lexical order");
-    const auto japaneseAliases = referenceAliases(root / "docs/reference.ja.md", "主要alias");
+    const auto japaneseAliases = referenceAliases(root / "docs/reference.ja.md", "\u4e3b\u8981alias");
     const auto englishAliases = referenceAliases(root / "docs/reference.md", "Major aliases");
     std::vector<std::pair<std::string, std::string>> registryAliases;
     for (const std::string& name : sourceFunctions) {

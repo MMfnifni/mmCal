@@ -9,6 +9,9 @@
 
 namespace mmcal::source {
 
+// Byte length of the first Unicode scalar, or zero for empty/invalid UTF-8.
+[[nodiscard]] std::size_t utf8ScalarLength(std::string_view text) noexcept;
+
 // 1回の入力文字列と入力番号を共有所有し、後からエラー位置を再現できるようにする。
 class SourceDocument final {
 public:

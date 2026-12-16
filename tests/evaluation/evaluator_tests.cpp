@@ -1,4 +1,4 @@
-// 非再帰タスクスタック式評価器の回帰テスト
+// Regression tests for evaluator.
 #include "evaluator_tests.hpp"
 
 #include "builtins/names.hpp"
@@ -6,6 +6,8 @@
 #include "evaluation/environment.hpp"
 #include "evaluation/evaluator.hpp"
 #include "formatting/expr_formatter.hpp"
+#include "kernel/kernel_session.hpp"
+#include "solver/solution_set.hpp"
 #include "numeric/big_int.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
@@ -14,6 +16,7 @@
 #include "syntax/parser.hpp"
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -256,6 +259,113 @@ void runEvaluatorTests(TestRunner& tests) {
 
     tests.expectEqual(formatExpr(call("f", {integer(2)})), "f[2]", "Formatter: uses brackets for function calls");
     tests.expectEqual(formatExpr(call(sqrt, {integer(2)})), "sqrt[2]", "Formatter: uses brackets for builtin functions");
+
+    {
+        kernel::KernelSession session;
+        const auto roundTrip = [&](std::string_view source) {
+            const Expr original = session.evaluate(source);
+            const std::string input = formatExpr(session.evaluate("inputForm[%]"));
+            const Expr restored = session.evaluate(input);
+            tests.expect(restored.isSolutionSet(), "InputForm: reconstruction produces a SolutionSet");
+            if (!restored.isSolutionSet()) return;
+            tests.expectEqual(formatExpr(restored), formatExpr(original),
+                "InputForm: preserves solution outcomes, values and conditions");
+            const auto variables = original.asSolutionSet().variables();
+            const auto readVariables = restored.asSolutionSet().variables();
+            tests.expect(variables.size() == readVariables.size()
+                && std::equal(variables.begin(), variables.end(), readVariables.begin()),
+                "InputForm: preserves solver variables, order and domains");
+        };
+        roundTrip("solve[x==x,x,Real]");
+        roundTrip("solve[x^2==-1,x,Real]");
+        roundTrip("solve[(x-2)^3==0,x]");
+        roundTrip("solve[sin[x]==0,x,Real]");
+        roundTrip("solve[a*x+b==0,x]");
+        roundTrip("solve[x^2<=1,x,Real]");
+        roundTrip("solve[{x+y==3,x-y==1},{y,x},Real]");
+        static_cast<void>(session.evaluate("k:=7"));
+        const auto family = session.evaluate("{x == Pi k where k in Integer}");
+        tests.expectEqual(formatExpr(family), "{x == Pi k where k in Integer}",
+            "Copied solution: an assigned free parameter stays bound");
+        tests.expectEqual(formatExpr(session.evaluate("{x in Real if x >= 0 && x < 2}")),
+            "{x in Real if x >= 0 && x < 2}", "Copied solution: interval conditions retain both endpoints");
+        tests.expectEqual(formatExpr(session.evaluate("solutionValues[{x == 2 (multiplicity 3)},x]")),
+            "{2}", "Copied solution: multiplicity stays separate from the value");
+        tests.expectEqual(formatExpr(session.evaluate(
+            "solutionValues[solutionSet[{x in Real},{x==1/3}],x]")),
+            "{1/3}", "Explicit solution: reconstructs exact rationals");
+        tests.expectThrows<error::CalcError>([&] {
+            static_cast<void>(session.evaluate("solutionSet[{x in Real},{y==1}]"));
+        }, "Explicit solution: rejects bindings outside the declared variables");
+        tests.expectEqual(formatExpr(session.evaluate("{2if[True,3,4]}")), "{6}",
+            "Copied solution: contextual if does not consume an ordinary function call");
+        const auto region = session.evaluate("{x in Real, y in Real if x>0 && y>0}");
+        tests.expect(region.asSolutionSet().branches().size() == 1
+            && region.asSolutionSet().branches().front().freeVariables.size() == 2,
+            "Copied solution: one guarded region owns both free variables");
+        tests.expectEqual(formatExpr(session.evaluate("UnresolvedSolutionSet[x] if a!=0")),
+            "UnresolvedSolutionSet[x] if a != 0", "Copied solution: qualified unresolved result");
+        tests.expectThrows<error::CalcError>([&] {
+            static_cast<void>(session.evaluate("{x==2 where k in unknownDomain}"));
+        }, "Copied solution: an invalid where domain is not multiplied into the binding");
+        tests.expectThrows<error::CalcError>([&] {
+            static_cast<void>(session.evaluate("solutionSet[{x in Real},{x==I}]"));
+        }, "Explicit solution: rejects a numeric binding outside the domain");
+        tests.expectThrows<error::CalcError>([&] {
+            static_cast<void>(session.evaluate("inputForm[N[solve[x^2==2,x]]]"));
+        }, "InputForm: rounded approximations cannot silently become exact rational literals");
+        const auto aggregate = session.evaluate("{solve[x==x,x,Real],solve[x^2==-1,x,Real]}");
+        const auto copied = session.evaluate(formatExpr(session.evaluate("inputForm[%]")));
+        tests.expect(copied == aggregate, "InputForm: nested empty and universal sets retain their types");
+    }
+
+    {
+        kernel::KernelSession session;
+        const auto check = [&](std::string_view declaration, std::string_view invocation,
+                               std::string_view expected, std::string_view message) {
+            static_cast<void>(session.evaluate(declaration));
+            const auto actual = session.evaluate(invocation);
+            const auto reference = session.evaluate(expected);
+            tests.expect(actual == reference, message);
+        };
+        check("primitive[t]:=integrate[t*x,{x,0,1}]", "primitive[x]", "x/2",
+            "Function arguments remain free under a definite integral");
+        check("primitive[t]:=integrate[t*x,{x,0,1}]", "D[primitive[x],x]", "1/2",
+            "A derivative sees the caller variable after a definite integral");
+        check("bounds[t]:=integrate[t*x,{x,0,t}]", "bounds[x]", "x^3/2",
+            "A bound containing the formal argument stays in caller scope");
+        check("primitive[t]:=integrate[t*x,x]", "primitive[x]==x^3/2", "True",
+            "An indefinite integral returns its original public coordinate");
+        check("s[t]:=sum[t*x,{x,1,3}]", "s[x]", "6*x",
+            "Sum does not capture a caller variable");
+        check("p[t]:=prod[t+x,{x,1,2}]", "p[x]", "(x+1)*(x+2)",
+            "Product does not capture a caller variable");
+        check("q[t]:=D[t*x^2,x]", "q[x]", "2*x^2",
+            "A derivative restores the public coordinate in its result");
+        check("q[x]:=D[x^2,x]", "q[3]", "2*x",
+            "A calculus coordinate shadows a same-named formal parameter");
+        check("k[t]:=limit[t*x,x,3]", "k[x]", "3*x",
+            "Limit does not capture a caller variable");
+        check("nested[t]:=limit[D[t*x^2,x],y,0]", "nested[x]", "2*x^2",
+            "An enclosing limit retains the argument scope of a held derivative");
+        check("v[t]:=grad[t*x*y,{x,y}]", "v[x]", "{x*y,x^2}",
+            "Vector derivatives keep all declared coordinates separate from the argument");
+        check("tab[t]:=table[t+x,{x,1,2}]", "tab[x]", "{x+1,x+2}",
+            "Table keeps the symbolic part of a caller argument");
+        check("compose[t]:=D[t*x,x]", "compose[x+xLocal1]", "x+xLocal1",
+            "A generated coordinate cannot collide with an argument symbol");
+        check("rootsFor[t]:=solve[x==t,x]", "solutionValues[rootsFor[x]]", "{x}",
+            "Solving for a local coordinate preserves the argument on the right-hand side");
+        static_cast<void>(session.evaluate("coefficient:=xLocal1"));
+        check("collision[t]:=D[t*x*coefficient,x]", "collision[x]", "x*xLocal1",
+            "A generated coordinate cannot capture a free symbol in a saved coefficient");
+        static_cast<void>(session.evaluate("held[t]:=integrate[sin[t*x^2],{x,0,1}]"));
+        const auto held = session.evaluate("held[x]");
+        tests.expect(held.isCall() && held.asCall().head.view() == "integrate"
+            && held.asCall().arguments[1].asArray().element(0).asSymbol().view() != "x"
+            && session.evaluate(formatExpr(held)) == held,
+            "An unevaluated integral keeps a distinct dummy variable when copied back as input");
+    }
 
     evaluator.setDepthLimit(2);
     tests.expectThrows<error::CalcError>([&] {

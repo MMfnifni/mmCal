@@ -1,4 +1,4 @@
-// 十進近似値metadataの回帰テスト
+// Regression tests for decimal approximation.
 #include "decimal_approximation_tests.hpp"
 
 #include "numeric/approximation_quality.hpp"

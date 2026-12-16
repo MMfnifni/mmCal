@@ -17,6 +17,7 @@
 #include "numeric/integer_algorithms.hpp"
 #include "numeric/number.hpp"
 #include "numeric/rational.hpp"
+#include "solver/polynomial_solver.hpp"
 #include "symbolic/algebraic_expression.hpp"
 
 #include <algorithm>
@@ -1845,6 +1846,24 @@ struct PositiveIntegerPower final {
                 context.builtins.symbol(BuiltinId::Divide),
                 {Expr::call(context.builtins.symbol(BuiltinId::Conj), {input.asCall().arguments[0]}),
                  Expr::call(context.builtins.symbol(BuiltinId::Conj), {input.asCall().arguments[1]})});
+        if (isHead(input, context.builtins, BuiltinId::Power)
+            && input.asCall().arguments.size() == 2) {
+            const auto& powerArguments = input.asCall().arguments;
+            if (powerArguments[1].isNumber() && powerArguments[1].asNumber().isReal()
+                && powerArguments[1].asNumber().asReal().isInteger())
+                return Expr::call(context.builtins.symbol(BuiltinId::Power), {
+                    Expr::call(context.builtins.symbol(BuiltinId::Conj), {powerArguments[0]}),
+                    powerArguments[1]});
+        }
+        // 整函数の共役対称性だけを利用し，logや根号の主値切断は動かさない。
+        if (input.isCall() && input.asCall().arguments.size() == 1) {
+            const auto* function = context.builtins.find(input.asCall().head);
+            if (function && (function->id == BuiltinId::Exp || function->id == BuiltinId::Sin
+                    || function->id == BuiltinId::Cos || function->id == BuiltinId::Sinh
+                    || function->id == BuiltinId::Cosh))
+                return Expr::call(input.asCall().head, {
+                    Expr::call(context.builtins.symbol(BuiltinId::Conj), {input.asCall().arguments[0]})});
+        }
         return expression;
     }
 
@@ -2202,6 +2221,9 @@ struct PositiveIntegerPower final {
     case BuiltinId::DirectionalDerivative:
     case BuiltinId::Factorial:
     case BuiltinId::Derivative:
+    case BuiltinId::ImplicitDerivative:
+    case BuiltinId::InverseDerivative:
+    case BuiltinId::ParametricDerivative:
     case BuiltinId::SymbolicIntegral:
     case BuiltinId::Limit:
     case BuiltinId::Floor:
@@ -2369,7 +2391,8 @@ struct PositiveIntegerPower final {
 
 [[nodiscard]] Expr simplifyOnePass(
     const Expr& root,
-    const SimplificationContext& context) {
+    const SimplificationContext& context,
+    bool compactRealRoots) {
     struct Frame final {
         Expr expression;
         bool childrenDone = false;
@@ -2425,7 +2448,20 @@ struct PositiveIntegerPower final {
             for (const Expr& child : sourceCall.arguments)
                 arguments.push_back(completed.at(child.identity()));
             rebuilt = Expr::rebuildCall(sourceCall, std::move(arguments));
-            rebuilt = localRewrite(rebuilt, context);
+            if (compactRealRoots && context.builtins.isCallTo(rebuilt, BuiltinId::Root)
+                && rebuilt.asCall().arguments.size() == 2) {
+                const auto algebraic = symbolic::exactAlgebraicValue(
+                    rebuilt, context.builtins, context.mathematics);
+                if (algebraic && algebraic->asReal()) {
+                    if (auto compact = solver::compactIsolatedRealRoot(
+                            *algebraic->asReal(), context.builtins, context.mathematics,
+                            context.angleSemantics))
+                        rebuilt = std::move(*compact);
+                }
+            }
+            else {
+                rebuilt = localRewrite(rebuilt, context);
+            }
         }
         else if (current.expression.isArray()) {
             const auto& array = current.expression.asArray();
@@ -2565,12 +2601,39 @@ void collectExplicitLinearTerms(
         {Expr{Number{coefficient}}, atom});
 }
 
+[[nodiscard]] Expr simplifyToFixedPoint(
+    const Expr& expression,
+    const SimplificationContext& context,
+    bool compactRealRoots) {
+    if (context.maximumPasses == 0)
+        error::throwCalcError(
+            error::CalcErrorType::Internal,
+            "Simplification pass limit must be positive");
+
+    Expr current = expression;
+    for (std::size_t pass = 0; pass < context.maximumPasses; ++pass) {
+        if (context.budget)
+            context.budget->consume(evaluation::EvaluationResource::SimplificationCandidate);
+        else
+            evaluation::consumeEvaluationBudget(
+                evaluation::EvaluationResource::SimplificationCandidate);
+        Expr next = simplifyOnePass(current, context, compactRealRoots);
+        if (next == current)
+            return next;
+        current = std::move(next);
+    }
+
+    error::throwCalcError(
+        error::CalcErrorType::Internal,
+        "Simplification pass limit exceeded");
+}
+
 } // namespace
 
 Expr simplifyExplicitLinearCombination(
     const Expr& expression,
     const SimplificationContext& context) {
-    Expr simplified = Simplifier{}.simplify(expression, context);
+    Expr simplified = simplifyToFixedPoint(expression, context, true);
     if (!isAdditiveForExplicitLinearCombination(simplified, context))
         return simplified;
 
@@ -2621,27 +2684,7 @@ Expr simplifyExplicitLinearCombination(
 Expr Simplifier::simplify(
     const Expr& expression,
     const SimplificationContext& context) const {
-    if (context.maximumPasses == 0)
-        error::throwCalcError(
-            error::CalcErrorType::Internal,
-            "Simplification pass limit must be positive");
-
-    Expr current = expression;
-    for (std::size_t pass = 0; pass < context.maximumPasses; ++pass) {
-        if (context.budget)
-            context.budget->consume(evaluation::EvaluationResource::SimplificationCandidate);
-        else
-            evaluation::consumeEvaluationBudget(
-                evaluation::EvaluationResource::SimplificationCandidate);
-        Expr next = simplifyOnePass(current, context);
-        if (next == current)
-            return next;
-        current = std::move(next);
-    }
-
-    error::throwCalcError(
-        error::CalcErrorType::Internal,
-        "Simplification pass limit exceeded");
+    return simplifyToFixedPoint(expression, context, false);
 }
 
 } // namespace mmcal::simplification

@@ -637,7 +637,84 @@ struct ScaledSqrt final {
     return reduced.negative ? negateExpr(std::move(*value), builtins) : std::move(*value);
 }
 
+[[nodiscard]] std::optional<AngleOperand> splitAngle(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins,
+    const AngleSemantics& angles, std::size_t depth) {
+    using evaluation::BuiltinId;
+    const AngleOperand plain{expression, angles.defaultUnit(), false};
+    if (!expression.isCall())
+        return plain;
+    const auto& call = expression.asCall();
+    const auto* definition = builtins.find(call.head);
+    if (!definition)
+        return plain;
+    const auto id = definition->id;
+    if (id == BuiltinId::Arg && call.arguments.size() == 1)
+        return AngleOperand{expression, AngleUnit::Radian, true};
+    if (id == BuiltinId::UnitApplied) {
+        const auto angle = explicitAngleUnit(expression, builtins);
+        if (!angle)
+            return std::nullopt;
+        return AngleOperand{angle->first, angle->second, true};
+    }
+    const bool addition = id == BuiltinId::Add || id == BuiltinId::Subtract;
+    if (!addition && id != BuiltinId::Multiply && id != BuiltinId::Divide
+        && id != BuiltinId::Negate)
+        return plain;
+    // Bound the additional expression walk independently of caller recursion.
+    if (depth >= 96)
+        return std::nullopt;
+    std::vector<AngleOperand> parts;
+    parts.reserve(call.arguments.size());
+    std::optional<AngleUnit> unit;
+    bool mixed = false;
+    for (const Expr& argument : call.arguments) {
+        auto part = splitAngle(argument, builtins, angles, depth + 1);
+        if (!part)
+            return std::nullopt;
+        if (part->hasUnit) {
+            if (!addition && (unit || (id == BuiltinId::Divide && !parts.empty())))
+                return std::nullopt;
+            if (unit && *unit != part->unit)
+                mixed = true;
+            unit = part->unit;
+        }
+        parts.push_back(std::move(*part));
+    }
+    if (!unit)
+        return plain;
+    if (addition) {
+        for (const auto& part : parts)
+            mixed = mixed || part.unit != *unit;
+    }
+    std::vector<Expr> values;
+    values.reserve(parts.size());
+    for (auto& part : parts) {
+        if (mixed && part.unit != AngleUnit::Radian) {
+            const auto conversion = part.unit == AngleUnit::Degree
+                ? BuiltinId::DegreeToRadian : BuiltinId::GradianToRadian;
+            part.value = Expr::call(builtins.symbol(conversion), {std::move(part.value)});
+        }
+        values.push_back(std::move(part.value));
+    }
+    return AngleOperand{Expr::rebuildCall(call, std::move(values)),
+        mixed ? AngleUnit::Radian : *unit, true};
+}
+
 } // namespace
+
+std::optional<AngleOperand> splitAngleOperand(
+    const Expr& expression, const evaluation::BuiltinRegistry& builtins,
+    const AngleSemantics& angles) {
+    return splitAngle(expression, builtins, angles, 0);
+}
+
+Expr AngleOperand::withUnit(Expr magnitude, const evaluation::BuiltinRegistry& builtins) const {
+    if (!hasUnit)
+        return magnitude;
+    return Expr::call(builtins.symbol(evaluation::BuiltinId::UnitApplied),
+        {std::move(magnitude), Expr{std::string{AngleSemantics::canonicalName(unit)}}});
+}
 
 std::optional<Rational> extractRationalPiMultiple(
     const Expr& expression,

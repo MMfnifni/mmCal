@@ -45,7 +45,7 @@ public:
             expectedExceptionCaught = true;
         }
         catch (...) {
-            // 別種の例外が送出された場合も、このテストは失敗とする。
+            // Throwing a different exception type also fails this test.
         }
 
         expect(expectedExceptionCaught, name);

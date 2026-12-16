@@ -87,6 +87,7 @@ Expr evaluateSum(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
+    detail::requireArithmeticData(arguments, "sum", registry);
     std::vector<Expr> items = detail::reductionItems(arguments, "sum", 0, detail::ReductionShape::DenseLeaves);
     if (items.empty())
         return integer(0);
@@ -98,6 +99,7 @@ Expr evaluateProduct(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
+    detail::requireArithmeticData(arguments, "prod", registry);
     std::vector<Expr> items = detail::reductionItems(arguments, "prod", 0, detail::ReductionShape::DenseLeaves);
     if (items.empty())
         return integer(1);
@@ -125,6 +127,7 @@ Expr evaluateMean(
     const evaluation::BuiltinRegistry& registry,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles) {
+    detail::requireArithmeticData(arguments, "mean", registry);
     std::vector<Expr> items = detail::reductionItems(arguments, "mean");
     if (items.empty())
         error::throwCalcError(error::CalcErrorType::Domain, "mean of an empty array is undefined");

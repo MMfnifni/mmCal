@@ -1,4 +1,4 @@
-﻿<?xml version='1.0' encoding='utf-8'?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="Build">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -102,6 +102,8 @@
       <AdditionalIncludeDirectories>$(SolutionDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'=='Release|x64'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <EnableParallelCodeGeneration Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</EnableParallelCodeGeneration>
     </ClCompile>
     <Lib>
       <TargetMachine Condition="'$(Platform)'=='Win32'">MachineX86</TargetMachine>
@@ -132,6 +134,7 @@
     <ClInclude Include="..\..\src\evaluation\builtin_registry.hpp" />
     <ClInclude Include="..\..\src\evaluation\environment.hpp" />
     <ClInclude Include="..\..\src\evaluation\iterator_spec.hpp" />
+    <ClInclude Include="..\..\src\evaluation\binder_scope.hpp" />
     <ClInclude Include="..\..\src\evaluation\user_function_registry.hpp" />
     <ClInclude Include="..\..\src\evaluation\evaluation_context.hpp" />
     <ClInclude Include="..\..\src\evaluation\evaluation_budget.hpp" />
@@ -256,6 +259,7 @@
     <ClInclude Include="..\..\src\builtins\elementary_utilities.hpp" />
     <ClInclude Include="..\..\src\symbolic\differentiation.hpp" />
     <ClInclude Include="..\..\src\symbolic\series.hpp" />
+    <ClInclude Include="..\..\src\symbolic\regularity.hpp" />
     <ClInclude Include="..\..\src\symbolic\finite_sum_product.hpp" />
     <ClInclude Include="..\..\src\symbolic\integration.hpp" />
     <ClInclude Include="..\..\src\symbolic\limit.hpp" />
@@ -423,6 +427,7 @@
     <ClCompile Include="..\..\src\symbolic\differentiation.cpp" />
     <ClCompile Include="..\..\src\symbolic\finite_sum_product.cpp" />
     <ClCompile Include="..\..\src\symbolic\series.cpp" />
+    <ClCompile Include="..\..\src\symbolic\regularity.cpp" />
     <ClCompile Include="..\..\src\symbolic\integration.cpp" />
     <ClCompile Include="..\..\src\symbolic\limit.cpp" />
     <ClCompile Include="..\..\src\symbolic\substitution.cpp" />

@@ -7,6 +7,7 @@
 #include "numeric/rounding_mode.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -443,6 +444,7 @@ struct RefineContext final {
 void insertOpenBoundaryApproachSample(
     std::vector<PlotSample>& samples,
     bool lowerEndpoint,
+    bool seekVisibleExit,
     const std::optional<BigFloat>& boundaryX,
     PlotGraphEvaluator& evaluator,
     const PlotViewTransform& transform,
@@ -459,14 +461,15 @@ void insertOpenBoundaryApproachSample(
     if (!boundaryMm || !nearestMm)
         return;
     const double distanceMm = std::abs(*nearestMm - *boundaryMm);
-    if (!(distanceMm > options.openBoundaryApproachMm))
+    if (!(distanceMm > 0.0)
+        || (!(distanceMm > options.openBoundaryApproachMm) && !seekVisibleExit))
         return;
     if (totalSamples >= options.maxTotalSamples) {
         resourceLimit = true;
         return;
     }
 
-    const double ratio = options.openBoundaryApproachMm / distanceMm;
+    const double ratio = std::min(0.25, options.openBoundaryApproachMm / distanceMm);
     if (!(ratio > 0.0 && ratio < 1.0))
         return;
     const BigFloat ratioValue = layoutRatio(ratio, transform.precisionBits());
@@ -484,16 +487,37 @@ void insertOpenBoundaryApproachSample(
     else if (!(nearest.parameter < x && x < *boundaryX))
         return;
 
-    CurveSample2D sample = evaluator.evaluate(
-        std::move(x), PlotPointTag::Adaptive);
-    if (!sample.finite())
-        return;
-    if (lowerEndpoint)
-        samples.insert(samples.begin(), std::move(sample));
-    else
-        samples.push_back(std::move(sample));
-    ++totalSamples;
-    ++statistics.insertedSamples;
+    const BigFloat four = BigFloat::fromBigInt(
+        BigInt{4}, transform.precisionBits(), RoundingMode::NearestEven);
+    for (std::size_t iteration = 0; iteration < 64; ++iteration) {
+        if (totalSamples >= options.maxTotalSamples) {
+            resourceLimit = true;
+            return;
+        }
+        CurveSample2D sample = evaluator.evaluate(x, PlotPointTag::Adaptive);
+        if (!sample.finite())
+            return;
+        const bool outside = sample.y < transform.yMinimum() || sample.y > transform.yMaximum();
+        if (lowerEndpoint)
+            samples.insert(samples.begin(), std::move(sample));
+        else
+            samples.push_back(std::move(sample));
+        ++totalSamples;
+        ++statistics.insertedSamples;
+        if (!seekVisibleExit || outside)
+            return;
+
+        // log[x]等では一定のx距離だけ近づいても表示上下端へ届かない。
+        // 発散を証明済みの境界だけ，表示外へ出るまで内側の距離を縮める。
+        const BigFloat distance = numeric::subtract(
+            x, *boundaryX, transform.precisionBits(), RoundingMode::NearestEven);
+        BigFloat next = numeric::add(*boundaryX, numeric::divide(
+            distance, four, transform.precisionBits(), RoundingMode::NearestEven),
+            transform.precisionBits(), RoundingMode::NearestEven);
+        if (next == x || next == *boundaryX)
+            return;
+        x = std::move(next);
+    }
 }
 
 void refinePair(
@@ -1145,6 +1169,214 @@ void insertFresnelStationarySamples(
     }
 }
 
+void insertPolynomialBoundarySeeds(
+    std::vector<CurveSample2D>& seeds,
+    const SampledCurveSegment& source,
+    PlotGraphEvaluator& evaluator,
+    const PlotViewTransform& transform,
+    const AdaptiveSamplingOptions& options,
+    AdaptiveSamplingStatistics& statistics,
+    std::size_t& totalSamples,
+    bool& resourceLimit) {
+    if (seeds.size() < 2
+        || (source.geometryKind != PlotSegmentGeometryKind::QuadraticBezier
+            && source.geometryKind != PlotSegmentGeometryKind::CubicBezier))
+        return;
+    const auto bits = transform.precisionBits();
+    const auto add = [&](const BigFloat& a, const BigFloat& b) {
+        return numeric::add(a, b, bits, RoundingMode::NearestEven);
+    };
+    const auto subtract = [&](const BigFloat& a, const BigFloat& b) {
+        return numeric::subtract(a, b, bits, RoundingMode::NearestEven);
+    };
+    const auto multiply = [&](const BigFloat& a, const BigFloat& b) {
+        return numeric::multiply(a, b, bits, RoundingMode::NearestEven);
+    };
+    const auto divide = [&](const BigFloat& a, const BigFloat& b) {
+        return numeric::divide(a, b, bits, RoundingMode::NearestEven);
+    };
+    const BigFloat two = BigFloat::fromBigInt(BigInt{2}, bits);
+    const BigFloat three = BigFloat::fromBigInt(BigInt{3}, bits);
+    const BigFloat four = BigFloat::fromBigInt(BigInt{4}, bits);
+    const BigFloat one = BigFloat::fromBigInt(BigInt{1}, bits);
+    const CurveSample2D left = seeds.front();
+    const CurveSample2D right = seeds.back();
+    const auto outside = [&](const BigFloat& y) {
+        return y < transform.yMinimum() || y > transform.yMaximum();
+    };
+    std::vector<BigFloat> fractions;
+    // 両端が表示外でも，多項式の途中に見える弧があり得る。
+    // Bézierの導函数から単調区間を分け，元の厳密な制御点は変更しない。
+    if (source.geometryKind == PlotSegmentGeometryKind::QuadraticBezier
+        && source.quadraticControlPoint) {
+        const auto& control = source.quadraticControlPoint->y;
+        if (!outside(left.y) && !outside(control) && !outside(right.y))
+            return;
+        const BigFloat a = add(subtract(left.y, multiply(two, control)), right.y);
+        if (!a.isZero())
+            fractions.push_back(divide(subtract(left.y, control), a));
+    }
+    else if (source.geometryKind == PlotSegmentGeometryKind::CubicBezier
+        && source.bezierControlPoints) {
+        const auto& c1 = source.bezierControlPoints->control1.y;
+        const auto& c2 = source.bezierControlPoints->control2.y;
+        if (!outside(left.y) && !outside(c1) && !outside(c2) && !outside(right.y))
+            return;
+        const BigFloat a = add(subtract(right.y, left.y), multiply(three, subtract(c1, c2)));
+        const BigFloat b = multiply(two, add(subtract(left.y, multiply(two, c1)), c2));
+        const BigFloat c = subtract(c1, left.y);
+        if (a.isZero()) {
+            if (!b.isZero())
+                fractions.push_back(divide(-c, b));
+        }
+        else {
+            const BigFloat discriminant = subtract(multiply(b, b), multiply(four, multiply(a, c)));
+            if (!discriminant.isNegative()) {
+                const auto enclosure = approximation::encloseSqrt(discriminant.toRational(), bits + 16).interval;
+                const BigFloat root = midpoint(enclosure.lower(), enclosure.upper(), bits);
+                fractions.push_back(divide(subtract(-b, root), multiply(two, a)));
+                fractions.push_back(divide(add(-b, root), multiply(two, a)));
+            }
+        }
+    }
+    for (const BigFloat& fraction : fractions) {
+        if (fraction.isNegative() || fraction.isZero() || fraction >= one)
+            continue;
+        const BigFloat parameter = add(left.parameter, multiply(
+            subtract(right.parameter, left.parameter), fraction));
+        if (parameter <= left.parameter || parameter >= right.parameter)
+            continue;
+        const auto found = std::lower_bound(seeds.begin(), seeds.end(), parameter,
+            [](const auto& sample, const BigFloat& value) { return sample.parameter < value; });
+        if (found != seeds.end() && found->parameter == parameter)
+            continue;
+        if (totalSamples >= options.maxTotalSamples) {
+            resourceLimit = true;
+            return;
+        }
+        auto sample = evaluator.evaluate(parameter, PlotPointTag::Adaptive);
+        if (!sample.finite())
+            continue;
+        seeds.insert(found, std::move(sample));
+        ++totalSamples;
+        ++statistics.insertedSamples;
+    }
+}
+
+[[nodiscard]] std::optional<CurveSample2D> viewportBoundaryRoot(
+    CurveSample2D left,
+    CurveSample2D right,
+    const BigFloat& level,
+    PlotGraphEvaluator& evaluator,
+    const PlotViewTransform& transform) {
+    const auto levelMm = transform.mapY(level);
+    if (!levelMm)
+        return std::nullopt;
+    const auto bits = transform.precisionBits();
+    const BigFloat quarter = layoutRatio(0.25, bits);
+    const BigFloat threeQuarters = layoutRatio(0.75, bits);
+    std::optional<CurveSample2D> best;
+    double bestErrorMm = 1.0;
+    for (std::size_t iteration = 0; iteration < 64; ++iteration) {
+        BigFloat parameter = midpoint(left.parameter, right.parameter, bits);
+        if (iteration % 2 == 0) {
+            BigFloat ratio = numeric::divide(numeric::subtract(
+                level, left.y, bits, RoundingMode::NearestEven), numeric::subtract(
+                right.y, left.y, bits, RoundingMode::NearestEven), bits, RoundingMode::NearestEven);
+            ratio = std::clamp(ratio, quarter, threeQuarters);
+            parameter = numeric::add(left.parameter, numeric::multiply(
+                numeric::subtract(right.parameter, left.parameter, bits, RoundingMode::NearestEven),
+                ratio, bits, RoundingMode::NearestEven), bits, RoundingMode::NearestEven);
+        }
+        if (parameter == left.parameter || parameter == right.parameter)
+            break;
+        CurveSample2D sample = evaluator.evaluate(parameter, PlotPointTag::ViewportBoundary);
+        // 未定義点を根と取り違えない。境界の向こう側への補間も行わない。
+        if (!sample.finite())
+            return std::nullopt;
+        if (const auto yMm = transform.mapY(sample.y)) {
+            const double errorMm = std::abs(*yMm - *levelMm);
+            if (errorMm < bestErrorMm) {
+                bestErrorMm = errorMm;
+                best = sample;
+            }
+            if (errorMm <= 1.0e-7) {
+                // 函数を再評価した残差が描画精度内に入った交点だけを，表示端へ揃える。
+                sample.y = level;
+                return sample;
+            }
+        }
+        if ((left.y < level) == (sample.y < level))
+            left = std::move(sample);
+        else
+            right = std::move(sample);
+    }
+    if (best && bestErrorMm <= 1.0e-5) {
+        best->y = level;
+        return best;
+    }
+    return std::nullopt;
+}
+
+void insertViewportBoundaryIntersections(
+    std::vector<CurveSample2D>& samples,
+    PlotGraphEvaluator& evaluator,
+    const PlotViewTransform& transform,
+    std::size_t segmentIndex,
+    const std::vector<AdaptiveUnresolvedSpan>& unresolved,
+    const AdaptiveSamplingOptions& options,
+    AdaptiveSamplingStatistics& statistics,
+    std::size_t& totalSamples,
+    bool& resourceLimit) {
+    if (samples.size() < 2)
+        return;
+    const std::array<BigFloat, 2> levels{transform.yMinimum(), transform.yMaximum()};
+    for (auto& sample : samples) {
+        if (sample.finite() && (sample.y == levels[0] || sample.y == levels[1])) {
+            if (!hasPlotPointTag(sample.tags, PlotPointTag::ViewportBoundary))
+                ++statistics.viewportBoundaryIntersections;
+            sample.tags |= PlotPointTag::ViewportBoundary;
+        }
+    }
+    std::vector<CurveSample2D> result;
+    result.reserve(samples.size());
+    for (std::size_t i = 1; i < samples.size(); ++i) {
+        const auto& left = samples[i - 1];
+        const auto& right = samples[i];
+        result.push_back(left);
+        if (!left.finite() || !right.finite())
+            continue;
+        // 解像できない無限振動では交点の網羅を主張せず，既存の標本と解像限界を保つ。
+        if (std::any_of(unresolved.begin(), unresolved.end(), [&](const auto& span) {
+                return span.segmentIndex == segmentIndex
+                    && left.parameter < span.upperParameter && span.lowerParameter < right.parameter;
+            }))
+            continue;
+        std::vector<CurveSample2D> roots;
+        for (const BigFloat& level : levels) {
+            if (left.y == level || right.y == level || (left.y < level) == (right.y < level))
+                continue;
+            if (auto root = viewportBoundaryRoot(left, right, level, evaluator, transform))
+                roots.push_back(std::move(*root));
+        }
+        std::sort(roots.begin(), roots.end(), [](const auto& a, const auto& b) {
+            return a.parameter < b.parameter;
+        });
+        for (auto& root : roots) {
+            if (totalSamples >= options.maxTotalSamples) {
+                resourceLimit = true;
+                return;
+            }
+            result.push_back(std::move(root));
+            ++totalSamples;
+            ++statistics.insertedSamples;
+            ++statistics.viewportBoundaryIntersections;
+        }
+    }
+    result.push_back(samples.back());
+    samples = std::move(result);
+}
+
 } // namespace
 
 AdaptiveSamplingResult refinePlotSamples(
@@ -1214,6 +1446,8 @@ AdaptiveSamplingResult refinePlotSamples(
         }
 
         std::vector<CurveSample2D> seeds = source.samples;
+        insertPolynomialBoundarySeeds(
+            seeds, source, evaluator, transform, options, statistics, totalSamples, resourceLimit);
         if (fresnelPhase && source.geometryKind == PlotSegmentGeometryKind::Polyline)
             insertFresnelStationarySamples(
                 seeds, *fresnelPhase, evaluator, coarse.precisionBits,
@@ -1227,13 +1461,15 @@ AdaptiveSamplingResult refinePlotSamples(
             if (source.sourceInterval.lowerInclusion == PlotEndpointInclusion::Open
                 && (source.approachLowerBoundary || phaseBoundaryProbe))
                 insertOpenBoundaryApproachSample(
-                    seeds, true, source.lowerBoundaryParameter, evaluator, transform, options,
+                    seeds, true, source.lowerBoundaryDiverges,
+                    source.lowerBoundaryParameter, evaluator, transform, options,
                     statistics, totalSamples, resourceLimit);
             if (!resourceLimit
                 && source.sourceInterval.upperInclusion == PlotEndpointInclusion::Open
                 && (source.approachUpperBoundary || phaseBoundaryProbe))
                 insertOpenBoundaryApproachSample(
-                    seeds, false, source.upperBoundaryParameter, evaluator, transform, options,
+                    seeds, false, source.upperBoundaryDiverges,
+                    source.upperBoundaryParameter, evaluator, transform, options,
                     statistics, totalSamples, resourceLimit);
         }
         if (resourceLimit) {
@@ -1281,11 +1517,43 @@ AdaptiveSamplingResult refinePlotSamples(
                     phaseRefinement ? &*phaseRefinement : nullptr,
                     coarse.precisionBits, options, statistics, totalSamples, resourceLimit);
         }
+        const auto insertionsBeforeExtrema = statistics.insertedSamples;
         if (!resourceLimit && options.preserveLocalExtrema)
             refineLocalExtrema(
                 target.samples, evaluator, transform,
                 phaseRefinement ? &*phaseRefinement : nullptr,
                 coarse.precisionBits, options, statistics, totalSamples, resourceLimit);
+
+        if (!resourceLimit && statistics.insertedSamples > insertionsBeforeExtrema) {
+            // 後から入れた極値を粗い隣点へ直結すると，細い山が三角形になる。
+            // 新しい意味点の両隣だけを，同じ誤差・位相・資源規約で再び細分化する。
+            auto anchored = std::move(target.samples);
+            target.samples.clear();
+            target.samples.reserve(anchored.size());
+            for (std::size_t i = 0; i + 1 < anchored.size(); ++i) {
+                target.samples.push_back(anchored[i]);
+                if (!hasPlotPointTag(anchored[i].tags, PlotPointTag::LocalExtremum)
+                    && !hasPlotPointTag(anchored[i + 1].tags, PlotPointTag::LocalExtremum))
+                    continue;
+                RefineContext context{
+                    evaluator, transform, options, statistics, coarse.precisionBits,
+                    totalSamples, segmentIndex, phaseRefinement ? &*phaseRefinement : nullptr,
+                    &unresolvedSpans, false, false, nullptr, fresnelPhase.has_value()};
+                refinePair(anchored[i], anchored[i + 1], 0, context, target.samples);
+                totalSamples = context.totalSamples;
+                if (context.resourceLimit) {
+                    resourceLimit = true;
+                    break;
+                }
+            }
+            if (!resourceLimit && !anchored.empty())
+                target.samples.push_back(anchored.back());
+        }
+
+        if (!resourceLimit && source.geometryKind != PlotSegmentGeometryKind::PiecewiseConstant)
+            insertViewportBoundaryIntersections(
+                target.samples, evaluator, transform, segmentIndex, unresolvedSpans,
+                options, statistics, totalSamples, resourceLimit);
 
         refined.segments.push_back(std::move(target));
         if (resourceLimit)

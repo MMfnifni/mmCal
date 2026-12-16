@@ -60,6 +60,44 @@ void setBinaryStandardStreams() {
     return Frame{MessageType::HelloResult, 0, requestId, std::move(payload).takeBytes()};
 }
 
+[[nodiscard]] Frame normalizeExpressionResult(
+    mmcal::kernel::KernelSession& kernel,
+    std::uint64_t requestId,
+    std::span<const std::uint8_t> sourcePayload,
+    const mmcal::evaluation::EvaluationCancellationToken& cancellation) {
+    try {
+        PayloadReader reader{sourcePayload};
+        const std::string source = reader.readString();
+        reader.requireEnd();
+        if (source.empty())
+            throw mmcal::engine::ProtocolError{"Expression normalization requires a source expression"};
+
+        // 定義と履歴を同じセッションへ残し，評価の深部まで要求単位の取消しを渡す。
+        const auto normalized = kernel.evaluate(source, cancellation);
+        if (cancellation.cancellationRequested())
+            return mmcal::engine::makeErrorFrame(requestId, ErrorDetails{
+                ErrorCategory::Cancelled, "Cancelled", "Expression normalization was cancelled"});
+        PayloadWriter payload;
+        payload.writeString(mmcal::formatting::formatExpr(normalized));
+        return Frame{MessageType::NormalizeExpressionResult, 0, requestId, std::move(payload).takeBytes()};
+    }
+    catch (const mmcal::engine::ProtocolError& exception) {
+        return mmcal::engine::makeErrorFrame(requestId, ErrorDetails{
+            ErrorCategory::Protocol, "InvalidNormalizeExpression", exception.what()});
+    }
+    catch (const mmcal::error::CalcError& exception) {
+        if (cancellation.cancellationRequested())
+            return mmcal::engine::makeErrorFrame(requestId, ErrorDetails{
+                ErrorCategory::Cancelled, "Cancelled", "Expression normalization was cancelled"});
+        return mmcal::engine::makeErrorFrame(requestId, ErrorDetails{
+            ErrorCategory::Evaluation, "NormalizeExpressionFailed", exception.what()});
+    }
+    catch (const std::exception& exception) {
+        return mmcal::engine::makeErrorFrame(requestId, ErrorDetails{
+            ErrorCategory::Internal, "NormalizeExpressionFailed", exception.what()});
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -106,7 +144,8 @@ int main(int argc, char** argv) {
 
             case MessageType::BuildPlot:
             case MessageType::BuildParametricPlot:
-            case MessageType::ExportGraphics: {
+            case MessageType::ExportGraphics:
+            case MessageType::NormalizeExpression: {
                 if (busy.load(std::memory_order_acquire)) {
                     send(mmcal::engine::makeErrorFrame(frame->requestId, ErrorDetails{
                         ErrorCategory::Busy,
@@ -129,6 +168,8 @@ int main(int argc, char** argv) {
                         response = plotService.buildParametricPlot(requestId, payload, cancellation);
                     else if (requestType == MessageType::ExportGraphics)
                         response = exportService.exportGraphics(requestId, payload, cancellation);
+                    else if (requestType == MessageType::NormalizeExpression)
+                        response = normalizeExpressionResult(expressionKernel, requestId, payload, cancellation);
                     else
                         response = plotService.buildPlot(requestId, payload, cancellation);
                     activeRequestId.store(0, std::memory_order_release);
@@ -140,56 +181,6 @@ int main(int argc, char** argv) {
                         std::cerr << "mmCal.Engine output failure: " << exception.what() << '\n';
                     }
                 });
-                break;
-            }
-
-            case MessageType::NormalizeExpression: {
-                if (busy.load(std::memory_order_acquire)) {
-                    send(mmcal::engine::makeErrorFrame(frame->requestId, ErrorDetails{
-                        ErrorCategory::Busy,
-                        "Busy",
-                        "Expression normalization is unavailable during an active calculation"}));
-                    break;
-                }
-                if (worker.joinable())
-                    worker.join();
-
-                try {
-                    PayloadReader reader{frame->payload};
-                    const std::string source = reader.readString();
-                    reader.requireEnd();
-                    if (source.empty())
-                        throw mmcal::engine::ProtocolError{"Expression normalization requires a source expression"};
-
-                    // mmPlotが構築したexact式を，documentへ保存する直前に一度だけ
-                    // mmCalの通常評価器へ通す。GUI側で独自の代数簡約を持たない。
-                    const auto normalized = expressionKernel.evaluate(source);
-                    PayloadWriter payload;
-                    payload.writeString(mmcal::formatting::formatExpr(normalized));
-                    send(Frame{
-                        MessageType::NormalizeExpressionResult,
-                        0,
-                        frame->requestId,
-                        std::move(payload).takeBytes()});
-                }
-                catch (const mmcal::engine::ProtocolError& exception) {
-                    send(mmcal::engine::makeErrorFrame(frame->requestId, ErrorDetails{
-                        ErrorCategory::Protocol,
-                        "InvalidNormalizeExpression",
-                        exception.what()}));
-                }
-                catch (const mmcal::error::CalcError& exception) {
-                    send(mmcal::engine::makeErrorFrame(frame->requestId, ErrorDetails{
-                        ErrorCategory::Evaluation,
-                        "NormalizeExpressionFailed",
-                        exception.what()}));
-                }
-                catch (const std::exception& exception) {
-                    send(mmcal::engine::makeErrorFrame(frame->requestId, ErrorDetails{
-                        ErrorCategory::Internal,
-                        "NormalizeExpressionFailed",
-                        exception.what()}));
-                }
                 break;
             }
 

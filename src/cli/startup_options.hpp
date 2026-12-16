@@ -95,10 +95,10 @@ struct StartupOptions final {
 
         if (argument == "--angle") {
             if (++index >= arguments.size())
-                throw std::invalid_argument("--angle requires deg, rad, or grad");
+                throw std::invalid_argument("--angle requires Deg, Rad, or Grad");
             const auto unit = mathematics::AngleSemantics::parseUnit(arguments[index]);
             if (!unit)
-                throw std::invalid_argument("--angle expects deg, rad, or grad");
+                throw std::invalid_argument("--angle expects Deg, Rad, or Grad");
             options.angleUnit = *unit;
             continue;
         }
@@ -135,7 +135,7 @@ struct StartupOptions final {
 
 inline void printUsage(std::ostream& output) {
     output
-        << "Usage: mmCal [--fix <0..1000>] [--angle <deg|rad|grad>] [--layout <auto|single|multi>]\n"
+        << "Usage: mmCal [--fix <0..1000>] [--angle <Deg|Rad|Grad>] [--layout <auto|single|multi>]\n"
         << "       mmCal [options] --eval <expression>\n"
         << "       mmCal [options] --batch\n"
         << "       mmCal -v | --version\n"

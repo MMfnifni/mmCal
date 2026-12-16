@@ -103,7 +103,7 @@
     <sys:String x:Key="SecondObject">2つ目のオブジェクト</sys:String>
     <sys:String x:Key="CommandGenericInstruction">viewportまたはObjects一覧で点・直線・円をクリックし，次の入力欄へ指定します。半径はexact式で入力します。</sys:String>
     <sys:String x:Key="NoSolution">解なし</sys:String>
-    <sys:String x:Key="MiddleClickHint">中クリックで現在の解を確定します。中ボタンのドラッグは従来どおりpanです。</sys:String>
+    <sys:String x:Key="MiddleClickHint">中クリックで現在の解を確定します。</sys:String>
     <sys:String x:Key="Cancel">キャンセル</sys:String>
     <sys:String x:Key="Create">作成</sys:String>
     <sys:String x:Key="Point">点</sys:String>
@@ -120,6 +120,8 @@
 
     <!-- エクスポート。 -->
     <sys:String x:Key="ExportTitle">エクスポート</sys:String>
+    <sys:String x:Key="ExportDocumentPathInUse">{0} はドキュメントとして開かれています。別の出力先を指定してください。</sys:String>
+    <sys:String x:Key="ExportOverwritePrompt">{0} は既に存在します。上書きしますか？</sys:String>
     <sys:String x:Key="ExportRange">出力範囲</sys:String>
     <sys:String x:Key="ExportCurrentView">現在の表示範囲</sys:String>
     <sys:String x:Key="ExportNumericRange">数値で指定</sys:String>

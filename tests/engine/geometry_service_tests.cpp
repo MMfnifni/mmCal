@@ -71,7 +71,7 @@ std::vector<PointWireValue> decodePointCandidates(const Frame& frame, std::uint8
     std::vector<PointWireValue> result;
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (reader.readU8() != 1) // 点Point。
+        if (reader.readU8() != 1) // Point.
             return {};
         PointWireValue point;
         point.x = readScalarSource(reader);
@@ -136,7 +136,7 @@ std::vector<LineWireValue> decodeLineCandidates(
     std::vector<LineWireValue> result;
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (reader.readU8() != 3) // 直線Line。
+        if (reader.readU8() != 3) // Line.
             return {};
         LineWireValue line;
         line.x0 = readScalarSource(reader);
@@ -161,7 +161,7 @@ std::vector<CircleWireValue> decodeCircleCandidates(
     result.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint8_t kind = reader.readU8();
-        if (kind != 4 && kind != 5) // 円Circleと半径指定のCircleWithRadius。
+        if (kind != 4 && kind != 5) // Circle and CircleWithRadius.
             return {};
         CircleWireValue circle;
         circle.centerX = readScalarSource(reader);
@@ -182,7 +182,7 @@ Frame addFreePoint(
     std::string_view x,
     std::string_view y) {
     PayloadWriter payload;
-    payload.writeU8(1); // 自由点の追加AddFreePoint。
+    payload.writeU8(1); // AddFreePoint.
     payload.writeU64(objectId);
     payload.writeString(x);
     payload.writeString(y);
@@ -196,7 +196,7 @@ Frame addCircleCenterRadius(
     std::uint64_t centerId,
     std::string_view radius) {
     PayloadWriter payload;
-    payload.writeU8(6); // 中心と半径による円の追加AddCircleCenterRadius。
+    payload.writeU8(6); // AddCircleCenterRadius.
     payload.writeU64(objectId);
     payload.writeU64(centerId);
     payload.writeString(radius);
@@ -210,15 +210,15 @@ Frame axesCirclePrimitiveQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。x軸は厳密な直線(0,0)-(1,0)を明示する。
+    payload.writeU8(4); // CircleThreeConstraints. Represent the x-axis explicitly by the exact line (0,0)-(1,0).
     payload.writeU8(4);
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("1"); payload.writeString("0");
-    // y軸は厳密な直線(0,0)-(0,1)を明示する。
+    // Represent the y-axis explicitly by the exact line (0,0)-(0,1).
     payload.writeU8(4);
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("0"); payload.writeString("1");
-    // 厳密な支持図形のCircleオブジェクト。
+    // Circle object with exact support geometry.
     payload.writeU8(1);
     payload.writeU64(circleId);
     for (double value : bounds)
@@ -232,7 +232,7 @@ Frame affineThreeLineQuery(
     std::uint64_t requestId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // CircleThreeConstraintsのmmPlot回帰検査。二つの一次Formulaへの接触とx軸を使う。一般の代数求解器に渡す前に，Formulaの演算項を厳密な直線へ変換する必要がある。
+    payload.writeU8(4); // CircleThreeConstraints mmPlot regression using two affine Formula tangencies and the x-axis. Convert Formula operations to exact lines before invoking the general algebraic solver.
     payload.writeU8(3);
     payload.writeString("-.5x+4");
     payload.writeString("x");
@@ -253,9 +253,9 @@ Frame threeCircleTangentQuery(
     std::uint64_t requestId,
     const std::array<std::uint64_t, 3>& circleIds) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
+    payload.writeU8(4); // CircleThreeConstraints.
     for (const auto circleId : circleIds) {
-        payload.writeU8(1); // 円への接触。
+        payload.writeU8(1); // Tangency to a circle.
         payload.writeU64(circleId);
     }
     for (double value : std::array{-15.0, 15.0, -15.0, 15.0})
@@ -270,14 +270,14 @@ Frame affineTwoLinesRadiusQuery(
     std::string_view radius,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
+    payload.writeU8(4); // CircleThreeConstraints.
     payload.writeU8(3);
     payload.writeString("-.5x+4");
     payload.writeString("x");
     payload.writeU8(3);
     payload.writeString("x+1");
     payload.writeString("x");
-    payload.writeU8(2); // 半径。
+    payload.writeU8(2); // Radius.
     payload.writeString(radius);
     for (double value : bounds)
         payload.writeF64(value);
@@ -290,13 +290,13 @@ Frame repeatedFormulaRadiusQuery(
     std::uint64_t requestId,
     std::string_view radius) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
+    payload.writeU8(4); // CircleThreeConstraints.
     for (int i = 0; i < 2; ++i) {
-        payload.writeU8(3); // Formulaへの接触。
+        payload.writeU8(3); // Tangency to a Formula.
         payload.writeString("x^2");
         payload.writeString("x");
     }
-    payload.writeU8(2); // 半径。
+    payload.writeU8(2); // Radius.
     payload.writeString(radius);
     for (double value : std::array{-2.0, 2.0, -2.0, 2.0})
         payload.writeF64(value);
@@ -310,10 +310,10 @@ Frame pointFormulaTangentQuery(
     std::uint64_t pointId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
+    payload.writeU8(5); // LinearFunctionConstruction.
     payload.writeU8(0); payload.writeU64(pointId);
-    payload.writeU8(3); // 接線。
-    payload.writeU8(1); // 支持図形のFormula。
+    payload.writeU8(3); // Tangent.
+    payload.writeU8(1); // Formula support.
     payload.writeString("x^2");
     payload.writeString("x");
     for (double value : bounds) payload.writeF64(value);
@@ -326,9 +326,9 @@ Frame centerFormulaTangentQuery(
     std::uint64_t requestId,
     std::uint64_t centerId) {
     PayloadWriter payload;
-    payload.writeU8(6); // 中心と接触による円CircleCenterTangent。
+    payload.writeU8(6); // CircleCenterTangent.
     payload.writeU64(centerId);
-    payload.writeU8(1); // 支持図形のFormula。
+    payload.writeU8(1); // Formula support.
     payload.writeString("x^2");
     payload.writeString("x");
     for (double value : std::array{-1.0, 1.0, -1.0, 1.0})
@@ -343,13 +343,13 @@ Frame c4LineAxisQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
-    payload.writeU8(1); // 保存されたCircleへの接触。
+    payload.writeU8(4); // CircleThreeConstraints.
+    payload.writeU8(1); // Tangency to a saved Circle.
     payload.writeU64(circleId);
-    payload.writeU8(3); // 一次Formulaへの接触。
+    payload.writeU8(3); // Tangency to an affine Formula.
     payload.writeString("-.5x+4");
     payload.writeString("x");
-    payload.writeU8(4); // x軸を明示した直線。
+    payload.writeU8(4); // Line explicitly representing the x-axis.
     payload.writeString("0"); payload.writeString("0");
     payload.writeString("1"); payload.writeString("0");
     for (double value : bounds)
@@ -365,7 +365,7 @@ Frame twoPointLineQuery(
     std::uint64_t secondPointId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
+    payload.writeU8(5); // LinearFunctionConstruction.
     payload.writeU8(0); payload.writeU64(firstPointId);
     payload.writeU8(0); payload.writeU64(secondPointId);
     for (double value : bounds) payload.writeF64(value);
@@ -380,10 +380,10 @@ Frame pointCircleTangentQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
-    payload.writeU8(0); payload.writeU64(pointId); // 点Point。
-    payload.writeU8(3); // 接線。
-    payload.writeU8(0); payload.writeU64(circleId); // 支持図形のGeometryObject。
+    payload.writeU8(5); // LinearFunctionConstruction.
+    payload.writeU8(0); payload.writeU64(pointId); // Point.
+    payload.writeU8(3); // Tangent.
+    payload.writeU8(0); payload.writeU64(circleId); // GeometryObject support.
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
     return service.query(requestId, payload.bytes(), cancellation);
@@ -396,10 +396,10 @@ Frame circleCommonTangentQuery(
     std::uint64_t secondCircleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
+    payload.writeU8(5); // LinearFunctionConstruction.
     for (const std::uint64_t circleId : {firstCircleId, secondCircleId}) {
-        payload.writeU8(3); // 接線。
-        payload.writeU8(0); payload.writeU64(circleId); // 支持図形のGeometryObject。
+        payload.writeU8(3); // Tangent.
+        payload.writeU8(0); payload.writeU64(circleId); // GeometryObject support.
     }
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
@@ -414,10 +414,10 @@ Frame pointDirectionQuery(
     bool yAxis,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(5); // 一次函数の構成LinearFunctionConstruction。
-    payload.writeU8(0); payload.writeU64(pointId); // 点Point。
-    payload.writeU8(perpendicular ? 2 : 1); // 垂線と平行線。
-    payload.writeU8(yAxis ? 3 : 2); // y軸とx軸。
+    payload.writeU8(5); // LinearFunctionConstruction.
+    payload.writeU8(0); payload.writeU64(pointId); // Point.
+    payload.writeU8(perpendicular ? 2 : 1); // Perpendicular or parallel line.
+    payload.writeU8(yAxis ? 3 : 2); // y-axis or x-axis.
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
     return service.query(requestId, payload.bytes(), cancellation);
@@ -429,7 +429,7 @@ Frame geometryIntersectionQuery(
     std::uint64_t firstId,
     std::uint64_t secondId) {
     PayloadWriter payload;
-    payload.writeU8(0); // 交点Intersection。
+    payload.writeU8(0); // Intersection.
     payload.writeU64(firstId);
     payload.writeU64(secondId);
     evaluation::EvaluationCancellationToken cancellation;
@@ -446,10 +446,10 @@ Frame explicitLineGeometryIntersectionQuery(
     std::uint64_t geometryId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(7); // 明示した直線の交点ExplicitLineIntersection。
+    payload.writeU8(7); // ExplicitLineIntersection.
     payload.writeString(x0); payload.writeString(y0);
     payload.writeString(x1); payload.writeString(y1);
-    payload.writeU8(0); // 幾何オブジェクトGeometryObject。
+    payload.writeU8(0); // GeometryObject.
     payload.writeU64(geometryId);
     for (double value : bounds) payload.writeF64(value);
     evaluation::EvaluationCancellationToken cancellation;
@@ -467,10 +467,10 @@ Frame explicitLineFormulaIntersectionQuery(
     std::string_view variable,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(7); // 明示した直線の交点ExplicitLineIntersection。
+    payload.writeU8(7); // ExplicitLineIntersection.
     payload.writeString(x0); payload.writeString(y0);
     payload.writeString(x1); payload.writeString(y1);
-    payload.writeU8(1); // 式Formula。
+    payload.writeU8(1); // Formula.
     payload.writeString(formula);
     payload.writeString(variable);
     for (double value : bounds) payload.writeF64(value);
@@ -484,11 +484,11 @@ Frame repeatedParabolaCircleQuery(
     std::uint64_t circleId,
     const std::array<double, 4>& bounds) {
     PayloadWriter payload;
-    payload.writeU8(4); // 三制約による円CircleThreeConstraints。
-    payload.writeU8(1); // 接線対象のGeometry object
+    payload.writeU8(4); // CircleThreeConstraints.
+    payload.writeU8(1); // Geometry object used as a tangency support.
     payload.writeU64(circleId);
     for (int i = 0; i < 2; ++i) {
-        payload.writeU8(3); // Function接線
+        payload.writeU8(3); // Function tangency.
         payload.writeString("x^2");
         payload.writeString("x");
     }
@@ -501,13 +501,38 @@ Frame repeatedParabolaCircleQuery(
 } // namespace
 
 void runGeometryServiceTests(TestRunner& tests) {
+    {
+        GeometryService compositionService;
+        struct Example final { std::string_view source; std::string_view y; };
+        for (const auto& example : std::array{
+                Example{"D[sin[x],x]", "cos[1/2]"},
+                Example{"integrate[2x,x]", "1/4"},
+                Example{"sum[x^2,{x,1,3}]+x", "29/2"}}) {
+            const auto response = formulaPointAtXQuery(compositionService, 600,
+                example.source, "1/2", {-2, 2, -10, 20});
+            const auto points = decodePointCandidates(response, 14);
+            tests.expect(response.flags == 0 && points.size() == 1
+                    && points.front() == PointWireValue{"1/2", std::string{example.y}},
+                "Generating curve points from computed expressions preserves calculus and iterator control variables");
+        }
+        const auto approximation = formulaPointAtXQuery(compositionService, 601,
+            "N[2,10]*x", "1/2", {-2, 2, -2, 2});
+        tests.expect(approximation.type == MessageType::GeometryQueryResult
+                && (approximation.flags & 0x0001) != 0,
+            "Point generation with finite-precision coefficients reports approximate quality");
+        const auto approximateCoordinate = formulaPointAtXQuery(compositionService, 602,
+            "D[x^2,x]", "N[1/2,20]", {-2, 2, -2, 2});
+        tests.expect(decodePointCandidates(approximateCoordinate, 14).size() == 1
+                && (approximateCoordinate.flags & 0x0001) != 0,
+            "Finite-precision point specifications are pre-evaluated while preserving their quality");
+    }
     GeometryService service;
     const Frame point = addFreePoint(service, 1, 2, "0", "2");
     tests.expect(point.type == MessageType::GeometryMutationResult,
         "GeometryService setup creates the center point");
 
-    // Center+tangentが保持するexactだが未簡約の半径式も，constraint lowering時に
-    // canonicalizeしてから代数solverへ渡す必要がある。
+    // Canonicalize exact but unsimplified radius expressions retained by Center+tangent during constraint lowering
+    // before passing them to the algebraic solver.
     const Frame support = addCircleCenterRadius(
         service, 2, 3, 2,
         "sqrt[((-sqrt[6]/2)^2+((-sqrt[6]/2)^2-2)^2)]");
@@ -531,8 +556,8 @@ void runGeometryServiceTests(TestRunner& tests) {
     tests.expect((tiny.flags & 0x0001u) == 0 && tinyCandidates == broadCandidates,
         "Finite algebraic circle solutions are viewport independent");
 
-    // Point/Line/Circle-onlyはviewportやnumeric fallbackに依存せず，MCEP境界でも
-    // complete exact candidate setを返す。x軸+y軸+円はmmPlotで実際に失敗していた回帰例。
+    // Point/Line/Circle-only problems return a complete exact candidate set even at the MCEP boundary,
+    // independently of the viewport and numeric fallback. The x-axis/y-axis/circle combination reproduces an mmPlot failure.
     const Frame primitiveCenter = addFreePoint(service, 5, 10, "2", "2");
     tests.expect(primitiveCenter.type == MessageType::GeometryMutationResult,
         "GeometryService primitive exact setup creates support center");
@@ -547,9 +572,9 @@ void runGeometryServiceTests(TestRunner& tests) {
             && axesCircleCandidates.size() == 4,
         "GeometryService x-axis/y-axis/Circle returns four exact candidates without numeric fallback");
 
-    // 利用者が報告した停止しない問題の回帰検査。両Functionは一次式なので，
-    // 厳密に三直線のApollonius構成となる。有理数のTTT高速経路を保ち，
-    // 一般のAlgebraicNumber消去へ入れない。
+    // Regression for a reported nontermination. Both Functions are affine, so this is exactly
+    // an Apollonius construction for three lines. Preserve the rational TTT shortcut
+    // instead of invoking general AlgebraicNumber elimination.
     const Frame affineThreeLine = affineThreeLineQuery(
         service, 8, {-10.0, 10.0, -8.0, 8.0});
     const auto affineThreeLineCandidates = decodeCircleCandidates(affineThreeLine);
@@ -559,8 +584,8 @@ void runGeometryServiceTests(TestRunner& tests) {
             && affineThreeLineCandidates.size() == 4,
         "GeometryService affine Formula/Formula/axis uses the exact three-line fast path");
 
-    // 同じ2本のaffine Formula + fixed RadiusはTTRで4個のoffset-line交点を持つ。
-    // 以前はService側の二重IR/certificationで0候補化または長時間化していた。
+    // The same two affine Formula supports plus a fixed Radius give four offset-line intersections in TTR.
+    // Previously, duplicate IR construction/certification in the service could lose all candidates or run for a long time.
     const Frame affineRadius = affineTwoLinesRadiusQuery(
         service, 9, "2", {-10.0, 10.0, -8.0, 8.0});
     const auto affineRadiusCandidates = decodeCircleCandidates(affineRadius);
@@ -570,8 +595,8 @@ void runGeometryServiceTests(TestRunner& tests) {
             && affineRadiusCandidates.size() == 4,
         "GeometryService affine Formula/Formula/Radius returns four exact TTR candidates");
 
-    // Function拘束の一般IRとrepeated quadratic optimizerの双方はr^2を使う。
-    // r<0の入力を先に退けないと，符号が失われて正半径の円を返してしまう。
+    // Both the general Function-constraint IR and repeated-quadratic optimizer use r^2.
+    // Reject r<0 before squaring, otherwise the sign is lost and a positive-radius circle is returned.
     const Frame positiveFormulaRadius = repeatedFormulaRadiusQuery(service, 31, "1");
     const Frame negativeFormulaRadius = repeatedFormulaRadiusQuery(service, 32, "-1");
     const Frame zeroFormulaRadius = repeatedFormulaRadiusQuery(service, 33, "0");
@@ -630,9 +655,9 @@ void runGeometryServiceTests(TestRunner& tests) {
         "GeometryService C10/C8/C30 transfers all eight exact tangent circles");
 
 
-    // mmPlot commit regression: query自体はms級でも，旧wireはr^2しか返さなかったため
-    // GUIがsqrt[expanded r^2]を再構成し，AddCircleCenterRadiusで停止級になっていた。
-    // exact query candidateはsolverが既に持つ正のrをMCEPへ運び，そのrを直接materializeする。
+    // mmPlot commit regression: the query took milliseconds, but the wire previously returned only r^2,
+    // so the GUI reconstructed sqrt[expanded r^2] and stalled during AddCircleCenterRadius.
+    // Exact query candidates carry the solver's positive r through MCEP and materialize that radius directly.
     const Frame c4Center = addFreePoint(
         service, 10, 20,
         "7/2+3/2sqrt[2]-3/2sqrt[5]",
@@ -664,9 +689,9 @@ void runGeometryServiceTests(TestRunner& tests) {
         tests.expect(committedCircle.type == MessageType::GeometryMutationResult,
             "GeometryService exact candidate radius materializes without rebuilding sqrt[r^2]");
 
-        // 基本的な直線の構成を，一般の(m,b)のSolve経路へ戻してはならない。
-        // mmPlotの共通接線の回帰検査であり，C4と実体化したC18相当の円は入れ子の根号を含むが，
-        // 厳密に有限な接線集合を持つ。
+        // Basic line constructions must not return to the general (m,b) Solve path.
+        // In the mmPlot common-tangent regression, C4 and the materialized C18-equivalent circle have nested radicals
+        // but still possess an exact finite tangent set.
         const Frame commonTangents = circleCommonTangentQuery(
             service, 15, 21, 23, {-20.0, 20.0, -20.0, 20.0});
         const auto commonTangentLines = decodeLineCandidates(commonTangents);
@@ -694,8 +719,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && twoPointLines.size() == 1,
             "GeometryService deep two-Point line bypasses Solve and returns one exact line");
 
-        // mmPlotの画面報告の回帰検査。円と放物線の交点を二次Rootで保存した後も，
-        // 二点からのコマンドで厳密な直線を証明できる必要がある。
+        // Regression from an mmPlot screen report: after saving circle/parabola intersections as quadratic Roots,
+        // the two-point command must still prove an exact line.
         const Frame rootPoint = addFreePoint(
             service, 180, 180, "root[{-15/4,0,1},1]", "15/4");
         const Frame centerPoint = addFreePoint(service, 181, 181, "0", "17/4");
@@ -712,8 +737,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                     "0", "17/4", "1", "17/4+1/15sqrt[15]"},
             "GeometryService two-Point line with quadratic Root returns the correct exact slope");
 
-        // 垂直な構成の回帰検査。点とy軸への平行線，点とx軸への垂線は，
-        // y=f(x)で表せなくても有効なLine図形である。
+        // Vertical construction regression: a line through a point parallel to the y-axis or perpendicular to the x-axis
+        // is a valid Line figure even though it cannot be represented as y=f(x).
         const Frame verticalPoint = addFreePoint(service, 19, 25, "7/3", "5/2");
         tests.expect(verticalPoint.type == MessageType::GeometryMutationResult,
             "GeometryService vertical-line regression creates the Point");
@@ -732,8 +757,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && perpendicularXAxisLines[0].x1 == "7/3",
             "GeometryService Point+x-axis perpendicular returns an exact vertical Line");
 
-        // 座標軸は一時的な構成要素である。交点の問合せでは，
-        // 保存されたGeometryオブジェクトを要求せず，軸を明示的な直線として渡す。
+        // Coordinate axes are temporary construction supports. Intersection queries pass them as explicit lines
+        // without requiring a saved Geometry object.
         const Frame axisCenter = addFreePoint(service, 22, 26, "0", "0");
         tests.expect(axisCenter.type == MessageType::GeometryMutationResult,
             "GeometryService axis-intersection regression creates center");
@@ -754,8 +779,8 @@ void runGeometryServiceTests(TestRunner& tests) {
                 && yAxisFormulaPoints[0].y == "1",
             "GeometryService explicit y-axis/Formula intersection returns the exact point");
 
-        // 入れ子の根号を持つ中心どうしの円の交点は，厳密な符号の保証に失敗する代わりに，
-        // 計算量を制限した二次拡大の塔で扱う。
+        // Handle intersections between circles with nested-radical centers using a bounded quadratic-extension tower,
+        // rather than failing exact sign certification.
         const Frame nestedA = addFreePoint(
             service, 26, 28, "sqrt[4+2sqrt[2]]", "0");
         const Frame nestedB = addFreePoint(
@@ -840,6 +865,100 @@ void runGeometryServiceTests(TestRunner& tests) {
     tests.expect((cubicInflection.flags & 0x0001u) == 0
             && decodePointCandidates(cubicInflection, 13).empty(),
         "Feature query excludes exact stationary inflections");
+
+    // Check exact stationary coordinates, extremum classification, and solver composition at the actual transport boundary.
+    const auto irrationalMaximum = formulaFeatureQuery(
+        service, 310, 8, "x^3-x", {-3.0, 3.0, -5.0, 5.0});
+    const auto irrationalMinimum = formulaFeatureQuery(
+        service, 311, 9, "x^3-x", {-3.0, 3.0, -5.0, 5.0});
+    const auto irrationalMaxima = decodePointCandidates(irrationalMaximum, 8);
+    const auto irrationalMinima = decodePointCandidates(irrationalMinimum, 9);
+    tests.expect(irrationalMaximum.flags == 0 && irrationalMaxima.size() == 1
+            && irrationalMaxima.front().x == "-sqrt[3]/3"
+            && irrationalMinimum.flags == 0 && irrationalMinima.size() == 1
+            && irrationalMinima.front().x == "sqrt[3]/3",
+        "Feature query classifies irrational cubic stationary points without losing exact coordinates");
+    const auto quintic = formulaFeatureQuery(service, 312, 13, "x^5-5x", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(quintic.flags == 0 && decodePointCandidates(quintic, 13)
+            == std::vector<PointWireValue>{{"-1", "4"}, {"1", "-4"}},
+        "Feature query solves the quartic derivative of a quintic exactly");
+    const auto algebraicQuadratic = formulaFeatureQuery(
+        service, 313, 9, "sqrt[2]*x^2-x", {-3.0, 3.0, -5.0, 5.0});
+    const auto algebraicVertices = decodePointCandidates(algebraicQuadratic, 9);
+    tests.expect(algebraicQuadratic.flags == 0 && algebraicVertices.size() == 1
+            && algebraicVertices.front().x == "1/(2sqrt[2])",
+        "Feature query keeps the exact vertex of an algebraic-coefficient quadratic");
+    const auto piQuadratic = formulaFeatureQuery(service, 314, 9, "Pi*x^2-x", {-3.0, 3.0, -5.0, 5.0});
+    const auto piVertices = decodePointCandidates(piQuadratic, 9);
+    tests.expect(piQuadratic.flags == 0 && piVertices.size() == 1 && piVertices.front().x == "1/(2Pi)",
+        "Feature query proves the coefficient sign of a transcendental-coefficient quadratic");
+    const auto shiftedSine = formulaFeatureQuery(service, 315, 13, "sin[x]+1", {-3.0, 3.0, -1.0, 3.0});
+    tests.expect(shiftedSine.flags == 0 && decodePointCandidates(shiftedSine, 13)
+            == std::vector<PointWireValue>{{"-Pi/2", "0"}, {"Pi/2", "2"}},
+        "Feature query connects a shifted sine to D and periodic solve");
+    const auto scaledSine = formulaFeatureQuery(service, 316, 13, "2sin[x]", {-3.0, 3.0, -3.0, 3.0});
+    tests.expect(scaledSine.flags == 0 && decodePointCandidates(scaledSine, 13)
+            == std::vector<PointWireValue>{{"-Pi/2", "-2"}, {"Pi/2", "2"}},
+        "Feature query retains exact extrema after constant multiplication");
+    const auto exponentialMinimum = formulaFeatureQuery(service, 317, 9, "exp[x]-2x", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(exponentialMinimum.flags == 0 && decodePointCandidates(exponentialMinimum, 9)
+            == std::vector<PointWireValue>{{"log[2]", "2-2log[2]"}},
+        "Feature query normalizes an exponential derivative before exact solve");
+    const auto exponentialProduct = formulaFeatureQuery(service, 318, 8, "x*exp[-x]", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(exponentialProduct.flags == 0 && decodePointCandidates(exponentialProduct, 8)
+            == std::vector<PointWireValue>{{"1", "exp[-1]"}},
+        "Feature query removes only a proved nonzero exponential factor");
+    const auto rationalExponential = formulaFeatureQuery(
+        service, 319, 8, "(exp[3]*x-1)/x^2", {-3.0, 3.0, -200.0, 150.0});
+    const auto rationalExponentialPoints = decodePointCandidates(rationalExponential, 8);
+    tests.expect(rationalExponential.flags == 0 && rationalExponentialPoints.size() == 1
+            && rationalExponentialPoints.front().x == "2/exp[3]",
+        "Feature query solves the derivative numerator while excluding its original pole");
+    const auto flatEighth = formulaFeatureQuery(service, 320, 9, "x^8", {-2.0, 2.0, -1.0, 5.0});
+    tests.expect(flatEighth.flags == 0 && decodePointCandidates(flatEighth, 9)
+            == std::vector<PointWireValue>{{"0", "0"}},
+        "Feature query proves a higher-order flat minimum");
+    const auto cusp = formulaFeatureQuery(service, 321, 13, "abs[x]", {-2.0, 2.0, -1.0, 5.0});
+    tests.expect((cusp.flags & 0x0001u) != 0 && decodePointCandidates(cusp, 13)
+            == std::vector<PointWireValue>{{"0", "0"}},
+        "Feature query keeps nonsmooth extrema on the domain-aware fallback path");
+    const auto densePeriodic = formulaFeatureQuery(service, 322, 13, "sin[2000x]", {-4.0, 4.0, -2.0, 2.0});
+    tests.expect(densePeriodic.type == MessageType::GeometryQueryResult
+            && (densePeriodic.flags & 0x0008u) != 0 && (densePeriodic.flags & 0x0001u) == 0,
+        "Feature query reports periodic enumeration limits instead of claiming an exact empty set");
+
+    const auto rationalPair = formulaHorizontalQuery(
+        service, 323, "(x^2-1)/(x+2)", "x-1", {-3.0, 3.0, -30.0, 30.0});
+    tests.expect(rationalPair.flags == 0 && decodePointCandidates(rationalPair, 2)
+            == std::vector<PointWireValue>{{"1", "0"}},
+        "Formula intersection connects rational functions to existing exact solve without duplicates");
+    const auto reciprocalPair = formulaHorizontalQuery(service, 324, "1/x", "x", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(reciprocalPair.flags == 0 && decodePointCandidates(reciprocalPair, 2)
+            == std::vector<PointWireValue>{{"-1", "-1"}, {"1", "1"}},
+        "Formula intersection preserves reciprocal domain exclusions");
+    const auto radicalPair = formulaHorizontalQuery(service, 325, "sqrt[x]", "x", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(radicalPair.flags == 0 && decodePointCandidates(radicalPair, 2)
+            == std::vector<PointWireValue>{{"0", "0"}, {"1", "1"}},
+        "Formula intersection connects principal-radical solve and real branch validation");
+    const auto shiftedTrigPair = formulaHorizontalQuery(service, 326, "sin[x]+1", "cos[x]+1", {-3.0, 3.0, -5.0, 5.0});
+    const auto shiftedTrigPoints = decodePointCandidates(shiftedTrigPair, 2);
+    tests.expect(shiftedTrigPair.flags == 0 && shiftedTrigPoints.size() == 2
+            && shiftedTrigPoints[0].x == "-3Pi/4" && shiftedTrigPoints[1].x == "Pi/4",
+        "Formula intersection cancels a common shift without falling back to sampled curves");
+    const auto excludedRoots = formulaHorizontalQuery(service, 327, "1/x", "x", {-3.0, 3.0, -0.1, 0.1});
+    tests.expect(excludedRoots.flags == 0 && decodePointCandidates(excludedRoots, 2).empty(),
+        "Formula intersection returns an authoritative exact empty viewport result");
+    const auto closeExactRoots = formulaHorizontalQuery(service, 328,
+        "(x-1)*(x-1000000000001/1000000000000)", "0", {-3.0, 3.0, -5.0, 5.0});
+    tests.expect(closeExactRoots.flags == 0 && decodePointCandidates(closeExactRoots, 2).size() == 2,
+        "Formula intersection never merges distinct exact roots only 1e-12 apart");
+    const auto exponentialSine = formulaFeatureQuery(service, 329, 13, "exp[x]*sin[x]", {-3.0, 3.0, -20.0, 20.0});
+    tests.expect(exponentialSine.flags == 0 && decodePointCandidates(exponentialSine, 13).size() == 2,
+        "Feature query connects exponential factor removal to periodic stationary-point solve");
+    const auto numericTrigPair = formulaHorizontalQuery(
+        service, 330, "sin[x]", "cos[2x]", {-3.0, 3.0, -2.0, 2.0});
+    tests.expect((numericTrigPair.flags & 0x0001u) != 0 && decodePointCandidates(numericTrigPair, 2).size() == 3,
+        "Formula intersection preserves negative and positive numerical roots after residual verification");
 
     const auto exactCurvePoint = formulaPointAtXQuery(
         service, 216, "x^2", "3/2", {-3.0, 3.0, -1.0, 5.0});
@@ -990,6 +1109,27 @@ void runGeometryServiceTests(TestRunner& tests) {
         service, 222, 15, "floor[x]", {-0.5, 0.5, -0.5, 0.5}), 15);
     tests.expect(clippedJumps.size() == 1 && clippedJumps.front() == PointWireValue{"0", "0"},
         "Discontinuity candidates are clipped by the visible y range");
+
+    for (std::uint8_t operation : {std::uint8_t{12}, std::uint8_t{16}}) {
+        const auto lines = decodeLineCandidates(formulaFeatureQuery(
+            service, 240 + operation, operation, "tan[x]/x", {-10.0, 10.0, -2.0, 2.0}), operation);
+        tests.expect(lines.size() == 6 && std::none_of(lines.begin(), lines.end(), [](const auto& line) {
+                return line.x0 == "0" && line.x1 == "0";
+            }),
+            "Feature query: tangent quotient exposes periodic asymptotes but not its origin hole");
+        const auto exponential = decodeLineCandidates(formulaFeatureQuery(
+            service, 260 + operation, operation, "(E^(3x)-1)/x^2",
+            {-18.847, 19.467, -16.102, 14.217}), operation);
+        tests.expect(std::find(exponential.begin(), exponential.end(),
+                LineWireValue{"0", "0", "0", "1"}) != exponential.end(),
+            "Feature query: cancelled exponential numerator retains the proven vertical asymptote");
+        const auto oscillation = decodeLineCandidates(formulaFeatureQuery(
+            service, 280 + operation, operation, "sin[1/x]", {-1.0, 1.0, -1.0, 1.0}), operation);
+        tests.expect(std::none_of(oscillation.begin(), oscillation.end(), [](const auto& line) {
+                return line.x0 == "0" && line.x1 == "0";
+            }),
+            "Feature query: unresolved infinite oscillation is not a vertical asymptote");
+    }
 
     const auto reciprocalAsymptotes = decodeLineCandidates(formulaFeatureQuery(
         service, 223, 16, "1/x", {-2.0, 2.0, -2.0, 2.0}), 16);

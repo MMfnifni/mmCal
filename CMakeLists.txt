@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(mmCal VERSION 1.6.0 LANGUAGES CXX)
+project(mmCal VERSION 1.6.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,9 @@ add_library(mmCal.Core STATIC ${MMCAL_CORE_SOURCES})
 target_include_directories(mmCal.Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 add_executable(mmCal src/cli/main.cpp)
+if(MINGW)
+    target_link_options(mmCal PRIVATE -municode)
+endif()
 target_link_libraries(mmCal PRIVATE mmCal.Core)
 target_include_directories(mmCal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -97,4 +100,31 @@ if(UNIX AND NOT APPLE AND MMCAL_LINUX_OUT_SUFFIX)
 endif()
 
 enable_testing()
-add_test(NAME mmCal.Tests COMMAND mmCal.Tests)
+foreach(group IN ITEMS numeric certification language algebra calculus functions semantics session geometry)
+    add_test(NAME mmCal.Tests.${group} COMMAND mmCal.Tests --group ${group})
+    set_tests_properties(mmCal.Tests.${group} PROPERTIES LABELS "internal;${group}")
+endforeach()
+
+# Python is optional for a C++ build; when present, CTest also covers public process contracts.
+find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME mmCal.Tests.Runner
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/runner_contract_tests.py"
+            --exe $<TARGET_FILE:mmCal.Tests>)
+    set_tests_properties(mmCal.Tests.Runner PROPERTIES LABELS "runner;internal")
+    add_test(NAME mmCal.BlackBox
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_set/tester.py"
+            --exe $<TARGET_FILE:mmCal> --timeout 240)
+    set_tests_properties(mmCal.BlackBox PROPERTIES LABELS "blackbox")
+    add_test(NAME mmCal.BlackBox.Runner
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_set/runner_tests.py")
+    set_tests_properties(mmCal.BlackBox.Runner PROPERTIES LABELS "runner;blackbox")
+    add_test(NAME mmCal.CliAutomation
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_set/cli_automation_tests.py"
+            --exe $<TARGET_FILE:mmCal>)
+    set_tests_properties(mmCal.CliAutomation PROPERTIES LABELS "cli")
+    add_test(NAME mmCal.EngineWorkflows
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_engine_workflows.py"
+            --engine $<TARGET_FILE:mmCal.Engine>)
+    set_tests_properties(mmCal.EngineWorkflows PROPERTIES LABELS "engine")
+endif()

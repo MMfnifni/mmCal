@@ -1,4 +1,4 @@
-// 実平方根の保証付き評価の回帰テスト
+// Regression tests for certified sqrt.
 #include "certified_sqrt_tests.hpp"
 
 #include "approximation/certified_sqrt.hpp"

@@ -19,4 +19,10 @@ class MathRegistry;
     const evaluation::BuiltinRegistry& builtins,
     const MathRegistry& mathematics);
 
+// Necessary guards from explicit denominators, before algebraic cancellation.
+[[nodiscard]] AssumptionSet denominatorDomainConditions(
+    const expression::Expr& expression,
+    const evaluation::BuiltinRegistry& builtins,
+    const MathRegistry& mathematics);
+
 } // namespace mmcal::mathematics

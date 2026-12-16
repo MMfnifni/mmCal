@@ -2,12 +2,16 @@
 #include "value_facts.hpp"
 
 #include "assumption_set.hpp"
+#include "exact_roots.hpp"
+#include "knowledge_context.hpp"
 #include "numeric/big_int.hpp"
+#include "numeric/integer_algorithms.hpp"
 #include "numeric/rational.hpp"
 #include "symbolic/algebraic_number.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -325,21 +329,53 @@ struct RationalBound final {
     return current;
 }
 
-[[nodiscard]] ValueFacts applyAffineAssumptions(
-    const Expr& expression,
-    ValueFacts facts,
-    const AssumptionSet& assumptions,
-    const evaluation::BuiltinRegistry& builtins,
-    const MathRegistry& mathematics) {
-    const auto target = rationalAffineForm(expression, builtins, mathematics);
-    if (!target || !target->variable || target->coefficient.isZero())
-        return facts;
-
+struct AffineBounds final {
     std::optional<RationalBound> lower;
     std::optional<RationalBound> upper;
     std::vector<numeric::Rational> exclusions;
-    bool realOrderedKnowledge = false;
+};
 
+struct AffineRestriction final {
+    expression::Symbol variable;
+    RelationKind relation;
+    numeric::Rational boundary;
+};
+
+[[nodiscard]] std::optional<AffineRestriction> affineRestriction(
+    const RelationPredicate& predicate, const evaluation::BuiltinRegistry& builtins,
+    const MathRegistry& mathematics) {
+    const auto lhs = rationalAffineForm(
+        predicate.lhs, builtins, mathematics);
+    const auto rhs = rationalAffineForm(
+        predicate.rhs, builtins, mathematics);
+    if (!lhs || !rhs)
+        return std::nullopt;
+
+    RationalAffineForm difference = *lhs;
+    RationalAffineForm negatedRight = *rhs;
+    negatedRight.coefficient = -negatedRight.coefficient;
+    negatedRight.constant = -negatedRight.constant;
+    if (difference.variable && negatedRight.variable
+        && !difference.variable->sameIdentity(*negatedRight.variable))
+        return std::nullopt;
+    if (!difference.variable && negatedRight.variable)
+        difference.variable = negatedRight.variable;
+    difference.coefficient += negatedRight.coefficient;
+    difference.constant += negatedRight.constant;
+    if (!difference.variable || difference.coefficient.isZero())
+        return std::nullopt;
+
+    RelationKind relation = predicate.relation;
+    if (difference.coefficient < numeric::Rational{BigInt{0}})
+        relation = reverseRelation(relation);
+    const numeric::Rational boundary = -difference.constant / difference.coefficient;
+
+    return AffineRestriction{*difference.variable, relation, boundary};
+}
+
+void addAffineRestriction(AffineBounds& bounds, const AffineRestriction& restriction) {
+    auto& [lower, upper, exclusions] = bounds;
+    const auto& [variable, relation, boundary] = restriction;
     const auto updateLower = [&](RationalBound candidate) {
         if (!lower || candidate.value > lower->value) {
             lower = std::move(candidate);
@@ -357,66 +393,52 @@ struct RationalBound final {
             upper->inclusive = upper->inclusive && candidate.inclusive;
     };
 
+    switch (relation) {
+    case RelationKind::Less:
+        updateUpper(RationalBound{boundary, false});
+        break;
+    case RelationKind::LessEqual:
+        updateUpper(RationalBound{boundary, true});
+        break;
+    case RelationKind::Greater:
+        updateLower(RationalBound{boundary, false});
+        break;
+    case RelationKind::GreaterEqual:
+        updateLower(RationalBound{boundary, true});
+        break;
+    case RelationKind::Equal:
+        updateLower(RationalBound{boundary, true});
+        updateUpper(RationalBound{boundary, true});
+        break;
+    case RelationKind::NotEqual:
+        exclusions.push_back(boundary);
+        break;
+    }
+}
+
+[[nodiscard]] AffineBounds collectAffineBounds(
+    const expression::Symbol& variable, const AssumptionSet& assumptions,
+    const evaluation::BuiltinRegistry& builtins, const MathRegistry& mathematics) {
+    AffineBounds bounds;
     for (const Predicate& predicate : assumptions.predicates()) {
-        const auto* relationPredicate = std::get_if<RelationPredicate>(&predicate);
-        if (!relationPredicate)
-            continue;
-        const auto lhs = rationalAffineForm(
-            relationPredicate->lhs, builtins, mathematics);
-        const auto rhs = rationalAffineForm(
-            relationPredicate->rhs, builtins, mathematics);
-        if (!lhs || !rhs)
-            continue;
-
-        RationalAffineForm difference = *lhs;
-        RationalAffineForm negatedRight = *rhs;
-        negatedRight.coefficient = -negatedRight.coefficient;
-        negatedRight.constant = -negatedRight.constant;
-        if (difference.variable && negatedRight.variable
-            && !difference.variable->sameIdentity(*negatedRight.variable))
-            continue;
-        if (!difference.variable && negatedRight.variable)
-            difference.variable = negatedRight.variable;
-        difference.coefficient += negatedRight.coefficient;
-        difference.constant += negatedRight.constant;
-        if (!difference.variable || difference.coefficient.isZero()
-            || !difference.variable->sameIdentity(*target->variable))
-            continue;
-
-        RelationKind relation = relationPredicate->relation;
-        if (difference.coefficient < numeric::Rational{BigInt{0}})
-            relation = reverseRelation(relation);
-        const numeric::Rational boundary = -difference.constant / difference.coefficient;
-
-        switch (relation) {
-        case RelationKind::Less:
-            updateUpper(RationalBound{boundary, false});
-            realOrderedKnowledge = true;
-            break;
-        case RelationKind::LessEqual:
-            updateUpper(RationalBound{boundary, true});
-            realOrderedKnowledge = true;
-            break;
-        case RelationKind::Greater:
-            updateLower(RationalBound{boundary, false});
-            realOrderedKnowledge = true;
-            break;
-        case RelationKind::GreaterEqual:
-            updateLower(RationalBound{boundary, true});
-            realOrderedKnowledge = true;
-            break;
-        case RelationKind::Equal:
-            updateLower(RationalBound{boundary, true});
-            updateUpper(RationalBound{boundary, true});
-            realOrderedKnowledge = true;
-            break;
-        case RelationKind::NotEqual:
-            exclusions.push_back(boundary);
-            break;
+        if (const auto* comparison = std::get_if<RelationPredicate>(&predicate)) {
+            const auto restriction = affineRestriction(*comparison, builtins, mathematics);
+            if (restriction && restriction->variable.sameIdentity(variable))
+                addAffineRestriction(bounds, *restriction);
         }
     }
+    return bounds;
+}
 
-    if (realOrderedKnowledge && !facts.provablyNonReal) {
+[[nodiscard]] ValueFacts applyAffineAssumptions(
+    const Expr& expression, ValueFacts facts, const AssumptionSet& assumptions,
+    const evaluation::BuiltinRegistry& builtins, const MathRegistry& mathematics) {
+    const auto target = rationalAffineForm(expression, builtins, mathematics);
+    if (!target || !target->variable || target->coefficient.isZero())
+        return facts;
+    const auto [lower, upper, exclusions] =
+        collectAffineBounds(*target->variable, assumptions, builtins, mathematics);
+    if ((lower || upper) && !facts.provablyNonReal) {
         if (facts.domain == NumericDomain::Unknown || facts.domain == NumericDomain::Complex)
             facts.domain = NumericDomain::Real;
         facts.provablyNonReal = false;
@@ -518,6 +540,13 @@ struct RationalBound final {
         if (!relationPredicate)
             continue;
 
+        if (relationPredicate->relation != RelationKind::Equal
+            && relationPredicate->relation != RelationKind::NotEqual
+            && (relationPredicate->lhs == expression || relationPredicate->rhs == expression)
+            && !facts.provablyNonReal
+            && (facts.domain == NumericDomain::Unknown || facts.domain == NumericDomain::Complex))
+            facts.domain = NumericDomain::Real;
+
         bool expressionOnLeft = false;
         if (relationPredicate->lhs == expression
             && isZeroExpression(relationPredicate->rhs))
@@ -560,17 +589,41 @@ struct RationalBound final {
         return {};
     if (input.isProvablyNegativeReal())
         return ValueFacts{NumericDomain::Complex, RealSign::Unknown, input.exact, true};
-    if (input.isProvablyReal()) {
-        RealSign sign = RealSign::Unknown;
-        if (input.sign == RealSign::Zero)
-            sign = RealSign::Zero;
-        else if (input.sign == RealSign::Positive)
-            sign = RealSign::Positive;
-        else if (input.sign == RealSign::NonNegative)
-            sign = RealSign::NonNegative;
-        return ValueFacts{NumericDomain::Real, sign, input.exact, false};
-    }
+    // 負の実数の主平方根は純虚数なので，実数という情報だけでは足りない。
+    if (input.isProvablyNonNegativeReal())
+        return ValueFacts{NumericDomain::Real, input.sign, input.exact, false};
     return ValueFacts{NumericDomain::Complex, RealSign::Unknown, input.exact, input.provablyNonReal};
+}
+
+[[nodiscard]] ValueFacts positiveRationalPowerFacts(
+    const Expr& base, const numeric::Rational& exponent, bool exact) {
+    ValueFacts result{NumericDomain::Real, RealSign::Positive, exact, false};
+    if (!base.isNumber() || !base.asNumber().isReal())
+        return result;
+    const auto value = base.asNumber().asReal().toRational();
+    if (value == numeric::Rational{BigInt{1}})
+        return ValueFacts{NumericDomain::Integer, RealSign::Positive, exact, false};
+
+    // p/q is reduced. (a/b)^(p/q) is rational precisely when numerator
+    // and denominator of a/b are both perfect q-th powers.
+    const auto degree = numeric::tryToUint64(exponent.denominator());
+    const auto bits = std::max(value.numerator().bitLength(), value.denominator().bitLength());
+    if (degree && *degree < bits) {
+        // Facts are queried during ordinary simplification. Leave large
+        // perfect-power searches undecided instead of treating a cap as proof.
+        if (bits > 4096)
+            return result;
+        if (const auto root = perfectPositiveRationalNthRoot(value, *degree)) {
+            const auto& denominator = exponent.numerator().isNegative()
+                ? root->numerator() : root->denominator();
+            result.domain = denominator == BigInt{1} ? NumericDomain::Integer : NumericDomain::Rational;
+            result.provablyNonInteger = result.domain == NumericDomain::Rational;
+            return result;
+        }
+    }
+    result.provablyNonInteger = true;
+    result.provablyNonRational = true;
+    return result;
 }
 
 [[nodiscard]] const ValueFacts& childFacts(
@@ -643,6 +696,13 @@ struct RationalBound final {
                 const bool lhsWasNonReal = result.provablyNonReal;
                 const bool lhsWasReal = result.isProvablyReal();
                 const bool rhsIsReal = rhs.isProvablyReal();
+                const bool nonRational =
+                    (result.provablyNonRational && isSubdomainOf(rhs.domain, NumericDomain::Rational))
+                    || (rhs.provablyNonRational && isSubdomainOf(result.domain, NumericDomain::Rational));
+                result.provablyNonInteger = nonRational
+                    || (result.provablyNonInteger && rhs.domain == NumericDomain::Integer)
+                    || (rhs.provablyNonInteger && result.domain == NumericDomain::Integer);
+                result.provablyNonRational = nonRational;
                 result.domain = widestArithmeticDomain(result.domain, rhs.domain);
                 result.exact = result.exact && rhs.exact;
 
@@ -669,6 +729,7 @@ struct RationalBound final {
                 const bool lhsWasReal = result.isProvablyReal();
                 const RealSign lhsSign = result.sign;
                 const bool rhsIsReal = rhs.isProvablyReal();
+                const bool lhsIsRational = isSubdomainOf(result.domain, NumericDomain::Rational);
                 result.domain = widestArithmeticDomain(result.domain, rhs.domain);
                 result.exact = result.exact && rhs.exact;
 
@@ -685,6 +746,11 @@ struct RationalBound final {
                 result.provablyNonReal =
                     (lhsWasNonReal && rhsRealNonZero)
                     || (rhs.provablyNonReal && lhsRealNonZero);
+                result.provablyNonRational = result.provablyNonReal
+                    || (result.provablyNonRational && rhsRealNonZero
+                        && isSubdomainOf(rhs.domain, NumericDomain::Rational))
+                    || (rhs.provablyNonRational && lhsRealNonZero && lhsIsRational);
+                result.provablyNonInteger = result.provablyNonRational;
                 result.sign = isAtMostReal(result.domain)
                     ? multiplySigns(lhsSign, rhs.sign)
                     : RealSign::Unknown;
@@ -731,6 +797,8 @@ struct RationalBound final {
                 return ValueFacts{NumericDomain::Complex, RealSign::Unknown, base.exact && argument(1).exact, false};
 
             const auto exponentRational = exponentExpression.asNumber().asReal().toRational();
+            if (!exponentRational.isInteger() && base.isProvablyReal() && base.sign == RealSign::Positive)
+                return positiveRationalPowerFacts(call.arguments[0], exponentRational, base.exact && argument(1).exact);
             if (exponentRational == numeric::Rational{BigInt{1}, BigInt{2}}) {
                 ValueFacts result = sqrtFacts(base);
                 result.exact = result.exact && argument(1).exact;
@@ -1271,6 +1339,9 @@ struct RationalBound final {
         return ValueFacts{NumericDomain::Integer, RealSign::Unknown, argument(0).exact, false};
 
     case BuiltinId::Derivative:
+    case BuiltinId::ImplicitDerivative:
+    case BuiltinId::InverseDerivative:
+    case BuiltinId::ParametricDerivative:
     case BuiltinId::SymbolicIntegral:
     case BuiltinId::Limit:
     case BuiltinId::Frac:
@@ -1446,6 +1517,62 @@ struct RationalBound final {
 }
 
 } // namespace
+
+bool hasInconsistentAffineBounds(
+    const AssumptionSet& assumptions, const evaluation::BuiltinRegistry& builtins,
+    const MathRegistry& mathematics) {
+    struct VariableBounds {
+        AffineBounds bounds;
+        bool integer = false;
+    };
+    std::map<expression::Symbol, VariableBounds> variables;
+    for (const auto& predicate : assumptions.predicates()) {
+        if (const auto* domain = std::get_if<DomainPredicate>(&predicate)) {
+            if (domain->domain == NumericDomain::Integer && domain->expression.isSymbol())
+                variables[domain->expression.asSymbol()].integer = true;
+        } else {
+            const auto restriction = affineRestriction(
+                std::get<RelationPredicate>(predicate), builtins, mathematics);
+            if (restriction)
+                addAffineRestriction(variables[restriction->variable].bounds, *restriction);
+        }
+    }
+
+    const KnowledgeContext knowledge{builtins, mathematics, assumptions};
+    for (auto& [variable, entry] : variables) {
+        auto& [lower, upper, exclusions] = entry.bounds;
+        if ((lower || upper) && knowledge.prove(elementOf(Expr{variable}, NumericDomain::Real))
+                == TruthValue::False)
+            return true;
+        if (!lower || !upper)
+            continue;
+        if (lower->value > upper->value)
+            return true;
+        if (lower->value == upper->value && (!lower->inclusive || !upper->inclusive
+                || std::find(exclusions.begin(), exclusions.end(), lower->value) != exclusions.end()))
+            return true;
+        if (!entry.integer)
+            continue;
+
+        // First integer above the lower endpoint, including it when allowed.
+        auto divided = numeric::divmod(lower->value.numerator(), lower->value.denominator());
+        BigInt first = std::move(divided.quotient);
+        if (divided.remainder.isPositive() || (divided.remainder.isZero() && !lower->inclusive))
+            first += BigInt{1};
+
+        // Each exclusion can advance the first admissible integer by at most one.
+        // This stays bounded by the input size, even for enormous exact endpoints.
+        std::sort(exclusions.begin(), exclusions.end());
+        for (const auto& excluded : exclusions) {
+            if (excluded.isInteger() && excluded.numerator() == first)
+                first += BigInt{1};
+        }
+        const auto order = numeric::Rational{std::move(first)} <=> upper->value;
+        if (order > 0 || (order == 0 && !upper->inclusive))
+            return true;
+    }
+    return false;
+}
 
 bool ValueFacts::isNumeric() const noexcept {
     return domain != NumericDomain::Unknown;

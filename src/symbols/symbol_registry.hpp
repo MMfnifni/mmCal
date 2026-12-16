@@ -56,6 +56,9 @@ public:
     explicit SymbolRegistry(SymbolTable& symbolTable);
 
     [[nodiscard]] static SymbolRegistry defaults(SymbolTable& symbolTable);
+    [[nodiscard]] expression::Symbol internLocalVariable(std::string_view name) const {
+        return symbolTable_.intern(name);
+    }
 
     void add(
         std::string_view name,

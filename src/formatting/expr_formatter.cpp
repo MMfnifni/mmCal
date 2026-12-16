@@ -536,7 +536,9 @@ void appendBinaryCall(
     if (parenthesize)
         output.push_back('(');
 
-    appendExpr(output, call.arguments[0], radix, precedence);
+    // A sequence of comparisons parses as a conjunction, even on the left.
+    appendExpr(output, call.arguments[0], radix,
+        precedence == precedenceComparison ? precedence + 1 : precedence);
     output += separator;
     appendExpr(
         output,
@@ -605,9 +607,13 @@ void appendDivideCall(
 }
 
 [[nodiscard]] std::optional<Expr> positiveMagnitudeOfNegative(const Expr& expression) {
-    if (expression.isNumber() && expression.asNumber().isReal()
-        && expression.asNumber().asReal().isNegative())
-        return Expr{-expression.asNumber()};
+    if (expression.isNumber()) {
+        const auto& number = expression.asNumber();
+        if ((number.isReal() && number.asReal().isNegative())
+            || (!number.isReal() && number.asComplex().real.isZero()
+                && number.asComplex().imaginary.isNegative()))
+            return Expr{-number};
+    }
 
     if (auto magnitude = positiveMagnitudeOfNegativeApproximationAtom(expression))
         return magnitude;
@@ -834,13 +840,24 @@ void appendMultiplyCall(
     std::string previousText;
     for (std::size_t i = 0; i < call.arguments.size(); ++i) {
         std::string currentText;
-        appendExpr(currentText, call.arguments[i], radix, precedenceMultiplicative);
+        const Expr& factor = call.arguments[i];
+        // A unit suffix consumes the whole product on its left.
+        const bool unitOnLaterFactor = i != 0 && factor.isCall()
+            && factor.asCall().head.view() == builtins::names::unitApplied;
+        appendExpr(currentText, factor, radix, precedenceMultiplicative + (unitOnLaterFactor ? 1 : 0));
 
         if (i != 0 && !previousText.empty() && !currentText.empty()) {
             const unsigned char previousLast = static_cast<unsigned char>(previousText.back());
             const unsigned char currentFirst = static_cast<unsigned char>(currentText.front());
-            const bool previousIdentifier = std::isalpha(previousLast) || previousText.back() == '_';
             const bool previousDigit = std::isdigit(previousLast) != 0;
+            // Even 2Pi and 2x12 end in an identifier. Skip its optional trailing digits.
+            std::size_t identifierEnd = previousText.size();
+            while (identifierEnd > 0
+                && std::isdigit(static_cast<unsigned char>(previousText[identifierEnd - 1])))
+                --identifierEnd;
+            const bool previousIdentifier = identifierEnd > 0
+                && (std::isalpha(static_cast<unsigned char>(previousText[identifierEnd - 1]))
+                    || previousText[identifierEnd - 1] == '_');
             const bool currentIdentifier = std::isalpha(currentFirst) || currentText.front() == '_';
             const bool currentDigit = std::isdigit(currentFirst) != 0;
             const bool exponentMarkerCollision = previousDigit && currentIdentifier
@@ -1105,12 +1122,17 @@ void appendCall(
     if (head == builtins::names::unitApplied
         && call.arguments.size() == 2
         && (call.arguments.back().isString() || call.arguments.back().isSymbol())) {
+        const bool parenthesize = precedenceMultiplicative < parentPrecedence;
+        if (parenthesize)
+            output.push_back('(');
         appendExpr(output, call.arguments.front(), radix, precedenceMultiplicative);
         output.push_back(' ');
         if (call.arguments.back().isString())
             output += call.arguments.back().asString();
         else
             output += call.arguments.back().asSymbol().name();
+        if (parenthesize)
+            output.push_back(')');
         return;
     }
 
@@ -1196,6 +1218,12 @@ void appendExpr(
 std::string formatExpr(const expression::Expr& expression, unsigned radix) {
     std::string output;
     appendExpr(output, expression, radix, precedenceLowest, true);
+    return output;
+}
+
+std::string formatFactor(const expression::Expr& expression) {
+    std::string output;
+    appendExpr(output, expression, 10, precedenceMultiplicative, true);
     return output;
 }
 

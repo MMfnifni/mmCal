@@ -35,11 +35,11 @@ Threshold sweeps showed regressions when Karatsuba started at 8–16 limbs. Gain
 
 Representative results:
 
-| operand | schoolbook | adaptive | speedup |
-|---:|---:|---:|---:|
-| 128 limbs | ~9.5 µs | ~6.9 µs | ~1.4x |
-| 256 limbs | ~38 µs | ~21 µs | ~1.8x |
-| 512 limbs | ~151 µs | ~63 µs | ~2.4x |
+|   operand | schoolbook | adaptive | speedup |
+| --------: | ---------: | -------: | ------: |
+| 128 limbs |    ~9.5 µs |  ~6.9 µs |   ~1.4x |
+| 256 limbs |     ~38 µs |   ~21 µs |   ~1.8x |
+| 512 limbs |    ~151 µs |   ~63 µs |   ~2.4x |
 
 The same backend accelerated the existing balanced factorial product tree.
 
@@ -283,13 +283,13 @@ The current budget is `phi(n)<=64`. Inputs above the budget, or symbolic express
 Representative GCC Release / LTO-off timings from `--exact-cyclotomic-fft 5`:
 
 | length | first round trip | warm round trip |
-|---:|---:|---:|
-| 5 | ~0.72 ms | ~0.49 ms |
-| 7 | ~1.79 ms | ~1.74 ms |
-| 10 | ~1.50 ms | ~1.33 ms |
-| 12 | ~1.44 ms | ~1.27 ms |
-| 15 | ~9.11 ms | ~9.39 ms |
-| 21 | ~41.1 ms | ~37.3 ms |
+| -----: | ---------------: | --------------: |
+|      5 |         ~0.72 ms |        ~0.49 ms |
+|      7 |         ~1.79 ms |        ~1.74 ms |
+|     10 |         ~1.50 ms |        ~1.33 ms |
+|     12 |         ~1.44 ms |        ~1.27 ms |
+|     15 |         ~9.11 ms |        ~9.39 ms |
+|     21 |         ~41.1 ms |        ~37.3 ms |
 
 `tester.py --timings` reduced `test5_matrix.txt` from about 1.46 s in the earlier algebraic-field audit to about 0.38 s after the quotient-field backend.
 
@@ -365,12 +365,12 @@ Operations such as `N[det[A],p]` do not first finish an exact determinant. Like 
 Example Release / LTO-off measurements from 2026-08-13:
 
 | size | exact `dot` | exact `det` | exact `rref` | `N[det,16]` |
-|---:|---:|---:|---:|---:|
-| 8 | — | 0.283 ms | 0.434 ms | 1.410 ms |
-| 12 | — | 1.290 ms | 2.233 ms | 10.144 ms |
-| 16 | 0.328 ms | 3.735 ms | 5.799 ms | 22.799 ms |
-| 32 | 1.702 ms | — | — | — |
-| 64 | 16.553 ms | — | — | — |
+| ---: | ----------: | ----------: | -----------: | ----------: |
+|    8 |           — |    0.283 ms |     0.434 ms |    1.410 ms |
+|   12 |           — |    1.290 ms |     2.233 ms |   10.144 ms |
+|   16 |    0.328 ms |    3.735 ms |     5.799 ms |   22.799 ms |
+|   32 |    1.702 ms |           — |            — |           — |
+|   64 |   16.553 ms |           — |            — |           — |
 
 The initial implementation intentionally retained ordinary Gaussian/Gauss-Jordan exact elimination; integer/Rational Bareiss elimination was introduced later as a separate fraction-free optimization.
 
@@ -390,10 +390,10 @@ Pivot selection prefers the nonzero candidate with the smallest bit length to li
 Release / LTO-off measurements on 2026-08-13 using the same benchmark matrices:
 
 | size | Gaussian `det` | Bareiss `det` | speedup | Gauss-Jordan `rref` | Bareiss `rref` | speedup |
-|---:|---:|---:|---:|---:|---:|---:|
-| 8 | 0.256 ms | 0.047 ms | 5.4x | 0.447 ms | 0.058 ms | 7.7x |
-| 12 | 1.241 ms | 0.109 ms | 11.4x | 2.058 ms | 0.146 ms | 14.1x |
-| 16 | 3.570 ms | 0.385 ms | 9.3x | 5.798 ms | 0.375 ms | 15.5x |
+| ---: | -------------: | ------------: | ------: | ------------------: | -------------: | ------: |
+|    8 |       0.256 ms |      0.047 ms |    5.4x |            0.447 ms |       0.058 ms |    7.7x |
+|   12 |       1.241 ms |      0.109 ms |   11.4x |            2.058 ms |       0.146 ms |   14.1x |
+|   16 |       3.570 ms |      0.385 ms |    9.3x |            5.798 ms |       0.375 ms |   15.5x |
 
 `N[det[...],p]`, `N[inverse[...],p]`, and related operations do not build these exact Bareiss results first. They continue to dispatch directly to the precision-aware certified Matrix backend shared with the FFT approximation infrastructure.
 
@@ -418,28 +418,28 @@ Post-v1.5.3 adds a modular backend for larger dense integer/Rational matrices so
 
 The automatic dispatcher requires coefficient density of at least 25% and uses the following conservative GCC Release crossover policy. `height` is the maximum coefficient bit length in the integer workspace.
 
-| operation | modular condition |
-| --- | --- |
-| `det` | order>=48, or order>=32 & height>=64, order>=24 & height>=192 |
+| operation     | modular condition                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------- |
+| `det`         | order>=48, or order>=32 & height>=64, order>=24 & height>=192                                        |
 | `solveLinear` | variables>=24, or variables>=12 & height>=96, variables>=8 & height>=256, variables>=6 & height>=512 |
-| `inverse` | never selected automatically |
+| `inverse`     | never selected automatically                                                                         |
 
 Representative GCC Release / LTO-off timings from 2026-08-20, averaged over three iterations, in milliseconds:
 
-| workload | Bareiss | modular |
-| --- | ---: | ---: |
-| `det` 32x32, 96-bit | 37.691 | 26.270 |
-| `det` 24x24, 256-bit | 41.221 | 29.889 |
-| `det` 32x32, 256-bit | 174.095 | 58.399 |
-| `det` 20x20, 512-bit | 55.836 | 56.766 |
-| `det` 24x24, 512-bit | 136.994 | 70.267 |
-| `det` 32x32, 512-bit | 497.769 | 143.100 |
-| `solveLinear` 12x12, 96-bit | 0.453 | 0.234 |
-| `solveLinear` 8x8, 256-bit | 0.297 | 0.179 |
-| `solveLinear` 24x24, 256-bit | 47.954 | 0.686 |
-| `solveLinear` 6x6, 512-bit | 0.285 | 0.113 |
-| `solveLinear` 24x24, 512-bit | 156.020 | 0.703 |
-| `solveLinear` 32x32, 512-bit | 528.836 | 1.586 |
+| workload                     | Bareiss | modular |
+| ---------------------------- | ------: | ------: |
+| `det` 32x32, 96-bit          |  37.691 |  26.270 |
+| `det` 24x24, 256-bit         |  41.221 |  29.889 |
+| `det` 32x32, 256-bit         | 174.095 |  58.399 |
+| `det` 20x20, 512-bit         |  55.836 |  56.766 |
+| `det` 24x24, 512-bit         | 136.994 |  70.267 |
+| `det` 32x32, 512-bit         | 497.769 | 143.100 |
+| `solveLinear` 12x12, 96-bit  |   0.453 |   0.234 |
+| `solveLinear` 8x8, 256-bit   |   0.297 |   0.179 |
+| `solveLinear` 24x24, 256-bit |  47.954 |   0.686 |
+| `solveLinear` 6x6, 512-bit   |   0.285 |   0.113 |
+| `solveLinear` 24x24, 512-bit | 156.020 |   0.703 |
+| `solveLinear` 32x32, 512-bit | 528.836 |   1.586 |
 
 At 20x20 with 512-bit coefficients Bareiss remained marginally faster in this sweep, so automatic dispatch deliberately stays on Bareiss there. The 24x24 512-bit case clearly favors modular and is already covered by the 24+/192-bit rule.
 
@@ -480,18 +480,18 @@ A second experiment skipped square-factor extraction for large norms and emitted
 
 Representative GCC Release / LTO-off public-path timings from `--exact-linear-algebra 1` on 2026-08-25, including final Rational/radical Expr materialization:
 
-| coefficient | size | exact QR |
-|---:|---:|---:|
-| 16 bit | 8x8 | 2.22 ms |
-| 16 bit | 16x16 | 14.3 ms |
-| 16 bit | 24x24 | 54.0 ms |
-| 16 bit | 32x32 | 147 ms |
-| 96 bit | 16x16 | 96.4 ms |
-| 96 bit | 24x24 | 418 ms |
-| 96 bit | 32x32 | 1.30 s |
-| 256 bit | 16x16 | 415 ms |
-| 256 bit | 24x24 | 2.00 s |
-| 256 bit | 32x32 | 6.85 s |
+| coefficient |  size | exact QR |
+| ----------: | ----: | -------: |
+|      16 bit |   8x8 |  2.22 ms |
+|      16 bit | 16x16 |  14.3 ms |
+|      16 bit | 24x24 |  54.0 ms |
+|      16 bit | 32x32 |   147 ms |
+|      96 bit | 16x16 |  96.4 ms |
+|      96 bit | 24x24 |   418 ms |
+|      96 bit | 32x32 |   1.30 s |
+|     256 bit | 16x16 |   415 ms |
+|     256 bit | 24x24 |   2.00 s |
+|     256 bit | 32x32 |   6.85 s |
 
 The old 4x4 expression cliff is gone at low and medium coefficient heights. High-order/high-bit workloads are now dominated by the final huge Rational/radical output rather than by the orthogonalization kernel. The implementation therefore does not restore an order hard cap; EvaluationBudget and natural output cost remain the boundary. A future improvement would require a shared-denominator or delayed-radical internal representation rather than silently switching exact work to machine approximation.
 
@@ -502,10 +502,10 @@ The approximate Householder kernel also has a column-block experiment that proce
 Representative 2026-08-13 Release / LTO-off timings:
 
 | size | exact `LU` | `N[LU,16]` | `N[QR,16]` |
-|---:|---:|---:|---:|
-| 8 | 0.290 ms | 1.811 ms | 7.062 ms |
-| 12 | 1.315 ms | 5.355 ms | 21.218 ms |
-| 16 | 3.548 ms | 10.562 ms | 46.718 ms |
+| ---: | ---------: | ---------: | ---------: |
+|    8 |   0.290 ms |   1.811 ms |   7.062 ms |
+|   12 |   1.315 ms |   5.355 ms |  21.218 ms |
+|   16 |   3.548 ms |  10.562 ms |  46.718 ms |
 
 # 15.9. Reduced SVD — selected
 
@@ -513,10 +513,10 @@ The numerical SVD backend deliberately avoids forming `A^H A`, which would squar
 
 Release / LTO-off repeated measurements on 2026-08-13 for `N[svd[A],16]`:
 
-| size | time |
-|---:|---:|
-| 4x4 | about 3.8 ms |
-| 8x8 | about 17.1 ms |
+|  size |          time |
+| ----: | ------------: |
+|   4x4 |  about 3.8 ms |
+|   8x8 | about 17.1 ms |
 | 12x12 | about 46.6 ms |
 | 16x16 | about 82.3 ms |
 
@@ -530,13 +530,13 @@ A fixed-seed 3x3 case exposed that using essentially the same precision for QR s
 
 Release / LTO-off measurements on 2026-08-13 using random decimal matrices in [-1,1] with ten fractional digits:
 
-| size | `N[eigenvalues,16]` | `N[eigensystem,16]` |
-|---:|---:|---:|
-| 4 | 13.4 ms | 14.0 ms |
-| 8 | 68.1 ms | 77.0 ms |
-| 16 | 364.8 ms | 466.3 ms |
-| 32 | 2826 ms | 3658 ms |
-| 64 | 19436 ms | >35 s measurement cap |
+| size | `N[eigenvalues,16]` |   `N[eigensystem,16]` |
+| ---: | ------------------: | --------------------: |
+|    4 |             13.4 ms |               14.0 ms |
+|    8 |             68.1 ms |               77.0 ms |
+|   16 |            364.8 ms |              466.3 ms |
+|   32 |             2826 ms |               3658 ms |
+|   64 |            19436 ms | >35 s measurement cap |
 
 # 15.11. Large dense Matrix audit
 
@@ -544,17 +544,17 @@ Release / LTO-off measurements on 2026-08-13 using random decimal matrices in [-
 
 Representative order-32/order-64 results:
 
-| op | 32x32 | 64x64 |
-|---|---:|---:|
-| `N[dot,16]` | 167 ms | 1.21 s |
-| `N[det,16]` | 294 ms | 2.96 s |
-| `N[inverse,16]` | 1.22 s | 8.68 s |
-| `N[matrixRank,16]` | 400 ms | 4.16 s |
-| `N[solveLinear,16]` | 549 ms | 5.42 s |
-| `N[nullSpace,16]` | 401 ms | 4.01 s |
-| `N[LU,16]` | 147 ms | 1.41 s |
-| `N[QR,16]` | 1.47 s | 12.88 s |
-| `N[SVD,16]` | 1.40 s | 11.60 s |
+| op                  |  32x32 |   64x64 |
+| ------------------- | -----: | ------: |
+| `N[dot,16]`         | 167 ms |  1.21 s |
+| `N[det,16]`         | 294 ms |  2.96 s |
+| `N[inverse,16]`     | 1.22 s |  8.68 s |
+| `N[matrixRank,16]`  | 400 ms |  4.16 s |
+| `N[solveLinear,16]` | 549 ms |  5.42 s |
+| `N[nullSpace,16]`   | 401 ms |  4.01 s |
+| `N[LU,16]`          | 147 ms |  1.41 s |
+| `N[QR,16]`          | 1.47 s | 12.88 s |
+| `N[SVD,16]`         | 1.40 s | 11.60 s |
 | `N[eigenvalues,16]` | 2.83 s | 19.44 s |
 
 At 1024x1024, representation cost becomes a primary limit before the cubic algorithms themselves. Direct construction of 1,048,576 ten-decimal Rational Expr elements reached about 0.69 GB maximum RSS; the timed transpose itself took about 107 ms and trace about 60 ms. Parsing roughly 14.16 MB of generator-style text and evaluating only `dimensions[...]` took about 10.9 s wall time and about 1.99 GB maximum RSS. A 1024-order `N[dot,16]` run did not complete within a 10 s cap and reached about 0.96 GB RSS; `N[LU,16]` likewise exceeded 10 s and reached about 1.59 GB. Further 1024 QR/SVD/Eigen runs were stopped to avoid unnecessary memory pressure.
@@ -572,7 +572,6 @@ A 13.63 MB 1024x1024 ten-decimal literal fed through the CLI and evaluated only 
 Even a pure cubic extrapolation from order 64 suggests roughly 1.6 h for `N[LU]`, 1.4 h for `N[dot]`, 3.4 h for `N[det]`, 6.2 h for `N[solveLinear]`, 9.9 h for `N[inverse]`, 13 h for `N[SVD]`, 15 h for `N[QR]`, and 22 h for `N[eigenvalues]`. Extrapolating the observed 32→64 exponent instead gives a broad roughly 1–21 h range depending on the operation. These are projections, not 1024 completion measurements, and cache/allocation/guard-precision/iteration effects can make them worse.
 
 A dense order of 1024 is not intrinsically huge in a machine-double + BLAS setting, but it remains a stress regime for mmCal's certified arbitrary-precision dense algorithms. Persistent exact-Array representation cost is now substantially lower after typed nodes, paged packed backing, and direct builder lowering. Approximate SVD/Eigen paths already use dedicated contiguous working buffers, so blocking and selective threading should now be remeasured against the new storage balance instead of introducing another persistent-matrix type first.
-
 
 # 15.12. Persistent algebraic fields and bounded caches
 
@@ -595,12 +594,12 @@ The reciprocal cache memoizes exact reciprocals computed by extended Euclid in `
 
 Representative measurements:
 
-| degree | operation | before cache | cached reciprocal warm |
-|---:|---|---:|---:|
-| 6 | reciprocal | ~178 us | ~0.24 us |
-| 6 | divide | ~243 us | ~84 us |
-| 12 | reciprocal | ~525 us | ~0.44 us |
-| 12 | divide | ~773 us | ~211–233 us |
+| degree | operation  | before cache | cached reciprocal warm |
+| -----: | ---------- | -----------: | ---------------------: |
+|      6 | reciprocal |      ~178 us |               ~0.24 us |
+|      6 | divide     |      ~243 us |                 ~84 us |
+|     12 | reciprocal |      ~525 us |               ~0.44 us |
+|     12 | divide     |      ~773 us |            ~211–233 us |
 
 ### Persistent multiplication-matrix cache — rejected
 
@@ -621,9 +620,9 @@ is the minimal polynomial because all earlier powers are linearly independent. T
 Representative GCC Release / LTO-off results:
 
 | field degree | repeated Gauss-Jordan | incremental Krylov first |
-|---:|---:|---:|
-| 6 | ~651 us | ~475 us |
-| 12 | ~18.9 ms | ~7.7–7.9 ms |
+| -----------: | --------------------: | -----------------------: |
+|            6 |               ~651 us |                  ~475 us |
+|           12 |              ~18.9 ms |              ~7.7–7.9 ms |
 
 Derived minimal polynomials are also retained by exact power-basis coordinate key in a thread-safe per-field LRU capped at 16 entries. A warm degree-12 hit is about 0.59 us. Cache misses and eviction only cause recomputation and cannot change the mathematical result.
 
@@ -637,13 +636,13 @@ Libraries such as FLINT provide exact Rational-matrix minimal-polynomial backend
 
 Representative incremental-Krylov / GCC Release / LTO-off results for all 1652 black-box cases on 2026-08-16:
 
-| test file | tests | wall time |
-|---|---:|---:|
-| `test16_exact_calculus_solver.txt` | 85 | ~2927 ms |
-| `test5_matrix.txt` | 105 | ~1457 ms |
-| `test9_special_func.txt` | 75 | ~297 ms |
-| `test8_calculus.txt` | 46 | ~173 ms |
-| `test22_number_field_interning.txt` | 1 | ~152 ms |
+| test file                           | tests | wall time |
+| ----------------------------------- | ----: | --------: |
+| `test16_exact_calculus_solver.txt`  |    85 |  ~2927 ms |
+| `test5_matrix.txt`                  |   105 |  ~1457 ms |
+| `test9_special_func.txt`            |    75 |   ~297 ms |
+| `test8_calculus.txt`                |    46 |   ~173 ms |
+| `test22_number_field_interning.txt` |     1 |   ~152 ms |
 
 `test16` is mainly a stress set for integration, high-degree Solve, and algebraic Root construction. Despite its name, much of the time in `test5_matrix` was historically spent in exact FFT/DFT round trips rather than small matrix operations. The main expression-explosion paths are now covered by the cyclotomic quotient for non-power-of-two sizes and by power-of-two inverse re-embedding from length 16 upward. Future profiling should focus on power-of-two sizes beyond 128 and larger supported non-power-of-two sizes. In `test9`, `N[ibeta[1/3,2/3,1/4],20]` and `N[gamma[1/3],20]` stand out comparatively.
 
@@ -689,7 +688,7 @@ Note: the stateful lazy Bernoulli generator described in this section was subseq
 
 # 15.15. Exact-Rational `Gamma` / high-precision Stirling planning
 
-Reprofiling the 640-bit and higher `gamma[1/3]` / `ibeta[1/3,2/3,1/4]` paths after the interval/cache optimization showed that major costs remained at representation boundaries and in parameter planning, before any need for a fundamentally different Gamma formula. The design was cross-checked against Fredrik Johansson, *Arbitrary-precision computation of the gamma function* (arXiv:2109.08392), especially its treatment of rational rising factorials and Stirling parameter selection.
+Reprofiling the 640-bit and higher `gamma[1/3]` / `ibeta[1/3,2/3,1/4]` paths after the interval/cache optimization showed that major costs remained at representation boundaries and in parameter planning, before any need for a fundamentally different Gamma formula. The design was cross-checked against Fredrik Johansson, _Arbitrary-precision computation of the gamma function_ (arXiv:2109.08392), especially its treatment of rational rising factorials and Stirling parameter selection.
 
 ## Preserve exact Rational identity through the certified backend — adopted
 
@@ -727,13 +726,13 @@ This is distinct from the fixed-k Rational-power binary search rejected in the e
 
 Representative GCC Release / LTO-off timings in the same environment:
 
-| workload | earlier analysis baseline | current planner |
-|---|---:|---:|
-| `gamma[1/3]`, 640 bit | about 0.69 s | about 65 ms first / 38 ms warm average |
-| `gamma[1/3]`, 1280 bit first | about 1.5 s | about 0.11 s |
-| `ibeta[1/3,2/3,1/4]`, 640 bit | about 5.3 s | about 0.21 s |
-| `ibeta[1/3,2/3,1/4]`, 1280 bit | about 4.5 s | about 0.49 s |
-| `gamma[-1/3]`, 1280 bit | generic interval reflection | about 0.15 s |
+| workload                       |   earlier analysis baseline |                        current planner |
+| ------------------------------ | --------------------------: | -------------------------------------: |
+| `gamma[1/3]`, 640 bit          |                about 0.69 s | about 65 ms first / 38 ms warm average |
+| `gamma[1/3]`, 1280 bit first   |                 about 1.5 s |                           about 0.11 s |
+| `ibeta[1/3,2/3,1/4]`, 640 bit  |                 about 5.3 s |                           about 0.21 s |
+| `ibeta[1/3,2/3,1/4]`, 1280 bit |                 about 4.5 s |                           about 0.49 s |
+| `gamma[-1/3]`, 1280 bit        | generic interval reflection |                           about 0.15 s |
 
 A normal `--special-functions 3` run gives roughly 4.5/7.2/13.7/37.6 ms for `gamma[1/3]` at 80/160/320/640 bits and about 15.8/32.2/44.3/210 ms for the corresponding `ibeta` workload. The permanent benchmark now also includes 1280 bits.
 
@@ -785,21 +784,21 @@ Correctness checks should run before accepting any new threshold solely because 
 
 # 17. Explicitly not selected for v1.5.1
 
-| Candidate | Decision | Reason |
-|---|---|---|
-| Prime-Swing factorial | rejected | slower than the current product tree |
-| binary GCD | rejected | 4–30x slower in some current cases |
-| Karatsuba vector pool | rejected | ~5–10% regression |
-| Karatsuba depth scratch | rejected | management cost outweighed savings |
-| dedicated Toom-3 square | rejected | slower than Karatsuba square |
-| low Toom-3 threshold | rejected | overhead wins around 512–1024 limbs |
-| machine `fmod` for huge trig reduction | rejected | loses certified semantics |
-| silently converting ordinary evaluation to Machine/double | policy rejection | changes exact-first semantics |
-| persistent algebraic multiplication-matrix cache | rejected | degree-12 build cost ~228 us while multiply improved only ~112→101 us; poor amortization |
-| multiplication-matrix minpoly / modular reconstruction | deferred | incremental Krylov is sufficient in the current bounded degree range and needs much less machinery |
-| runtime eager Bernoulli generation through `B256` | rejected | exact Rational generation alone costs about 560 ms. the current implementation uses a fixed exact `B_2...B_128` table, but does not dynamically generate a larger range |
-| Gamma Stirling `maximumK>64` | rejected | reduced shift but high-order Bernoulli/Rational and longer Stirling work regressed the 640-bit case from ~1.37 s to ~2.7 s |
-| Gamma fixed-k **Rational-power** binary search | rejected | normalized Rational `x^(2k-1)` probes are expensive; the current implementation adopts a different BigInt cross-product formulation of the same certified test |
+| Candidate                                                 | Decision         | Reason                                                                                                                                                                  |
+| --------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prime-Swing factorial                                     | rejected         | slower than the current product tree                                                                                                                                    |
+| binary GCD                                                | rejected         | 4–30x slower in some current cases                                                                                                                                      |
+| Karatsuba vector pool                                     | rejected         | ~5–10% regression                                                                                                                                                       |
+| Karatsuba depth scratch                                   | rejected         | management cost outweighed savings                                                                                                                                      |
+| dedicated Toom-3 square                                   | rejected         | slower than Karatsuba square                                                                                                                                            |
+| low Toom-3 threshold                                      | rejected         | overhead wins around 512–1024 limbs                                                                                                                                     |
+| machine `fmod` for huge trig reduction                    | rejected         | loses certified semantics                                                                                                                                               |
+| silently converting ordinary evaluation to Machine/double | policy rejection | changes exact-first semantics                                                                                                                                           |
+| persistent algebraic multiplication-matrix cache          | rejected         | degree-12 build cost ~228 us while multiply improved only ~112→101 us; poor amortization                                                                                |
+| multiplication-matrix minpoly / modular reconstruction    | deferred         | incremental Krylov is sufficient in the current bounded degree range and needs much less machinery                                                                      |
+| runtime eager Bernoulli generation through `B256`         | rejected         | exact Rational generation alone costs about 560 ms. the current implementation uses a fixed exact `B_2...B_128` table, but does not dynamically generate a larger range |
+| Gamma Stirling `maximumK>64`                              | rejected         | reduced shift but high-order Bernoulli/Rational and longer Stirling work regressed the 640-bit case from ~1.37 s to ~2.7 s                                              |
+| Gamma fixed-k **Rational-power** binary search            | rejected         | normalized Rational `x^(2k-1)` probes are expensive; the current implementation adopts a different BigInt cross-product formulation of the same certified test          |
 
 ---
 
@@ -827,6 +826,7 @@ A new `mmCal.Benchmarks --performance-cliffs [iterations]` mode sweeps represent
 A 2026-08-25 GCC Release / LTO-off audit (two runs, warm values) found the main current hotspots to be: `1F1[1/2,5/4,160]` at about 1.08 s, `polylog[2,49/50]` at about 139 ms, elliptic F/E/Pi near the 9/10 parameter boundary at about 162/206/307 ms, complex Fresnel `7+I` at about 1.97 s, representative complex 2F1 continuation at about 0.98 s, and complex `li[-2+I]` at about 1.23 s. General real zeta uses roughly 42k certified refinements at representative non-integer points, while complex zeta remains around 0.45–0.55 s even with only about 8k–17k refinements, indicating substantial complex interval/Euler–Maclaurin kernel cost.
 
 Gamma, ibeta, and the ordinary 2F1 precision sweeps showed comparatively smooth growth from 10 to 80 decimal digits and are lower-priority cliff targets in this pass. The next likely optimization targets are complex Fresnel near `|z|=8`, large positive 1F1, elliptic near-boundary evaluation, and a finer decomposition of zeta and complex continuation costs.
+
 # 20. Removing exact-majorant cliffs in complex Fresnel and large positive 1F1
 
 The performance-cliff runner showed that the first-order problem in both complex Fresnel and large positive-real `1F1` was not simply the number of series terms. The dominant cost came from **exact `Rational` proof bookkeeping growing on every term**.
@@ -846,12 +846,12 @@ Once `Q<1`, the omitted tail including the not-yet-added `next` term is bounded 
 
 A 2026-08-25 GCC Release / LTO-off remeasurement gave the following representative results. Absolute times remain machine/compiler dependent; the ratios and work counts are the important adoption signal.
 
-| workload | previous warm value | optimized representative | note |
-| --- | ---: | ---: | --- |
-| `N[fresnelc[7+I],20]` | about 1.97 s | about 14 ms | existing `\|z\|<8` limit retained |
-| `N[1F1[1/2,5/4,64],20]` | about 80 ms | about 2.5 ms | positive-real interval fast path |
-| `N[1F1[1/2,5/4,128],20]` | about 619 ms | about 4.5 ms | same |
-| `N[1F1[1/2,5/4,160],20]` | about 1.08 s | about 6 ms | existing `\|z\|<=160` limit retained |
+| workload                 | previous warm value | optimized representative | note                                 |
+| ------------------------ | ------------------: | -----------------------: | ------------------------------------ |
+| `N[fresnelc[7+I],20]`    |        about 1.97 s |              about 14 ms | existing `\|z\|<8` limit retained    |
+| `N[1F1[1/2,5/4,64],20]`  |         about 80 ms |             about 2.5 ms | positive-real interval fast path     |
+| `N[1F1[1/2,5/4,128],20]` |        about 619 ms |             about 4.5 ms | same                                 |
+| `N[1F1[1/2,5/4,160],20]` |        about 1.08 s |               about 6 ms | existing `\|z\|<=160` limit retained |
 
 The 1F1 `z=160` precision sweep remains roughly 5/6/7/10 ms at 10/20/40/80 digits, while complex Fresnel `7+I` remains in the tens of milliseconds across the same sweep. The intrinsic term-count increase toward the Fresnel boundary still exists, but the pathological representation-driven cliff is gone.
 
@@ -876,11 +876,11 @@ instead of the previous unconditional `|I_k|<=|phi|`. The effective geometric ra
 
 On 2026-08-26 with GCC Release / LTO off at 20 digits:
 
-| workload | audit baseline | optimized | CertifiedRefinement |
-| --- | ---: | ---: | ---: |
-| `ellipticF[1/2,9/10]` | ~162 ms | ~2.3 ms | 799 -> 102 |
-| `ellipticE[1/2,9/10]` | ~206 ms | ~2.6 ms | 799 -> 102 |
-| `ellipticPi[9/10,1/2,1/3]` | ~307 ms | ~2.8 ms | 862 -> 110 |
+| workload                   | audit baseline | optimized | CertifiedRefinement |
+| -------------------------- | -------------: | --------: | ------------------: |
+| `ellipticF[1/2,9/10]`      |        ~162 ms |   ~2.3 ms |          799 -> 102 |
+| `ellipticE[1/2,9/10]`      |        ~206 ms |   ~2.6 ms |          799 -> 102 |
+| `ellipticPi[9/10,1/2,1/3]` |        ~307 ms |   ~2.8 ms |          862 -> 110 |
 
 Near `phi=3/2`, where `sin(phi)^2` is close to one, F/E are about 26 ms and Pi about 28 ms at 20 digits. This is a genuine convergence cost near the complete case rather than the former Rational-representation cliff. The performance-cliff runner now includes amplitude sweeps at `m/n=9/10` and 10/20/40/80-digit precision sweeps.
 
@@ -912,12 +912,12 @@ With the previous `K<=40` correction cap, the representative 80-digit case narro
 
 Representative GCC Release / LTO-off measurements on 2026-08-26 were:
 
-| workload | audit value | optimized |
-| --- | ---: | ---: |
-| `N[zeta[3/2],20]` | about 155 ms | about 10–12 ms |
-| `N[zeta[12/5],20]` | about 275–321 ms | about 40–46 ms |
-| `N[zeta[3/2+I],20]` | about 0.7–1.2 s | about 14 ms |
-| `N[zeta[3/2+I],80]` | about 2.5 s even after the first pass | about 73 ms |
+| workload            |                           audit value |      optimized |
+| ------------------- | ------------------------------------: | -------------: |
+| `N[zeta[3/2],20]`   |                          about 155 ms | about 10–12 ms |
+| `N[zeta[12/5],20]`  |                      about 275–321 ms | about 40–46 ms |
+| `N[zeta[3/2+I],20]` |                       about 0.7–1.2 s |    about 14 ms |
+| `N[zeta[3/2+I],80]` | about 2.5 s even after the first pass |    about 73 ms |
 
 The 10/20/40/80-digit complex `zeta[3/2+I]` sweep is roughly 11/14/29/73 ms and no longer triggers the runner's 4x cliff threshold. General real points also avoid the previous roughly 42k-refinement plateau.
 
@@ -948,11 +948,11 @@ Two additional costs were removed from the 2F1 continuation coefficient path:
 
 On 2026-08-26 with GCC Release / LTO off, three-run warm measurements were:
 
-| workload | audit baseline | optimized | improvement |
-| --- | ---: | ---: | ---: |
-| `N[2F1[3.4,5.6,4+I,4.6+2I],20]` | ~0.96 s | ~100 ms | ~9.6x |
-| `N[li[-2+I],20]` | ~1.03 s | ~13.5 ms | ~76x |
-| `N[li[-2],20]` | ~575 ms | ~9 ms | ~64x |
+| workload                        | audit baseline | optimized | improvement |
+| ------------------------------- | -------------: | --------: | ----------: |
+| `N[2F1[3.4,5.6,4+I,4.6+2I],20]` |        ~0.96 s |   ~100 ms |       ~9.6x |
+| `N[li[-2+I],20]`                |        ~1.03 s |  ~13.5 ms |        ~76x |
+| `N[li[-2],20]`                  |        ~575 ms |     ~9 ms |        ~64x |
 
 The corresponding precision sweeps are approximately:
 
@@ -964,7 +964,6 @@ complex li        : 10/20/40/80 digits ~= 10 / 13.5 / 19 / 36.5 ms
 The 2F1 continuation remains intrinsically more expensive than the ordinary unit-disk Gauss series because the connection formula contains seven Gamma factors, two inner 2F1 evaluations, and two principal powers. That fixed cost is now distinct from the former Rational/Arg cliff. Growth from 40 to 80 digits remains below the runner's 4x threshold, so a more complex dedicated Gamma-ratio backend is not yet justified by the measured crossover.
 
 The public 2F1 bounded-work region, principal `1/z` connection conditions, the principal `Log -> Ei` definition of li, and all branch-cut / pole / `PrecisionInsufficient` classifications are unchanged. The performance-cliff runner now includes 10/20/40/80-digit sweeps for both paths.
-
 
 ### Removing the former 2F1 9/10 work boundary (2026-08-26)
 
@@ -981,7 +980,6 @@ This establishes a broader rule: **hard thresholds introduced as performance wor
 After arbitrary integer branches were added, `N[lambertw[2,1],100]` exposed a cliff: rectangle inclusion for `Log_k(z)-Log(w)` repeatedly recomputed a certified complex logarithm until the box reached 100-digit width, taking about 2.7 s. Candidate generation now uses Newton iteration on `w exp(w)-z=0` instead of the linearly convergent logarithmic fixed point. The proof remains the branch-explicit Banach disk inclusion for the logarithmic map; the Newton candidate is only a search aid, and the fast path returns only when the certified disk radius satisfies the requested-width gate.
 
 On GCC Release / LTO-off, the 100-digit `lambertw[2,1]` case falls from about 2.7 s to about 0.07 s. The requested-width gate is essential: returning an enclosing disk merely because it proves existence would otherwise expose too few digits.
-
 
 # 24. Removing Complex Root symmetric-seed and re-isolation cliffs
 
@@ -1007,17 +1005,17 @@ A second representation cliff appeared inside the local Rouche proof. Converting
 
 On 2026-08-27, GCC Release / LTO off, two-run averages from `--algebraic-root-cliffs 2` were:
 
-| case | initial isolation | refine 80 bit | refine 320 bit |
-| --- | ---: | ---: | ---: |
-| `x^2-2` | 4.7 ms | 0.8 ms | 1.0 ms |
-| `x^4-2` | 13.9 ms | 3.2 ms | 9.7 ms |
-| `x^5-2` | 46.8 ms | 5.9 ms | 27.1 ms |
-| `x^8-2` | 68.7 ms | 10.1 ms | 47.3 ms |
-| `x^10-2` | 226.8 ms | 52.7 ms | 169.4 ms |
-| `x^12-2` | 332.3 ms | 95.2 ms | 286.8 ms |
-| `x^16-2` | 696.9 ms | 163.0 ms | 771.9 ms |
-| generic dense degree 5 | 18.8 ms | 7.2 ms | 26.0 ms |
-| close-root degree 4 | 28.4 ms | 0.3 ms | 2.1 ms |
+| case                   | initial isolation | refine 80 bit | refine 320 bit |
+| ---------------------- | ----------------: | ------------: | -------------: |
+| `x^2-2`                |            4.7 ms |        0.8 ms |         1.0 ms |
+| `x^4-2`                |           13.9 ms |        3.2 ms |         9.7 ms |
+| `x^5-2`                |           46.8 ms |        5.9 ms |        27.1 ms |
+| `x^8-2`                |           68.7 ms |       10.1 ms |        47.3 ms |
+| `x^10-2`               |          226.8 ms |       52.7 ms |       169.4 ms |
+| `x^12-2`               |          332.3 ms |       95.2 ms |       286.8 ms |
+| `x^16-2`               |          696.9 ms |      163.0 ms |       771.9 ms |
+| generic dense degree 5 |           18.8 ms |        7.2 ms |        26.0 ms |
+| close-root degree 4    |           28.4 ms |        0.3 ms |         2.1 ms |
 
 The former >10 s `x^4-2` pathology is gone, and behavior is continuous through degree 16. At this point in the audit, higher-degree isolation still measured roughly 2.2 s for `x^20-2`, 4.4 s for degree 24, and 15.7 s for degree 32, so `maximumSupportedAlgebraicDegree=64` was temporarily retained as a backend/resource safety cap. A later high-degree Rouché and candidate-generation audit removed the underlying cliff and raised the measured budget to 96.
 
@@ -1041,17 +1039,17 @@ Finite-precision arguments use the same path without collapsing their `Informati
 
 On 2026-08-27, GCC Release / LTO off, three-run warm values from `--performance-cliffs 3` were:
 
-| workload | warm |
-| --- | ---: |
-| `N[1F1[1/2,5/4,64],20]` | about 2.1 ms |
-| `N[1F1[1/2,5/4,160],20]` | about 6.0 ms |
-| `N[1F1[1/2,5/4,161],20]` | about 5.0 ms |
-| `N[1F1[1/2,5/4,256],20]` | about 9.7 ms |
-| `N[1F1[1/2,5/4,512],20]` | about 26.6 ms |
-| `N[1F1[1/2,5/4,1000],20]` | about 98 ms |
-| `N[1F1[1/2,5/4,-512],20]` | about 27 ms |
-| `N[1F1[1/2,5/4,256+I],20]` | about 53 ms |
-| `N[1F1[1/2,5/4,-256+I],20]` | about 44 ms |
+| workload                    |          warm |
+| --------------------------- | ------------: |
+| `N[1F1[1/2,5/4,64],20]`     |  about 2.1 ms |
+| `N[1F1[1/2,5/4,160],20]`    |  about 6.0 ms |
+| `N[1F1[1/2,5/4,161],20]`    |  about 5.0 ms |
+| `N[1F1[1/2,5/4,256],20]`    |  about 9.7 ms |
+| `N[1F1[1/2,5/4,512],20]`    | about 26.6 ms |
+| `N[1F1[1/2,5/4,1000],20]`   |   about 98 ms |
+| `N[1F1[1/2,5/4,-512],20]`   |   about 27 ms |
+| `N[1F1[1/2,5/4,256+I],20]`  |   about 53 ms |
+| `N[1F1[1/2,5/4,-256+I],20]` |   about 44 ms |
 
 The `z=512` precision sweep was about 25/30/28/32 ms at 10/20/40/80 digits, while complex `256+I` was about 41/43/65/117 ms. No four-times cliff remained at the former 160 boundary or in the tested high-precision range.
 
@@ -1098,8 +1096,6 @@ On 2026-08-27, GCC Release / LTO off, three-run warm values are roughly 10 ms fo
 
 The fixed complex-Fresnel magnitude cutoff is therefore removed. Bounded work is now controlled by the asymptotic remainder certificate, the Maclaurin term cap, and the shared `EvaluationBudget`.
 
-
-
 # 29. Removing the elliptic 9/10 capability boundary
 
 `ellipticF/E/Pi` retained fixed `|m|<=9/10` limits, with `Pi` also requiring `|n|<=9/10`. After moving the series certification state away from exact-Rational growth, inputs immediately below that boundary were already in the millisecond range, so the cutoff had become a stale performance workaround.
@@ -1110,15 +1106,15 @@ Dispatch no longer uses a fixed 0.9 parameter cutoff. The Legendre series remain
 
 Representative 20-digit warm timings on GCC Release / LTO off, 2026-08-28:
 
-| workload | warm |
-| --- | ---: |
-| `ellipticF[1/2,0.90]` | about 2.2 ms |
-| `ellipticF[1/2,0.95]` | about 2.6 ms |
-| `ellipticF[1/2,0.99]` | about 2.4 ms |
-| `ellipticF[1/2,0.999]` | about 2.5 ms |
-| `ellipticPi[0.99,1/2,0.99]` | about 3.0 ms |
-| `ellipticF[3/2,0.99]` | about 26.7 ms |
-| `ellipticE[3/2,0.99]` | about 53.4 ms |
+| workload                    |          warm |
+| --------------------------- | ------------: |
+| `ellipticF[1/2,0.90]`       |  about 2.2 ms |
+| `ellipticF[1/2,0.95]`       |  about 2.6 ms |
+| `ellipticF[1/2,0.99]`       |  about 2.4 ms |
+| `ellipticF[1/2,0.999]`      |  about 2.5 ms |
+| `ellipticPi[0.99,1/2,0.99]` |  about 3.0 ms |
+| `ellipticF[3/2,0.99]`       | about 26.7 ms |
+| `ellipticE[3/2,0.99]`       | about 53.4 ms |
 | `ellipticPi[0.99,3/2,0.99]` | about 75.2 ms |
 
 The 10/20/40/80-digit Carlson sweeps are roughly 16/27/54/143 ms for F, 32/53/115/317 ms for E, and 46/75/155/414 ms for Pi, with continuous growth as precision increases.
@@ -1173,20 +1169,19 @@ The near-one path is an internal fast-path choice, not a capability boundary. GC
 
 Representative 20-digit measurements on 2026-08-28, GCC Release / LTO off, are:
 
-| workload | previous audit | new backend |
-| --- | ---: | ---: |
-| `Li_2(0.999)` | ~1.2 s | ~2.9 ms |
-| `Li_3(0.999)` | ~0.96 s | ~11 ms |
-| `Li_4(0.999)` | ~0.80 s | ~13 ms |
-| `Li_8(0.999)` | ~0.24 s | ~24 ms |
-| `Li_2(I)` | outside series region | ~35 ms |
-| `Li_2(-2)` | outside series region | ~5 ms |
-| `Li_2(2+I)` | outside series region | ~36 ms |
+| workload      |        previous audit | new backend |
+| ------------- | --------------------: | ----------: |
+| `Li_2(0.999)` |                ~1.2 s |     ~2.9 ms |
+| `Li_3(0.999)` |               ~0.96 s |      ~11 ms |
+| `Li_4(0.999)` |               ~0.80 s |      ~13 ms |
+| `Li_8(0.999)` |               ~0.24 s |      ~24 ms |
+| `Li_2(I)`     | outside series region |      ~35 ms |
+| `Li_2(-2)`    | outside series region |       ~5 ms |
+| `Li_2(2+I)`   | outside series region |      ~36 ms |
 
 The 10/20/40/80-digit `Li_2(0.999)` sweep is about 2.3/2.9/4.2/7.3 ms, with continuous scaling. `Li_3(0.999)` at 80 digits is about 0.09 s including CLI startup. `N[polylog[3,N[999/1000,8]],20]` fell from roughly 2.9 s on the old interval series to about 0.01 s on the near-one interval path while still displaying only `1.2004154`, so the optimization does not manufacture precision beyond the eight-digit input.
 
 The fixed `|z|<=49/50` cutoff is therefore removed. Bounded work is now defined by the **unit-disk series term cap, shared `EvaluationBudget`, branch proofs for the DLMF connection formulas, and the Bernoulli remainder proof for the near-one expansion**.
-
 
 # 31. Removing the fixed 512/128 boundaries from complex Ei/Ci
 
@@ -1207,7 +1202,6 @@ Complex `Ci` uses `Ci(z)=-1/2(E1(i z)+E1(-i z))` in the right half-plane, reflec
 On 2026-08-28, GCC Release / LTO off, representative 20-digit timings are about 13.2/8.2/9.4/9.2 ms for `Ei[128+I]`, `Ei[512+I]`, `Ei[513+I]`, and `Ei[1000+I]`; about 49.7/44.2/45.7/41.9/18.4 ms for `Ci[120+I]`, `Ci[128+I]`, `Ci[129+I]`, `Ci[140+I]`, and `Ci[1000+I]`. The `Ei[1000+I]` 10/20/40/80-digit sweep is about 7.3/8.5/12.3/28.6 ms, while `Ci[1000+I]` is about 11.7/19.6/40.9/114.1 ms. A fallback-heavy `Ci[140+I]` remains around 0.04/0.28/0.36 s at 20/50/100 digits.
 
 The fixed 512/128 limits are therefore removed. Bounded work is now governed by **branch-cut proofs, the E1 asymptotic remainder certificate, guarded-series term caps, and the shared `EvaluationBudget`**.
-
 
 ## Local contraction at the Lambert W `-1/e` branch point
 
@@ -1325,16 +1319,15 @@ Second, Complex `solve` previously called `ComplexAlgebraicNumber::isolateAll` o
 
 Representative 2026-08-28 GCC Release / LTO-off timings are:
 
-| workload | wall time |
-| --- | ---: |
-| `solve[x^6-3x^5-x^4+2x^3+2x^2-2x-1==0,x]` | about 0.046 s |
-| `solve[(x^4-2)(x^4+1)==0,x]` | about 0.17--0.20 s |
-| `solve[x^16+x+1==0,x]` | about 1.38--1.45 s |
-| `solve[x^18+x+1==0,x]` | about 2.37 s |
-| `solve[x^20+x+1==0,x]` | about 3.70 s |
+| workload                                  |          wall time |
+| ----------------------------------------- | -----------------: |
+| `solve[x^6-3x^5-x^4+2x^3+2x^2-2x-1==0,x]` |      about 0.046 s |
+| `solve[(x^4-2)(x^4+1)==0,x]`              | about 0.17--0.20 s |
+| `solve[x^16+x+1==0,x]`                    | about 1.38--1.45 s |
+| `solve[x^18+x+1==0,x]`                    |       about 2.37 s |
+| `solve[x^20+x+1==0,x]`                    |       about 3.70 s |
 
 Instrumentation of the degree-16 case measured roughly 70 ms for candidate generation and about 1.5 s for the initial all-root isolation including all sixteen Rouché certificates. The pathological cost was therefore the irreducibility/factorization fallback and repeated materialization, not an unusually difficult root geometry. `--algebraic-root-cliffs` now permanently includes a general degree-16 Solve case, a degree-6 multi-prime factor-degree proof case, and a reducible degree-8 batch-canonicalization case so that Solve materialization is monitored together with raw Root isolation.
-
 
 # 36. High-degree Complex Root Rouché proof, candidate iteration, and degree-budget re-audit
 
@@ -1354,23 +1347,22 @@ Root materialization also no longer attempts to construct generator fields above
 
 Representative GCC Release / LTO-off measurements from `--algebraic-root-cliffs 1` on 2026-08-28 are:
 
-| workload | wall time |
-| --- | ---: |
-| `x^16-2` all-root create | about 0.158 s |
+| workload                    |     wall time |
+| --------------------------- | ------------: |
+| `x^16-2` all-root create    | about 0.158 s |
 | two-radius degree-16 create | about 0.223 s |
-| `solve[x^16+x+1==0,x]` | about 0.087 s |
-| `solve[x^32-x+1==0,x]` | about 0.361 s |
-| `solve[x^64+x+1==0,x]` | about 1.562 s |
-| `solve[x^65+x+1==0,x]` | about 1.521 s |
+| `solve[x^16+x+1==0,x]`      | about 0.087 s |
+| `solve[x^32-x+1==0,x]`      | about 0.361 s |
+| `solve[x^64+x+1==0,x]`      | about 1.562 s |
+| `solve[x^65+x+1==0,x]`      | about 1.521 s |
 
 Additional probes showed no algorithmic discontinuity at the former 64-degree boundary, with roughly 2.9 s at degree 80 and 4.1 s at degree 96. `maximumSupportedAlgebraicDegree` and the default `EvaluationLimits::maxAlgebraicDegree` are therefore raised from 64 to 96. This is a measured resource-safety boundary, not a mathematical domain restriction.
 
 Aberth-Ehrlich iteration remains a future candidate-generation experiment. Any comparison should reuse the same Newton-polygon multi-radius initialization and measure ordinary, clustered, and scale-separated roots. If adopted, Aberth would replace only approximate candidate generation; Rouché certification, disk separation, and deterministic ordering remain the exact acceptance contract.
 
-
 # 37. Direct construction of repeated symbolic derivatives
 
-Repeatedly applying first-derivative rules can cause substantial expression growth for `LambertW`, `polylog`, and `exp[q(x)]`, because piecewise forms, quotient/product rules, and common exponential factors are rebuilt at every order. Since 2026-08-29, direct-variable requests with `n<=64` first use exact family-specific recurrences: the DLMF 4.13.4_1--4.13.4_2 polynomial recurrence for Lambert W, the `theta=xD` / signed-Stirling identity for polylogarithms, and `P_(n+1)=P'_n+q'P_n` for `exp[q]` with quadratic `q`.
+Repeatedly applying first-derivative rules can cause substantial expression growth for `LambertW`, `polylog`, and `exp[q(x)]`, because piecewise forms, quotient/product rules, and common exponential factors are rebuilt at every order. Since 2026-08-29, direct-variable requests with `n<=64` first use exact family-specific recurrences: the DLMF 4.13.4*1--4.13.4_2 polynomial recurrence for Lambert W, the `theta=xD` / signed-Stirling identity for polylogarithms, and `P*(n+1)=P'\_n+q'P_n`for`exp[q]`with quadratic`q`.
 
 These are exact Expr-construction paths, not approximate shortcuts. Orders above 64 or unmatched forms fall back to the generic `D` implementation. The former public order-4096 cap has since been removed; repeated work is now charged to the shared `EvaluationStep` budget, with exact-zero early termination. No long benchmark was run for this batch; only compact representative outputs plus targeted compilation/smoke checks were used.
 
@@ -1407,7 +1399,6 @@ The primitive rational case algebraically square-free decomposes a `K[t]` denomi
 
 The affine trigonometric rational-power rule has output size independent of the exponent numerator, so all exact noninteger Rational exponents share one 2F1 representation. Its branch claim is deliberately local to a connected region where `sin(theta)` or `cos(theta)` keeps its sign; no global Piecewise phase correction is synthesized across sign boundaries. `sqrt[sin(theta)]` is the clearest example of this branch constraint, not a separate elliptic kernel.
 
-
 # 39. v1.6.0 adaptive dispatch for general `Q[x]` factorization
 
 `factor[x^257-1]` exposed a severe dispatch cliff. After the rational root `x-1` was removed, the residual `1+x+...+x^256` was passed to exact perfect-polynomial-power reconstruction for every divisor of degree 256. Instrumentation showed approximately 4.6 s for the `k=64` probe, 7.1 s for `k=32`, 11.0 s for `k=16`, with the `k=8` probe still running when a 40 s diagnostic cutoff was reached. The cyclotomic residual itself and output formatting were not the dominant costs.
@@ -1415,7 +1406,6 @@ The affine trigonometric rational-power rule has output size independent of the 
 Perfect polynomial powers necessarily have repeated roots. The factor engine now first reduces the Rational polynomial modulo the good prime 65521 and computes `gcd(p,p')` in that finite field. If the reduction is provably square-free while preserving degree, nontrivial perfect-power reconstruction is impossible and all expensive exact power-root probes are skipped. If a coefficient denominator is not invertible modulo the probe prime, the degree drops, or the modular gcd is nontrivial, this is treated only as inconclusive and the former exact path is retained. Thus the modular test can skip work but cannot establish a factorization by itself.
 
 Representative GCC Release / LTO-off public-path timings on the audit host changed from about 1.63 s to 0.04 s for `factor[x^255-1]`, from about 0.07 s to 0.02 s for `factor[x^256-1]`, and from more than 45 s to about 0.31 s for `factor[x^257-1]`. Exact perfect-power cases such as `factor[expand[(x+1)^8]]` and `factor[expand[(x^2+x+1)^4]]` continue to reconstruct their powers.
-
 
 ## 39.1 Finite-field factorization, good-prime selection, Hensel lifting, and recombination
 
@@ -1444,3 +1434,127 @@ Plot evaluation compiles expressions into a `PlotProgram` rather than restarting
 For real Fresnel C/S, the Plot executor caches the certified value by `|x|` and obtains the negative side by odd symmetry. Symmetric domains therefore do not send equal-magnitude positive and negative samples through the special-function backend independently.
 
 None of these paths weaken the plotting contract. Exact geometry remains exact geometry, period reduction is restricted to certified whole-period repetition, and curves that still require BigFloat sampling retain the existing domain, landmark, and clipping analysis.
+
+## Measurement scope
+
+Linux GCC 13.3, C++20, `-O1 -g0 -pthread`, without LTO. Ordinary timing uses fresh CLI processes, sequential requests and three repetitions; the explicitly zero-slope case has one comparison sample. Baseline and prototype order alternates. Shared CPU load produced substantial sample variation, so these measurements establish where an optimization helps, not a universal latency target.
+
+Separate diagnostic builds use `-pg` and nested RAII timers in KernelSession and integration stages. They add overhead. Stage shares below use exclusive time to avoid double-counting recursive calls; instrumented times must not be used as speedup baselines. Kernel request timers omit subsequent result formatting; CLI wall time includes process startup and formatting. MSVC, CMake and CTest execution were unavailable.
+
+The earlier ordinary full run took about 182.5 seconds. Four leaves accounted for about 137.8 seconds (75.5%):
+
+| Suite                     | Earlier ordinary time | Reverse-chain exclusive share in diagnostic run | Outer `N[...]` requests in diagnostic run |
+| ------------------------- | --------------------: | ----------------------------------------------: | ----------------------------------------: |
+| `IntegrationExtensions`   |                59.5 s |                                           93.5% |                          3.46 s / 96.01 s |
+| `IntegrationSubstitution` |                44.2 s |                                           71.6% |                         13.82 s / 69.68 s |
+| `Integration`             |                21.7 s |                                           94.5% |                          0.04 s / 31.57 s |
+| `IntegrationDomainAudit`  |                12.4 s |                                           95.2% |                          0.42 s / 18.25 s |
+
+An outer `N` request can itself contain symbolic integration; this column is not a pure numerical-backend profile. Outer derivative requests took 0.12 seconds in Extensions and 0.41 seconds in Substitution. Speculative derivative work inside integration is counted in candidate search instead. The dominant cost in these leaves is symbolic candidate search. Numerical verification is a meaningful secondary cost in Substitution.
+
+## High affine inverse powers: repeated denominator expansion
+
+Initial three-run CLI medians for `integrate[1/(a*x+b)^n,x]` were 0.175, 0.353, 0.677, 2.169 and 9.847 seconds at `n=2,8,16,32,64`. Adding `a!=0` gives the existing direct rule in about 0.004 seconds at each degree. A numeric slope also uses that rule. Without the nonzero condition, the current result and diagnostic are:
+
+```text
+integrate[1/(b+a x)^64, x]
+WARN: mmCal has no implemented symbolic integration rule for this expression; this does not imply that no closed form exists
+```
+
+The direct rule needs a provably nonzero slope. Failure of that check sends the expression through general search. With `a==0`, the current route still holds this input; exploiting the constant specialization is a separate domain/assumption improvement.
+
+Detailed tracing of the degree-64 case found 285 candidate derivatives and 44 polynomial proportionality checks. Those 44 checks consumed 10.423 of 10.765 instrumented seconds (96.8%). `polynomialProportionalFactor` converts the same source denominator before testing whether the candidate denominator can be converted. For unsuccessful log, square-root and inverse-function candidates, it repeatedly builds the symbolic coefficients of `(b+a*x)^64`. Sampled ordering and integer-string costs are consistent with this coefficient/AST normalization work. Risch stages contribute negligible time to this particular input.
+
+Two isolated prototypes were compared against the same ordinary executable:
+
+1. Convert the candidate denominator first and return immediately if conversion fails.
+2. Add a bounded cache of source polynomial conversions to that version. It lives only for one `tryReverseChainRule` call, with the same variable, registries, angle semantics and conversion options. It uses full expression equality, retains at most 16 targets, and does not change template enumeration or acceptance proofs.
+
+| Input                    | Current median | Candidate first | Candidate first + local reuse |
+| ------------------------ | -------------: | --------------: | ----------------------------: |
+| No assumptions, power 16 |        0.763 s |         0.540 s |                       0.363 s |
+| No assumptions, power 32 |        2.535 s |         0.972 s |                       0.386 s |
+| No assumptions, power 64 |       12.945 s |         5.108 s |                       1.019 s |
+| Power 64, `a!=0`         |       0.0048 s |        0.0051 s |                      0.0042 s |
+
+The degree-64 median improves by about 12.7 times in this sample set. The earlier 9.847-second median and the later 12.945-second median are different ordinary runs; only the latter is the paired prototype comparison. All 66 compared CLI executions had matching exit codes, stdout and warnings within each input. The zero-slope comparison also matched and fell from 10.869 to 0.510 seconds, but it has only one sample.
+
+## Mixed expressions: many candidate proofs
+
+The radical/exponential reproduction starts with `F=x*sqrt[1+x+x^3]*exp[sqrt[1+x+x^3]]^(-1)`. Print `D[F,x]`, then re-enter that printed derivative as the integrand in a separate request. The exact expanded input is in the measurement data. This preserves the saved-result/reparsing contract tested by Extensions.
+
+Its detailed trace made 2,973 candidate checks across five reverse-chain calls:
+
+| Candidate stage                                   | Diagnostic time | Share of 6.917-second request |
+| ------------------------------------------------- | --------------: | ----------------------------: |
+| Structural proportionality and its simplification |         3.917 s |                         56.6% |
+| Candidate differentiation                         |         1.870 s |                         27.0% |
+| Formal arithmetic identity proof                  |         0.649 s |                          9.4% |
+| Initial candidate simplification                  |         0.129 s |                          1.9% |
+
+There were no polynomial proportionality calls in this reproduction. Its ordinary median changed from 7.033 to 6.771 seconds with the reuse prototype, within observed variation. Reintegrating the printed derivative of `exp[x]*(x^7+1)/(log[x]-x)^6` was 4.992 versus 4.999 seconds. A mismatched-phase King integral was 5.470 versus 5.425 seconds. These samples show no convincing improvement for those families.
+
+The next useful mixed-expression experiments are to prepare the invariant integrand and its constant-factor split once per search, avoid repeated canonicalization during proportionality tests, and reuse derivative/verification work for structurally identical candidates. Candidate-template selection or earlier tower dispatch could help further, but must retain generated-differential, special-function, principal-branch, held-diagnostic and work-budget behavior. An unfamiliar head alone cannot justify rejecting a candidate that may simplify or cancel.
+
+The current and reuse-prototype executables also passed the same 2,162 assertions across the four affected leaves. Each was run once, sequentially:
+
+| Suite                     | Current | Local-reuse prototype |
+| ------------------------- | ------: | --------------------: |
+| `Integration`             |  38.9 s |                31.0 s |
+| `IntegrationDomainAudit`  |  18.1 s |                 6.4 s |
+| `IntegrationSubstitution` |  74.9 s |                80.4 s |
+| `IntegrationExtensions`   | 100.6 s |               102.8 s |
+| Whole selected process    | 232.6 s |               220.7 s |
+
+This one-run suite comparison establishes preserved regression results and a clear domain-audit opportunity. It does not establish a general improvement for Substitution or Extensions, nor a stable whole-suite speedup. Further mixed-search work and repeated platform measurements remain necessary before adoption.
+
+## Priority and test necessity
+
+| Priority | Change to investigate                                        | Evidence and acceptance conditions                                                                                                                                                                                |
+| -------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First    | Candidate-first conversion and local source-polynomial reuse | Strong benefit for high symbolic inverse powers. Check small rational cases, unknown/zero coefficients, angle contexts, shared budgets and recovery before adopting it.                                           |
+| Next     | Prepared targets and repeated-candidate work in mixed search | Thousands of checks dominate the traced mixed example. Prove mathematical/output equivalence and measure complete leaves.                                                                                         |
+| Later    | More selective templates or earlier Risch dispatch           | Potentially larger gains, with broader capability and diagnostic risks; requires a family audit.                                                                                                                  |
+| Lower    | Test-helper evaluation reuse                                 | Substitution has a secondary numerical cost. Helpers already differentiate each printed primitive once before sampling points; retain real/complex points, necessary assumptions, reparsing and enclosure checks. |
+
+The slow leaves cover different obligations: exact extension certificates and diagnostics; substitution branches and effective angles; interval/domain safety; and saved-result independent checks. Their cost does not establish redundancy. The practical first optimization is in repeated integration work, with current assertions retained. Fixed universal wall-time pass limits would be unreliable in this shared environment.
+
+## Scope and mathematical behavior
+
+`PrimitiveVerificationCache` belongs to one `tryReverseChainRule` invocation. It lazily retains at most 16 exact source expressions and their simplified forms, constant/dependent splits and successful or unsuccessful polynomial conversions. It uses the fixed variable, registries and angle context of that invocation. At capacity it performs the original uncached work. Destruction on return or exception prevents reuse across requests, assumptions, substitutions, nested searches or array leaves. There is no global or thread-local verification cache.
+
+A candidate denominator is converted first; failure returns before the source is expanded. Other candidate enumeration, differentiation, structural proportionality, formal arithmetic identity proofs and acceptance conditions retain their existing roles. Polynomial conversion still uses degree 64 and coefficient limit 256. No parameter condition is inferred from reuse: an unspecified slope in `1/(a*x+b)^64` still returns the same held expression and warning, while a proved `a!=0` still reaches the direct rule.
+
+Budgets count work actually performed. Reused normalization avoids repeated simplification charges; candidate work limits and cancellation remain active. A limit of two integration candidates is explicitly tested after a search has begun, followed by session recovery. Existing resource, non-elementarity and unsupported-result checks continue to pass. Work reduction can let a budget-limited request finish earlier without introducing an absence certificate.
+
+## Fresh before/after measurements
+
+Both executables use Linux GCC 13.3, C++20, `-O1 -g0 -pthread`, without profiling. Each CLI input was run sequentially in three fresh processes, with alternating version order. Builds and regression processes did not run during this comparison. Shared CPU load still varies; the values below are the medians of this sample set rather than latency guarantees.
+
+| Input                                                    |  Before |   After | Ratio |
+| -------------------------------------------------------- | ------: | ------: | ----: |
+| `integrate[1/(a*x+b)^64,x]`                              | 7.239 s | 0.389 s | 18.6x |
+| Same family, power 32                                    | 1.628 s | 0.247 s |  6.6x |
+| Same family, power 16                                    | 0.501 s | 0.264 s |  1.9x |
+| Printed derivative of radical × exponential primitive    | 4.702 s | 3.662 s | 1.28x |
+| Printed derivative of exponential × logarithmic quotient | 3.041 s | 2.704 s | 1.12x |
+| Mismatched-phase King integral, held                     | 3.581 s | 2.690 s | 1.33x |
+
+The mixed primitives and exact expanded inputs are those recorded in section 44. All 60 CLI executions matched their baseline exit code, stdout and stderr. Small rational and exponential cases remained around 2–3 milliseconds, and the proved-slope direct rule remained around 2–3 milliseconds. These samples do not establish complete mixed-family coverage or performance on MSVC.
+
+The unchanged integration-candidate usage and reduced simplification usage corroborate the intended cause independently of wall time. These are shared-budget charges, not counts of distinct mathematical candidates:
+
+| Input                                         | Integration candidates, before / after | Simplification candidates, before → after |
+| --------------------------------------------- | -------------------------------------: | ----------------------------------------: |
+| Affine inverse power 64                       |                              591 / 591 |                            431622 → 13210 |
+| Radical × exponential derivative              |                            6283 / 6283 |                             40320 → 30136 |
+| Exponential × logarithmic quotient derivative |                            2649 / 2649 |                             19856 → 13585 |
+| Mismatched-phase King integral                |                            3127 / 3127 |                             27863 → 18284 |
+
+Candidate differentiation and formal identity proofs remain useful next performance targets. This adoption reduces repeated source work while preserving the current template set.
+
+## Validation
+
+The changed integration and test translation units were rebuilt with `-Wall -Wextra -Wpedantic`, without warnings. All 10,441 internal assertions passed across the existing 73 suites. The 16 added checks cover a stopped search and recovery, changing default angles in the same session, differentiating printed primitives, changing the integration variable, independent array leaves and an assumption that must not escape from another request. The same new checks also passed against the baseline implementation.
+
+Public CLI: 3,515/3,515 input rows; CLI automation: 27/27; runner methods: 38/38; Engine workflows: 16/16. All 16 public case files and existing expected values remain byte-identical to the baseline. No assertion was removed. Internal/public regressions ran concurrently, so their recorded times are validation information rather than paired speedup measurements. MSVC and CTest execution were unavailable; registration was checked by the runner contracts.

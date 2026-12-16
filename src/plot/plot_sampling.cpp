@@ -185,7 +185,8 @@ struct SampleFraction final {
         return minimumCount;
 
     const BigFloat ratio = numeric::divide(
-        intervalSpan, totalSpan, precisionBits, RoundingMode::NearestEven);
+        intervalSpan, totalSpan, std::min<std::size_t>(precisionBits, std::numeric_limits<double>::digits),
+        RoundingMode::NearestEven);
     const double fraction = finiteBigFloatToDouble(ratio);
     if (!(fraction > 0.0) || !std::isfinite(fraction))
         return nominalCount;
@@ -518,6 +519,17 @@ struct SampleFraction final {
         });
 }
 
+[[nodiscard]] bool hasProvenDivergence(
+    const PlotAnalysis& analysis,
+    const expression::Expr& position) {
+    return std::any_of(analysis.landmarks.begin(), analysis.landmarks.end(), [&](const auto& landmark) {
+        return landmark.position == position
+            && landmark.confidence == PlotLandmarkConfidence::Proven
+            && (landmark.kind == PlotLandmarkKind::Pole
+                || landmark.kind == PlotLandmarkKind::VerticalAsymptote);
+    });
+}
+
 } // namespace
 
 PlotSamplingResult coarseSamplePlot(
@@ -617,7 +629,9 @@ PlotSamplingResult coarseSamplePlot(
             interval.lowerInclusion == PlotEndpointInclusion::Open
                 && (lowerAtRequestedBoundary || needsOpenBoundaryApproach(analysis, interval.lower)),
             interval.upperInclusion == PlotEndpointInclusion::Open
-                && (upperAtRequestedBoundary || needsOpenBoundaryApproach(analysis, interval.upper))};
+                && (upperAtRequestedBoundary || needsOpenBoundaryApproach(analysis, interval.upper)),
+            hasProvenDivergence(analysis, interval.lower),
+            hasProvenDivergence(analysis, interval.upper)};
 
         if (*lower == *upper) {
             if (interval.lower != interval.upper)

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 
 namespace mmcal::mathematics {
 namespace {
@@ -84,7 +85,45 @@ struct IntegerSquareFactor final {
     return result;
 }
 
+[[nodiscard]] std::optional<BigInt> exactPositiveIntegerNthRoot(
+    const BigInt& value, std::uint64_t degree) {
+    if (value.isZero() || value == BigInt{1} || degree == 1)
+        return value;
+    if (degree >= value.bitLength())
+        return std::nullopt; // 2^degree already exceeds this value.
+    if (degree == 2) {
+        auto root = numeric::integerSqrt(value);
+        return root.remainder.isZero() ? std::optional{std::move(root.root)} : std::nullopt;
+    }
+    if (degree == 3) {
+        auto root = numeric::integerCubeRoot(value);
+        return root.remainder.isZero() ? std::optional{std::move(root.root)} : std::nullopt;
+    }
+    const auto rootBits = (value.bitLength() - 1) / degree + 1;
+    BigInt low{1};
+    BigInt high = BigInt{1} << rootBits;
+    while (high - low > BigInt{1}) {
+        const BigInt middle = (low + high) / BigInt{2};
+        if (numeric::pow(middle, degree) <= value)
+            low = middle;
+        else
+            high = middle;
+    }
+    return numeric::pow(low, degree) == value ? std::optional{std::move(low)} : std::nullopt;
+}
+
 } // namespace
+
+std::optional<Rational> perfectPositiveRationalNthRoot(
+    const Rational& value, std::uint64_t degree) {
+    if (value.numerator().isNegative() || degree == 0)
+        return std::nullopt;
+    const auto numerator = exactPositiveIntegerNthRoot(value.numerator(), degree);
+    if (!numerator)
+        return std::nullopt;
+    const auto denominator = exactPositiveIntegerNthRoot(value.denominator(), degree);
+    return denominator ? std::optional{Rational{*numerator, *denominator}} : std::nullopt;
+}
 
 RationalSquareRootDecomposition decomposePositiveRationalSquareRoot(
     const Rational& value) {

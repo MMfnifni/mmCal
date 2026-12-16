@@ -195,9 +195,19 @@ void collectSymbolNames(const Expr& expression, std::unordered_set<std::string>&
 
 [[nodiscard]] expression::Symbol freshIntegerParameter(
     const Expr& relation,
-    const expression::Symbol& variable) {
+    const expression::Symbol& variable,
+    const mathematics::AssumptionSet& assumptions) {
     std::unordered_set<std::string> names;
     collectSymbolNames(relation, names);
+    for (const auto& predicate : assumptions.predicates()) {
+        if (const auto* comparison = std::get_if<mathematics::RelationPredicate>(&predicate)) {
+            collectSymbolNames(comparison->lhs, names);
+            collectSymbolNames(comparison->rhs, names);
+        }
+        else {
+            collectSymbolNames(std::get<mathematics::DomainPredicate>(predicate).expression, names);
+        }
+    }
     names.insert(variable.name());
     for (std::size_t index = 0;; ++index) {
         const std::string name = index == 0 ? "k" : "k" + std::to_string(index);
@@ -476,6 +486,20 @@ struct LambertFunctionSide final {
     const mathematics::KnowledgeContext knowledge{builtins, mathematics, proofAssumptions};
     return knowledge.prove(mathematics::elementOf(
         expression, mathematics::NumericDomain::Real)) == TruthValue::True;
+}
+
+[[nodiscard]] std::optional<SolutionSet> restrictComplexSolutionsToReal(
+    const Expr& relation, const expression::Symbol& variable,
+    const evaluation::BuiltinRegistry& builtins, const mathematics::MathRegistry& mathematics,
+    const mathematics::AngleSemantics& angles, const mathematics::AssumptionSet& assumptions,
+    const Expr* parameterScope) {
+    auto solutions = solveComplexTranscendentalRelation(
+        relation, variable, builtins, mathematics, angles, assumptions, parameterScope);
+    if (!solutions)
+        return std::nullopt;
+    SolveConstraints real;
+    real.domain = mathematics::NumericDomain::Real;
+    return applySolveConstraints(std::move(*solutions), real, builtins, mathematics, angles);
 }
 
 struct ExponentialPowerSide final {
@@ -1044,7 +1068,8 @@ struct BaseLogSide final {
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions) {
+    const mathematics::AssumptionSet& assumptions,
+    const Expr* parameterScope) {
     const mathematics::KnowledgeContext knowledge{builtins, mathematics, assumptions};
     const auto complexPredicate = mathematics::elementOf(
         matched.rhs, mathematics::NumericDomain::Complex);
@@ -1082,7 +1107,7 @@ struct BaseLogSide final {
         if (rhsNonzero == TruthValue::Unknown)
             branchConditions.add(nonzeroPredicate);
 
-        const expression::Symbol parameter = freshIntegerParameter(relation, variable);
+        const expression::Symbol parameter = freshIntegerParameter(parameterScope ? *parameterScope : relation, variable, assumptions);
         Expr target = Expr::call(
             builtins.symbol(BuiltinId::LambertW),
             {Expr{parameter}, matched.rhs});
@@ -1716,7 +1741,8 @@ std::optional<SolutionSet> solveRealPeriodicFunctionRelation(
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions) {
+    const mathematics::AssumptionSet& assumptions,
+    const Expr* parameterScope) {
     if (!isEqualRelation(relation, builtins))
         return std::nullopt;
 
@@ -1726,6 +1752,9 @@ std::optional<SolutionSet> solveRealPeriodicFunctionRelation(
         matched = matchPeriodicFunctionSide(sides[1], sides[0], variable, mathematics);
     if (!matched)
         return std::nullopt;
+    if (!provablyRealForRealVariable(matched->argument, variable, builtins, mathematics, assumptions))
+        return restrictComplexSolutionsToReal(
+            relation, variable, builtins, mathematics, angles, assumptions, parameterScope);
 
     // argumentは変数についてaffineに限定する。記号一次係数は下で
     // nonzero/constant degenerationのconditional solutionへ分ける。
@@ -1745,7 +1774,7 @@ std::optional<SolutionSet> solveRealPeriodicFunctionRelation(
     if (!inverse)
         return std::nullopt;
 
-    const expression::Symbol parameter = freshIntegerParameter(relation, variable);
+    const expression::Symbol parameter = freshIntegerParameter(parameterScope ? *parameterScope : relation, variable, assumptions);
     Expr period = simplifyForSolve(
         angleValueFromTurns(*matched->definition->periodTurns, builtins, mathematics, angles),
         builtins, mathematics, angles, assumptions);
@@ -1820,7 +1849,8 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions) {
+    const mathematics::AssumptionSet& assumptions,
+    const Expr* parameterScope) {
     if (!isEqualRelation(relation, builtins))
         return std::nullopt;
 
@@ -1851,7 +1881,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
             sides[1], sides[0], variable, builtins, mathematics, angles, assumptions);
     if (lambertNormal)
         return solveComplexLambertNormalForm(
-            relation, *lambertNormal, variable, builtins, mathematics, angles, assumptions);
+            relation, *lambertNormal, variable, builtins, mathematics, angles, assumptions, parameterScope);
 
     // Exp[u]+u==0 は v=-u とすれば v Exp[v]==1。
     // 実軸専用のbranch選択をせず，Complexでは全Lambert W分岐を返す。
@@ -1876,7 +1906,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
             builtins, mathematics, angles, assumptions);
         return solveComplexLambertNormalForm(
             relation, LambertNormalSide{std::move(negated), integerExpr(1)},
-            variable, builtins, mathematics, angles, assumptions);
+            variable, builtins, mathematics, angles, assumptions, parameterScope);
     }
 
     // Exp[-u]==u <=> u Exp[u]==1。Exp[u]は零にならないためComplex上でも同値変形。
@@ -1888,7 +1918,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
     if (fixedPoint)
         return solveComplexLambertNormalForm(
             relation, *fixedPoint,
-            variable, builtins, mathematics, angles, assumptions);
+            variable, builtins, mathematics, angles, assumptions, parameterScope);
 
     if (auto exponential = matchBothSides(mathematics::FunctionId::Exp)) {
         exponential->rhs = simplifyForSolve(
@@ -1910,7 +1940,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
         if (nonzeroTruth == TruthValue::Unknown)
             remaining.add(nonzeroPredicate);
 
-        const expression::Symbol parameter = freshIntegerParameter(relation, variable);
+        const expression::Symbol parameter = freshIntegerParameter(parameterScope ? *parameterScope : relation, variable, assumptions);
         Expr imaginaryUnit{Number::complex(
             numeric::RealNumber{BigInt{0}}, numeric::RealNumber{BigInt{1}})};
         Expr period = simplifyForSolve(
@@ -1975,7 +2005,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
             *periodic->definition->inverseFunction);
         if (!inverse)
             return std::nullopt;
-        const expression::Symbol parameter = freshIntegerParameter(relation, variable);
+        const expression::Symbol parameter = freshIntegerParameter(parameterScope ? *parameterScope : relation, variable, assumptions);
         Expr period = simplifyForSolve(
             angleValueFromTurns(
                 *periodic->definition->periodTurns, builtins, mathematics, angles),
@@ -2102,7 +2132,7 @@ std::optional<SolutionSet> solveComplexTranscendentalRelation(
         const Expr inverseValue = simplifyForSolve(
             Expr::call(builtins.symbol(inverseId), {hyperbolic->rhs}),
             builtins, mathematics, angles, assumptions);
-        const expression::Symbol parameter = freshIntegerParameter(relation, variable);
+        const expression::Symbol parameter = freshIntegerParameter(parameterScope ? *parameterScope : relation, variable, assumptions);
         Expr period = imaginaryPiMultiple(
             hyperbolic->definition->id == mathematics::FunctionId::Tanh ? 1 : 2,
             builtins, mathematics, angles, assumptions);
@@ -2216,11 +2246,26 @@ std::optional<SolutionSet> solveRealInjectiveFunctionRelation(
     const evaluation::BuiltinRegistry& builtins,
     const mathematics::MathRegistry& mathematics,
     const mathematics::AngleSemantics& angles,
-    const mathematics::AssumptionSet& assumptions) {
+    const mathematics::AssumptionSet& assumptions,
+    const Expr* parameterScope) {
     if (!isEqualRelation(relation, builtins))
         return std::nullopt;
 
     const auto& sides = relation.asCall().arguments;
+
+    // A real unknown can occur in a complex-valued inner expression. In
+    // that case the real inverse and the real range of the outer function
+    // do not describe its preimage (e.g. exp[I*x] == -1).
+    for (const Expr& side : sides) {
+        if (!side.isCall() || side.asCall().arguments.size() != 1
+            || !mathematics.findFunction(side.asCall().head))
+            continue;
+        const Expr& argument = side.asCall().arguments.front();
+        if (containsVariable(argument, variable)
+            && !provablyRealForRealVariable(argument, variable, builtins, mathematics, assumptions))
+            return restrictComplexSolutionsToReal(
+                relation, variable, builtins, mathematics, angles, assumptions, parameterScope);
+    }
 
     mathematics::AssumptionSet proofAssumptions = assumptions;
     proofAssumptions.add(mathematics::elementOf(

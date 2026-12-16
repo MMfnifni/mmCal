@@ -30,6 +30,16 @@ public:
     [[nodiscard]] expression::Expr evaluate(
         std::string_view sourceText,
         const evaluation::EvaluationCancellationToken& cancellation);
+    // 描画と幾何で同じ事前評価を使い，微積分・反復の束縛を壊さない。
+    [[nodiscard]] expression::Expr preparePlotExpression(
+        std::string_view sourceText,
+        const expression::Symbol& variable,
+        const evaluation::EvaluationCancellationToken* cancellation = nullptr);
+    [[nodiscard]] expression::Expr evaluatePlotPoint(
+        const expression::Expr& expression,
+        const expression::Symbol& variable,
+        const expression::Expr& coordinate,
+        const evaluation::EvaluationCancellationToken* cancellation = nullptr);
 
     [[nodiscard]] const expression::Expr* history(std::size_t depth = 1) const noexcept;
     [[nodiscard]] const expression::Expr* inputHistory(std::size_t index) const noexcept;

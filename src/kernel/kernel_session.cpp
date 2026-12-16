@@ -79,6 +79,39 @@ expression::Expr KernelSession::evaluate(
     return evaluateImpl(sourceText, &cancellation);
 }
 
+expression::Expr KernelSession::preparePlotExpression(
+    std::string_view sourceText,
+    const expression::Symbol& variable,
+    const evaluation::EvaluationCancellationToken* cancellation) {
+    evaluation::EvaluationBudget budget{evaluator_.evaluationLimits(), cancellation};
+    auto* active = evaluation::currentEvaluationBudget();
+    evaluation::EvaluationBudgetScope scope{active ? active : &budget};
+    (active ? active : &budget)->checkInputBytes(sourceText.size());
+    return evaluator_.preparePlotExpression(parseExpression(sourceText), variable);
+}
+
+expression::Expr KernelSession::evaluatePlotPoint(
+    const expression::Expr& expression,
+    const expression::Symbol& variable,
+    const expression::Expr& coordinate,
+    const evaluation::EvaluationCancellationToken* cancellation) {
+    evaluation::EvaluationBudget budget{evaluator_.evaluationLimits(), cancellation};
+    auto* active = evaluation::currentEvaluationBudget();
+    evaluation::EvaluationBudgetScope scope{active ? active : &budget};
+    // 数値を式木へ一律代入せず，通常評価器の局所束縛で自由変数だけを評価する。
+    environment_.pushScope();
+    try {
+        environment_.setLocal(variable, coordinate);
+        auto result = evaluator_.evaluate(expression);
+        environment_.popScope();
+        return result;
+    }
+    catch (...) {
+        environment_.popScope();
+        throw;
+    }
+}
+
 expression::Expr KernelSession::evaluateImpl(
     std::string_view sourceText,
     const evaluation::EvaluationCancellationToken* cancellation) {

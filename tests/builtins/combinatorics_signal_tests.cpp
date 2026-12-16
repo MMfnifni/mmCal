@@ -1,4 +1,4 @@
-// combinatorics・signalの回帰テスト
+// Regression tests for combinatorics signal.
 #include "combinatorics_signal_tests.hpp"
 
 #include "builtins/signal_processing.hpp"
@@ -203,7 +203,7 @@ void runCombinatoricsSignalTests(TestRunner& tests) {
         std::string{"3"},
         "FFT cancellation retains input-supported absolute accuracy");
 
-    // Fourier位相は数学上rad固定であり、ユーザーの三角函数既定単位から独立する。
+    // Fourier phases always use mathematical radians, independently of the user's default trigonometric angle unit.
     session.setDefaultAngleUnit(mathematics::AngleUnit::Degree);
     tests.expectEqual(eval(session, "fft[{1,2,3,4}]"),
         std::string{"{10, -2+2I, -2, -2-2I}"},

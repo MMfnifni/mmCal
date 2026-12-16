@@ -1,4 +1,4 @@
-// 安全な標準式簡約の回帰テスト
+// Regression tests for simplifier.
 #include "simplifier_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"
@@ -67,7 +67,7 @@ void runSimplifierTests(TestRunner& tests) {
     const Expr y{symbols.intern("y")};
     const Expr z{symbols.intern("z")};
 
-    // Addのcanonical orderは入力順やhash/pointer値に依存しないstrict total orderを使う。
+    // Canonical Add ordering uses a strict total order independent of input order, hashes, or pointer values.
     const simplification::ExpressionLess less;
     std::vector<Expr> orderedSamples{
         integer(-2), integer(0), integer(3), Expr{false}, Expr{true},

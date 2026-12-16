@@ -38,6 +38,8 @@ public sealed class DocumentUndoManager
     public int RedoCount => _redo.Count;
     public bool CanUndo => _undo.Count != 0;
     public bool CanRedo => _redo.Count != 0;
+    internal DocumentHistorySnapshot? UndoTarget => CanUndo ? _undo[^1] : null;
+    internal DocumentHistorySnapshot? RedoTarget => CanRedo ? _redo[^1] : null;
 
     public void Clear()
     {

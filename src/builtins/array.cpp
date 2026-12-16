@@ -46,11 +46,17 @@ using expression::Expr;
     return dimensions;
 }
 
-} // namespace
+void checkIndex(std::size_t index, std::size_t size, std::string axis) {
+    if (index < size) return;
+    const std::string range = size == 0 ? "there are no entries"
+        : "valid zero-based indices are 0.." + std::to_string(size - 1);
+    error::throwCalcError(error::CalcErrorType::Domain,
+        "at index is out of range on " + axis + " (index " + std::to_string(index) + ", " + range + ")");
+}
 
-Expr evaluateSolutionValues(
-    std::span<const Expr> arguments,
-    const evaluation::BuiltinRegistry& builtins) {
+Expr extractSolutionValues(std::span<const Expr> arguments,
+    const evaluation::BuiltinRegistry& builtins, evaluation::BuiltinId caller) {
+    const std::string name = builtins.symbol(caller).name();
     if (!arguments.front().isSolutionSet())
         detail::arrayTypeError("solutionValues expects a SolutionSet from solve");
     const auto& solutions = arguments.front().asSolutionSet();
@@ -81,13 +87,13 @@ Expr evaluateSolutionValues(
         if (std::none_of(solutions.variables().begin(), solutions.variables().end(),
                 [&](const auto& variable) { return variable.symbol.sameIdentity(selectors[i]); }))
             error::throwCalcError(error::CalcErrorType::Domain,
-                "solutionValues selector is not a solver variable");
+                name + " selector " + selectors[i].name() + " is not a solver variable");
         for (std::size_t j = 0; j < i; ++j)
             if (selectors[i].sameIdentity(selectors[j]))
                 detail::arrayTypeError("solutionValues selectors must be distinct");
     }
     const auto held = [&] {
-        return Expr::call(builtins.symbol(evaluation::BuiltinId::SolutionValues),
+        return Expr::call(builtins.symbol(caller),
             std::vector<Expr>{arguments.begin(), arguments.end()});
     };
     if ((solutions.kind() != solver::SolutionSetKind::Finite
@@ -119,6 +125,12 @@ Expr evaluateSolutionValues(
     return Expr::array(shape, std::move(values));
 }
 
+} // namespace
+
+Expr evaluateSolutionValues(std::span<const Expr> arguments, const evaluation::BuiltinRegistry& builtins) {
+    return extractSolutionValues(arguments, builtins, evaluation::BuiltinId::SolutionValues);
+}
+
 Expr evaluateDimensions(std::span<const Expr> arguments) {
     const Expr& value = arguments.front();
     if (!value.isArray() && !value.isList())
@@ -142,18 +154,20 @@ Expr evaluateLength(std::span<const Expr> arguments) {
     detail::arrayTypeError("length expects a brace value");
 }
 
-Expr evaluateArrayGet(
-    std::span<const Expr> arguments,
-    const evaluation::BuiltinRegistry& builtins) {
+namespace {
+
+Expr arrayGet(std::span<const Expr> arguments,
+    const evaluation::BuiltinRegistry& builtins, std::size_t previousAxes) {
     if (arguments.front().isSolutionSet()) {
         const solver::SolutionSet& solutions = arguments.front().asSolutionSet();
+        if (arguments.size() == 2 && arguments[1].isSymbol())
+            return extractSolutionValues(arguments, builtins, evaluation::BuiltinId::ArrayGet);
         if (solutions.kind() == solver::SolutionSetKind::Conditional) {
             if (arguments.size() != 2)
                 detail::arrayTypeError(
                     "at expects one case index for a conditional SolutionSet; index the selected finite result again to access a binding");
             const std::size_t index = detail::requireSize(arguments[1], "at");
-            if (index >= solutions.cases().size())
-                error::throwCalcError(error::CalcErrorType::Domain, "at index is out of range");
+            checkIndex(index, solutions.cases().size(), "solution case");
 
             const solver::SolutionCase& solutionCase = solutions.cases()[index];
             std::vector<solver::SolverVariable> variables(
@@ -187,8 +201,7 @@ Expr evaluateArrayGet(
                 "at expects a branch index and optional binding symbol for SolutionSet");
 
         const std::size_t index = detail::requireSize(arguments[1], "at");
-        if (index >= solutions.branches().size())
-            error::throwCalcError(error::CalcErrorType::Domain, "at index is out of range");
+        checkIndex(index, solutions.branches().size(), "solution branch");
 
         const solver::SolutionBranch& branch = solutions.branches()[index];
         if (arguments.size() == 2) {
@@ -215,8 +228,7 @@ Expr evaluateArrayGet(
             detail::arrayTypeError("at expects one branch index for cases");
         const auto& branches = arguments.front().asCall().arguments;
         const std::size_t index = detail::requireSize(arguments[1], "at");
-        if (index >= branches.size())
-            error::throwCalcError(error::CalcErrorType::Domain, "at index is out of range");
+        checkIndex(index, branches.size(), "case branch");
         const auto branch = symbolic::detail::caseBranchView(branches[index], builtins);
         if (!branch)
             detail::arrayTypeError("at encountered an invalid cases branch");
@@ -230,8 +242,7 @@ Expr evaluateArrayGet(
     if (arguments.front().isList()) {
         const auto& list = arguments.front().asList();
         const std::size_t index = detail::requireSize(arguments[1], "at");
-        if (index >= list.elements.size())
-            error::throwCalcError(error::CalcErrorType::Domain, "at index is out of range");
+        checkIndex(index, list.elements.size(), "brace axis " + std::to_string(previousAxes + 1));
         if (arguments.size() == 2)
             return list.elements[index];
 
@@ -240,7 +251,7 @@ Expr evaluateArrayGet(
         nested.push_back(list.elements[index]);
         for (std::size_t i = 2; i < arguments.size(); ++i)
             nested.push_back(arguments[i]);
-        return evaluateArrayGet(nested, builtins);
+        return arrayGet(nested, builtins, previousAxes + 1);
     }
 
     const ArrayExpr& array = detail::requireArray(arguments.front(), "at");
@@ -254,8 +265,7 @@ Expr evaluateArrayGet(
         indices.push_back(detail::requireSize(arguments[i], "at"));
 
     for (std::size_t dimension = 0; dimension < indices.size(); ++dimension)
-        if (indices[dimension] >= array.shape[dimension])
-            error::throwCalcError(error::CalcErrorType::Domain, "at index is out of range");
+        checkIndex(indices[dimension], array.shape[dimension], "array axis " + std::to_string(previousAxes + dimension + 1));
 
     if (indices.size() == array.rank())
         return array.element(array.flatIndex(indices));
@@ -270,6 +280,12 @@ Expr evaluateArrayGet(
     const std::size_t sliceSize = expression::arrayElementCount(shape);
     const std::size_t offset = prefix * sliceSize;
     return Expr::array(array.sliced(std::move(shape), offset, sliceSize));
+}
+
+} // namespace
+
+Expr evaluateArrayGet(std::span<const Expr> arguments, const evaluation::BuiltinRegistry& builtins) {
+    return arrayGet(arguments, builtins, 0);
 }
 
 Expr evaluateReshape(std::span<const Expr> arguments) {
@@ -287,7 +303,8 @@ Expr evaluateReshape(std::span<const Expr> arguments) {
 
     if (count != array.size())
         error::throwCalcError(error::CalcErrorType::Domain,
-            "reshape requires the same total element count");
+            "reshape requires the same total element count (input " + std::to_string(array.size())
+                + ", requested " + std::to_string(count) + ")");
 
     return Expr::array(array.reshaped(std::move(shape)));
 }

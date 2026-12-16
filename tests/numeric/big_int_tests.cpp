@@ -1,4 +1,4 @@
-// 任意精度整数BigIntの回帰テスト
+// Regression tests for big int.
 #include "big_int_tests.hpp"
 
 #include "numeric/big_int.hpp"
@@ -136,7 +136,7 @@ void testLargeMultiplication(TestRunner& tests) {
         toomBelow * toomAbove == toomExpected,
         "BigInt Toom-3 multiplication preserves a huge difference-of-squares identity");
 
-    // 専用square経路は一般乗算と独立した対称算法なので、巨大値で恒等式を直接固定する。
+    // The specialized square path uses a symmetric algorithm independent of generic multiplication; check identities directly at large sizes.
     constexpr std::size_t squareBits = 32 * 512;
     BigInt squareBase{1};
     squareBase <<= squareBits;

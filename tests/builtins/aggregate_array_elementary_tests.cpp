@@ -1,4 +1,4 @@
-// aggregate・array・elementaryの回帰テスト
+// Regression tests for aggregate array elementary.
 #include "aggregate_array_elementary_tests.hpp"
 #include "builtins/aggregate.hpp"
 #include "numeric/decimal_approximation.hpp"
@@ -31,7 +31,54 @@ error::CalcError evalError(kernel::KernelSession& session, std::string_view sour
 void runAggregateArrayElementaryTests(TestRunner& tests) {
     kernel::KernelSession session;
 
-    // 厳密値を優先する集約函数。
+    {
+        kernel::KernelSession selection;
+        static_cast<void>(selection.evaluate("s:=solve[x^2==1,x]"));
+        static_cast<void>(selection.evaluate("x:=1"));
+        tests.expectEqual(eval(selection, "at[s,x]"), std::string{"{1, -1}"},
+            "column projection preserves an assigned solver name and branch order");
+        tests.expectEqual(eval(selection, "at[s,0,x]"), std::string{"1"},
+            "single binding extraction holds the assigned solver name");
+        tests.expectEqual(eval(selection, "at[{{4,5},{6,7}},0,x]"), std::string{"5"},
+            "a variable in an ordinary array index is evaluated");
+        static_cast<void>(selection.evaluate("i:=1"));
+        tests.expectEqual(eval(selection, "at[s,i]"), std::string{"{x == -1}"},
+            "assigned symbols other than solver variables still select a branch by number");
+        tests.expectEqual(eval(selection, "at[solve[y==2,y],y]"), std::string{"{2}"},
+            "a single isolated solution remains a vector");
+        tests.expectEqual(eval(selection, "at[solve[y^2+1==0,y,Real],y]"), std::string{"{}"},
+            "an empty real solution set gives an empty vector");
+        for (auto condition : {"at[solve[sin[y]==0,y,Real],y]", "at[solve[a*y==1,y],y]",
+                               "at[solve[y==y,y,Real],y]"}) {
+            tests.expect(selection.builtinRegistry().isCallTo(selection.evaluate(condition),
+                evaluation::BuiltinId::ArrayGet), "at projection keeps unsafe extraction unevaluated");
+        }
+    }
+    tests.expectEqual(eval(session, "map[mean,{{1,2},{3,4}},1]"), std::string{"{3/2, 7/2}"},
+        "row mean recovery gives one exact mean per row");
+    tests.expectEqual(eval(session, "map[mean,transpose[{{1,2},{3,4}}],1]"), std::string{"{2, 3}"},
+        "column mean recovery groups the transposed rows");
+    tests.expect(std::string{evalError(session, "mean[{{1,2},{3,4}}]").what()}.find("map[mean,A,1]")
+        != std::string::npos, "matrix mean diagnostic includes a working row expression");
+    for (auto source : {"mean[{1,\"missing\",3}]", "mean[{1,x==2}]", "sum[{1,True}]", "prod[2,\"text\"]",
+                        "dot[{1,True},{3,4}]", "det[{{1,\"missing\"},{3,4}}]"}) {
+        tests.expect(evalError(session, source).type() == error::CalcErrorType::Type,
+            "explicitly non-arithmetic observations or coefficients are rejected");
+    }
+    tests.expect(std::string{evalError(session, "det[{{1,\"missing\"},{3,4}}]").what()}.find("{0,1}")
+        != std::string::npos, "bad matrix cells identify both zero-based coordinates");
+    tests.expectEqual(eval(session, "dot[{x,2},{1,3}]"), std::string{"x+6"},
+        "symbolic matrix coefficients remain usable");
+    tests.expect(std::string{evalError(session, "percentile[101,{1,2}]").what()}.find("[0, 100]")
+        != std::string::npos, "percentile diagnostics report the caller's units");
+    const auto mapDiagnostic = error::errorMessage(evalError(session, "map[at,{{1,2},{3}},1,{1}]"));
+    tests.expect(mapDiagnostic.find("zero-based index {1}") != std::string::npos
+        && mapDiagnostic.find("0..0") != std::string::npos, "map failures give the row and valid inner indices");
+    const auto tableDiagnostic = error::errorMessage(evalError(session, "table[at[{4,5},i],{i,2}]"));
+    tests.expect(tableDiagnostic.find("i=2") != std::string::npos
+        && tableDiagnostic.find("0..1") != std::string::npos, "table failures give the bound iterator and valid range");
+
+    // Aggregate functions prefer exact values.
     tests.expectEqual(eval(session, "sum[]"), std::string{"0"},
         "empty sum uses the additive identity");
     tests.expectEqual(eval(session, "prod[]"), std::string{"1"},
@@ -53,7 +100,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "min[x,3]"), std::string{"min[x, 3]"},
         "min stays symbolic when ordering cannot be proved");
 
-    // 有限の記号和と積は，tableと同じ保持引数の局所反復子の意味を共有する。
+    // Finite symbolic sums and products share table's held-argument local-iterator semantics.
     tests.expectEqual(eval(session, "fact[k]"), std::string{"k!"},
         "factorial holds a symbolic argument for hypergeometric summation");
     tests.expect(evalError(session, "fact[1/2]").type() == error::CalcErrorType::Type,
@@ -117,7 +164,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "aggregateIteratorShadow"), std::string{"99"},
         "sum restores the shadowed session definition");
 
-    // 厳密な列生成と，明示的な成分ごとの反復。
+    // Exact sequence generation and explicit componentwise iteration.
     tests.expectEqual(eval(session, "range[5]"), std::string{"{1, 2, 3, 4, 5}"},
         "range[n] constructs an exact inclusive integer sequence");
     tests.expectEqual(eval(session, "range[0,1,1/3]"), std::string{"{0, 1/3, 2/3, 1}"},
@@ -133,7 +180,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "map[mapSquare,{{1,2},{3}}]"),
         std::string{"{{2, 5}, {10}}"},
         "map preserves ragged brace structure while visiting scalar leaves");
-    // 階層mapと有限値列iteratorの合成を既存の葉mapと独立sessionで検査する。
+    // Check hierarchical map and finite-value iterator composition in sessions independent of the existing leaf-map tests.
     kernel::KernelSession collectionSession;
     tests.expectEqual(eval(collectionSession, "map[sum,{{1,2},{3,4}},1]"),
         std::string{"{3, 7}"}, "map selects matrix rows at level one");
@@ -262,7 +309,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "i"), std::string{"99"},
         "table unwinds its local iterator scope when the body throws");
 
-    // 共有する配列形状の層と，厳密なベクトル・行列の補助函数。
+    // Shared array-shape handling and exact vector/matrix helpers.
     tests.expectEqual(eval(session, "identity[2]"), std::string{"{{1, 0}, {0, 1}}"},
         "identity constructs an exact matrix");
     tests.expectEqual(eval(session, "zeros[2,3]"), std::string{"{{0, 0, 0}, {0, 0, 0}}"},
@@ -421,7 +468,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expect(evalError(session, "grad[x^2,{x,x}]").type() == error::CalcErrorType::Domain,
         "vector-calculus coordinate lists require distinct symbols");
 
-    // 安定な初等函数と基数函数は，保証付き評価まで明示的に保つ。
+    // Preserve stable elementary and cardinal functions explicitly through certified evaluation.
     tests.expectEqual(eval(session, "expm1[0]"), std::string{"0"},
         "expm1 has an exact zero value");
     tests.expectEqual(eval(session, "log1p[0]"), std::string{"0"},
@@ -498,7 +545,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
         std::string{"cases[{x == -1/log1p[y]} if log1p[y] != 0; {} if log1p[y] == 0] if y != -1"},
         "Solver receives log1p definedness from MathRegistry");
 
-    // 角度の移行と，一般化した後置構文。
+    // Angle migration and generalized postfix syntax.
     tests.expectEqual(eval(session, "sin[Pi/6]"), std::string{"1/2"},
         "Angle semantics: Radian is the session default");
     tests.expectEqual(eval(session, "sin[Pi/6 Rad]"), std::string{"1/2"},
@@ -597,7 +644,7 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
     tests.expect(session.builtinRegistry().isCallTo(verifiedMinimum,evaluation::BuiltinId::Min),
         "verified candidates never establish an order through nonrigorous bounds");
 
-    // リテラル，生成結果，保存結果で，密配列と一般の波括弧の同じ規約を共有する。
+    // Literal, generated, and saved results share the same dense-array and general-brace conventions.
     {
         kernel::KernelSession shapes;
         tests.expectEqual(eval(shapes, "{range[0],range[2]}"), std::string{"{{}, {1, 2}}"},
@@ -678,8 +725,8 @@ void runAggregateArrayElementaryTests(TestRunner& tests) {
             "higher derivatives terminate on constant containers without erasing their shape");
         tests.expectEqual(eval(shapes,"D[{range[1],range[2]},{x,0}]"),std::string{"{{1}, {1, 2}}"},
             "order zero does not differentiate a generated general brace");
-        // 階数4までの小さい形状を列挙する。往復変換と空配列の変換により，
-        // 長さ零の軸の全位置で公開の規約を確認する。
+        // Enumerate small shapes through rank 4. Round trips and empty-array transforms check the public contract
+        // at every possible position of a zero-length axis.
         for (std::size_t rank = 1; rank <= 4; ++rank) {
             std::size_t combinations = 1;
             for (std::size_t i = 0; i < rank; ++i) combinations *= 3;

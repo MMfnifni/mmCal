@@ -1,4 +1,4 @@
-// approximationの回帰テスト
+// Regression tests for approximation.
 #include "approximation_tests.hpp"
 
 #include "approximation/approximation_context.hpp"
@@ -58,7 +58,7 @@ void runApproximationTests(TestRunner& tests) {
         static_cast<void>(context.workingDecimalDigits());
     }, "ApproximationContext: detects working precision overflow");
 
-    // ここから先はfloat/double/<cmath>を一切使わないcertified trigonometryの試験。
+    // Certified trigonometry below uses no float, double, or <cmath> operations.
     const auto sin16 = approximation::approximateSin(RealNumber{BigInt{1}}, 16);
     tests.expectEqual(std::string{sin16.value.text()},
         std::string{"0.8414709848078965"},
@@ -69,7 +69,7 @@ void runApproximationTests(TestRunner& tests) {
         std::string{"0.8414709848078965066525023216302989996225630607983710656727517099919104043912396689486397435430526959"},
         "CertifiedTrig: sin(1) at 100 fractional digits");
 
-    // 100桁専用の固定反復ではないことを確認するため、半端な137桁でも検証する。
+    // Also test 137 digits to rule out iteration counts fixed specifically for 100 digits.
     const auto sin137 = approximation::approximateSin(RealNumber{BigInt{1}}, 137);
     tests.expectEqual(std::string{sin137.value.text()},
         std::string{"0.84147098480789650665250232163029899962256306079837106567275170999191040439123966894863974354305269585434903790792067429325911892099189888"},
@@ -87,7 +87,7 @@ void runApproximationTests(TestRunner& tests) {
         std::string{"1.5574077246549022305069748074583601730872507723815200383839466056988613971517272895550999652022429838"},
         "CertifiedTrig: tan(1) is certified from sin/cos enclosures");
 
-    // 小角のPi不要経路とその境界を，独立に丸めた10進値で確認する。
+    // Check the small-angle path that does not require Pi and its boundary against independently rounded decimals.
     const numeric::Rational half{BigInt{1}, BigInt{2}};
     const numeric::Rational minusThreeQuarters{BigInt{-3}, BigInt{4}};
     const numeric::Rational aboveThreeQuarters =
@@ -119,7 +119,28 @@ void runApproximationTests(TestRunner& tests) {
         "0.4794255386042030002732879352155713880818033679406006751886166131255350")),
         "CertifiedTrig: narrow input interval still encloses an independent sine probe");
 
-    // tan/cot の共有縮約は，独立に評価した各包含区間を変えない。
+    for (const auto& bounds : {
+            std::pair{numeric::Rational{BigInt{-20}}, numeric::Rational{BigInt{50}}},
+            std::pair{numeric::Rational{BigInt{54}, BigInt{10}}, numeric::Rational{BigInt{56}, BigInt{10}}},
+            std::pair{numeric::Rational{BigInt{-56}, BigInt{10}}, numeric::Rational{BigInt{-54}, BigInt{10}}}}) {
+        const auto input = approximation::RealInterval::fromRationalBounds(bounds.first, bounds.second, 160);
+        const auto [sine, cosine] = approximation::encloseSinCosRadianInterval(input, 128);
+        for (const auto& x : {bounds.first, (bounds.first + bounds.second) / numeric::Rational{BigInt{2}}, bounds.second}) {
+            const auto sinPoint = approximation::encloseSinRadian(x, 160).interval;
+            const auto cosPoint = approximation::encloseCosRadian(x, 160).interval;
+            tests.expect(sine.lower() <= sinPoint.lower() && sine.upper() >= sinPoint.upper(),
+                "CertifiedTrig: an interval crossing quadrants encloses certified sine samples");
+            tests.expect(cosine.lower() <= cosPoint.lower() && cosine.upper() >= cosPoint.upper(),
+                "CertifiedTrig: an interval crossing quadrants encloses certified cosine samples");
+        }
+        const auto separateSine = approximation::encloseSinRadianInterval(input, 128).interval;
+        const auto separateCosine = approximation::encloseCosRadianInterval(input, 128).interval;
+        tests.expect(sine.lower() == separateSine.lower() && sine.upper() == separateSine.upper()
+                && cosine.lower() == separateCosine.lower() && cosine.upper() == separateCosine.upper(),
+            "CertifiedTrig: shared and separate range certification agree across quadrants");
+    }
+
+    // Shared tan/cot reduction preserves the independently computed enclosures.
     for (const auto& input : {
             approximation::RealInterval::fromRational(half, 120),
             approximation::RealInterval::fromRational(numeric::Rational{BigInt{2}}, 120),
@@ -174,8 +195,8 @@ void runApproximationTests(TestRunner& tests) {
         std::string{"0.93675212753314478694"},
         "CertifiedTrig: huge raw radian preserves quadrant mapping");
 
-    // ComplexIntervalはRealIntervalを直交座標へ拡張したcertified complex domain。
-    // 実部・虚部それぞれが真値を含むことを、exact Rationalで直接検査する。
+    // ComplexInterval extends certified real intervals to Cartesian complex coordinates.
+    // Use exact Rational values to check that each component contains its true value.
     const auto realOne = approximation::RealInterval::fromRational(
         numeric::Rational{BigInt{1}}, 32);
     const auto realTwo = approximation::RealInterval::fromRational(
@@ -201,8 +222,8 @@ void runApproximationTests(TestRunner& tests) {
     tests.expect(approximation::ComplexInterval::fromReal(realOne).isProvablyReal(),
         "ComplexInterval: only exact zero imaginary interval proves a real value");
 
-    // CertifiedEvaluatorは再帰評価器なので、病的に深いASTをOSのstack overflowへ
-    // 到達させずunsupportedとして返す。Windows Debugの小さいstackでも安全に失敗する。
+    // CertifiedEvaluator rejects pathologically deep ASTs as unsupported before recursive evaluation can
+    // overflow the OS stack, including the smaller stack of a Windows Debug build.
     symbols::SymbolTable symbols;
     const auto builtins = evaluation::BuiltinRegistry::defaults(symbols);
     const auto mathematics = mathematics::MathRegistry::defaults(symbols, builtins);

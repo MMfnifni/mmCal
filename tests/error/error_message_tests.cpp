@@ -1,4 +1,4 @@
-// CalcErrorの表示文字列生成の回帰テスト
+// Regression tests for error message.
 #include "error_message_tests.hpp"
 
 #include "error/error_message.hpp"

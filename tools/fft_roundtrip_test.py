@@ -1,283 +1,107 @@
-from __future__ import annotations
+"""現行のrank-1 FFTを公開batch CLIで往復検査する。Python 3.8以降，外部依存なし。"""
 
 import argparse
 import math
+from pathlib import Path
 import random
+import re
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
-from pathlib import Path
-
-from matrix_validator import compare_arrays
 
 
-def write_real_random_matrix(filename: Path, rows: int, cols: int, seed: int = 1234) -> None:
+def generate_vector(kind, size, seed):
     rng = random.Random(seed)
-    with filename.open("w", encoding="utf-8") as f:
-        f.write("{")
-        for i in range(rows):
-            f.write("{")
-            for j in range(cols):
-                val = rng.uniform(-1.0, 1.0)
-                f.write(f"{val:.10f}")
-                if j != cols - 1:
-                    f.write(",")
-            f.write("}")
-            if i != rows - 1:
-                f.write(",")
-        f.write("}")
+    if kind == 'random':
+        return [complex(rng.uniform(-1, 1)) for _ in range(size)]
+    if kind == 'complex_random':
+        return [complex(rng.uniform(-1, 1), rng.uniform(-1, 1)) for _ in range(size)]
+    if kind == 'sin':
+        return [complex(math.sin(6 * math.pi * i / size)) for i in range(size)]
+    return [complex(i == size // 2) for i in range(size)]
 
 
-def write_sine_matrix(filename: Path, rows: int, cols: int, freq_x: int = 3, freq_y: int = 5) -> None:
-    with filename.open("w", encoding="utf-8") as f:
-        f.write("{")
-        for i in range(rows):
-            f.write("{")
-            for j in range(cols):
-                x = math.sin(2.0 * math.pi * freq_x * i / rows)
-                y = math.sin(2.0 * math.pi * freq_y * j / cols)
-                val = x + y
-                f.write(f"{val:.10f}")
-                if j != cols - 1:
-                    f.write(",")
-            f.write("}")
-            if i != rows - 1:
-                f.write(",")
-        f.write("}")
+def exact_literal(value):
+    # The generated corpus has ten decimal places; encode those values as exact rationals.
+    # N later supplies the input information explicitly instead of relying on decimal literal precision.
+    def part(number):
+        return '{}/10000000000'.format(int(round(number * 10000000000)))
+    if value.imag == 0:
+        return part(value.real)
+    return '{}+({})*I'.format(part(value.real), part(value.imag))
 
 
-def write_impulse_matrix(
-    filename: Path,
-    rows: int,
-    cols: int,
-    impulse_row: int | None = None,
-    impulse_col: int | None = None,
-    amplitude: float = 1.0,
-) -> None:
-    if impulse_row is None:
-        impulse_row = rows // 2
-    if impulse_col is None:
-        impulse_col = cols // 2
-
-    with filename.open("w", encoding="utf-8") as f:
-        f.write("{")
-        for i in range(rows):
-            f.write("{")
-            for j in range(cols):
-                val = amplitude if (i == impulse_row and j == impulse_col) else 0.0
-                f.write(f"{val:.10f}")
-                if j != cols - 1:
-                    f.write(",")
-            f.write("}")
-            if i != rows - 1:
-                f.write(",")
-        f.write("}")
-
-def write_complex_random_matrix(filename: Path, rows: int, cols: int, seed: int = 1234) -> None:
-    rng = random.Random(seed)
-
-    with filename.open("w", encoding="utf-8") as f:
-        f.write("{")
-
-        for i in range(rows):
-            f.write("{")
-            for j in range(cols):
-                re = rng.uniform(-1.0, 1.0)
-                im = rng.uniform(-1.0, 1.0)
-
-                if abs(im) < 1e-15:
-                    s = f"{re:.10f}"
-                elif im >= 0:
-                    s = f"{re:.10f}+{im:.10f}I"
-                else:
-                    s = f"{re:.10f}{im:.10f}I"
-
-                f.write(s)
-
-                if j != cols - 1:
-                    f.write(",")
-            f.write("}")
-            if i != rows - 1:
-                f.write(",")
-
-        f.write("}")
-
-def make_mmcalc_batch_script(input_path: Path, output_path: Path) -> str:
-    in_s = str(input_path).replace("\\", "\\\\")
-    out_s = str(output_path).replace("\\", "\\\\")
-    return "\n".join([
-        f'fileout(ifft(fft(filein("{in_s}"))), "{out_s}")',
-        "Exit[]",
-        "",
-    ])
+def parse_vector(text, size):
+    text = text.strip()
+    if not (text.startswith('{') and text.endswith('}')) or '{' in text[1:-1] or '}' in text[1:-1]:
+        raise ValueError('Expected one evaluated rank-1 array')
+    values = [complex(re.sub(r'\s+', '', token).replace('I', 'j')) for token in text[1:-1].split(',')]
+    if len(values) != size or any(not (math.isfinite(v.real) and math.isfinite(v.imag)) for v in values):
+        raise ValueError('FFT output has the wrong length or a nonfinite element')
+    return values
 
 
-def run_mmcalc(exe: Path, script_text: str, timeout_sec: int = 3600) -> tuple[subprocess.CompletedProcess[str], float]:
-    start = time.perf_counter()
-    proc = subprocess.run(
-        [str(exe), "--batch"],
-        input=script_text,
-        text=True,
-        capture_output=True,
-        timeout=timeout_sec,
-        check=False,
-    )
-    elapsed = time.perf_counter() - start
-    return proc, elapsed
-
-
-def judge(
-    result: dict[str, float],
-    max_abs: float,
-    mean_abs: float,
-    max_rel: float,
-    energy_rel: float,
-) -> tuple[bool, list[str]]:
-    reasons: list[str] = []
-
-    if result["max_err"] > max_abs:
-        reasons.append(f"max_err {result['max_err']} > {max_abs}")
-    if result["mean_err"] > mean_abs:
-        reasons.append(f"mean_err {result['mean_err']} > {mean_abs}")
-    if result["max_rel_err"] > max_rel:
-        reasons.append(f"max_rel_err {result['max_rel_err']} > {max_rel}")
-    if result["energy_rel_err"] > energy_rel:
-        reasons.append(f"energy_rel_err {result['energy_rel_err']} > {energy_rel}")
-
-    return (len(reasons) == 0, reasons)
-
-
-def print_timing_summary(label: str, values: list[float]) -> None:
-    if not values:
-        return
-    print(f"{label}:")
-    print(f"  min : {min(values):.6f} s")
-    print(f"  mean: {statistics.mean(values):.6f} s")
-    print(f"  max : {max(values):.6f} s")
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", default="../build/x64/Release/mmCal_x64.exe",
-                        help="Path to mmCalculator executable")
-    parser.add_argument("--size", type=int, default=512)
-    parser.add_argument("--kind", choices=["random", "sin", "impulse", "complex_random"], default="random")
-    parser.add_argument("--seed", type=int, default=1234)
-    parser.add_argument("--max-abs", type=float, default=1e-11)
-    parser.add_argument("--mean-abs", type=float, default=1e-13)
-    parser.add_argument("--max-rel", type=float, default=1e-7)
-    parser.add_argument("--energy-rel", type=float, default=1e-15)
-    parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--timeout", type=int, default=3600)
-    parser.add_argument("--keep-files", action="store_true")
-    args = parser.parse_args()
-
-    exe = Path(args.exe).resolve()
-    if not exe.exists():
-        print(f"ERROR: executable not found: {exe}", file=sys.stderr)
-        return 2
-
-    total_start = time.perf_counter()
-
-    if args.keep_files:
-        tmp = Path.cwd() / f"fft_rt_{args.kind}_{args.size}"
-        tmp.mkdir(parents=True, exist_ok=True)
-        temp_ctx = None
-    else:
-        temp_ctx = tempfile.TemporaryDirectory(prefix="mmcalc_fft_")
-        tmp = Path(temp_ctx.name)
-
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--exe', required=True, help='path to the mmCal executable')
+    parser.add_argument('--size', type=int, default=512, help='vector length')
+    parser.add_argument('--kind', choices=['random', 'sin', 'impulse', 'complex_random'], default='random')
+    parser.add_argument('--seed', type=int, default=1234)
+    parser.add_argument('--max-abs', type=float, default=1e-11)
+    parser.add_argument('--mean-abs', type=float, default=1e-13)
+    parser.add_argument('--max-rel', type=float, default=1e-7)
+    parser.add_argument('--energy-rel', type=float, default=1e-15)
+    parser.add_argument('--repeat', type=int, default=1)
+    parser.add_argument('--timeout', type=float, default=3600)
+    parser.add_argument('--keep-files', action='store_true')
+    args = parser.parse_args(argv)
+    if args.size < 1 or args.repeat < 1 or args.timeout <= 0 or not math.isfinite(args.timeout):
+        parser.error('size, repeat and timeout must be positive and finite')
+    if any(not math.isfinite(v) or v < 0 for v in (args.max_abs, args.mean_abs, args.max_rel, args.energy_rel)):
+        parser.error('error thresholds must be nonnegative and finite')
+    exe = Path(args.exe).expanduser().resolve()
+    if not exe.is_file():
+        parser.error('executable not found: {}'.format(exe))
+    generated = generate_vector(args.kind, args.size, args.seed)
+    expected = [complex(round(v.real, 10), round(v.imag, 10)) for v in generated]
+    source = '{' + ','.join(exact_literal(v) for v in expected) + '}'
+    script = 'N[ifft[fft[N[' + source + ',30]]],16]\n'
+    elapsed = []
     try:
-        input_path = tmp / f"fft_{args.kind}_{args.size}.txt"
-        output_path = tmp / f"out_{args.kind}_{args.size}.txt"
-
-        gen_start = time.perf_counter()
-        if args.kind == "random":
-            write_real_random_matrix(input_path, args.size, args.size, seed=args.seed)
-        elif args.kind == "sin":
-            write_sine_matrix(input_path, args.size, args.size)
-        elif args.kind == "impulse":
-            write_impulse_matrix(input_path, args.size, args.size)
-        else:
-            write_complex_random_matrix(input_path, args.size, args.size)
-        gen_elapsed = time.perf_counter() - gen_start
-
-        print("===================================")
-        print("FFT Round-trip Test - mmKreutzef")
-        print("===================================")
-        print(f"Executable : {exe}")
-        print(f"Input kind : {args.kind}")
-        print(f"Matrix size: {args.size} x {args.size}")
-        print(f"Input file : {input_path}")
-        print(f"Output file: {output_path}")
-        print(f"Generate time: {gen_elapsed:.6f} s")
-        print("-----------------------------------")
-
-        script = make_mmcalc_batch_script(input_path, output_path)
-
-        mmcalc_times: list[float] = []
-        for i in range(args.repeat):
-            if output_path.exists():
-                output_path.unlink()
-
-            proc, elapsed = run_mmcalc(exe, script, timeout_sec=args.timeout)
-            mmcalc_times.append(elapsed)
-
-            print(f"Run {i + 1}/{args.repeat}: mmCalc fft->ifft elapsed = {elapsed:.6f} s")
-
-            if proc.returncode != 0:
-                print("mmCalculator process failed", file=sys.stderr)
-                print("--- stdout ---")
-                print(proc.stdout)
-                print("--- stderr ---", file=sys.stderr)
-                print(proc.stderr, file=sys.stderr)
-                return 3
-
-            if not output_path.exists():
-                print("ERROR: output file was not created", file=sys.stderr)
-                print("--- stdout ---")
-                print(proc.stdout)
-                print("--- stderr ---", file=sys.stderr)
-                print(proc.stderr, file=sys.stderr)
-                return 4
-
-        print("-----------------------------------")
-        print_timing_summary("mmCalc execution time", mmcalc_times)
-        print("-----------------------------------")
-
-        compare_start = time.perf_counter()
-        result = compare_arrays(str(input_path), str(output_path))
-        compare_elapsed = time.perf_counter() - compare_start
-
-        ok, reasons = judge(
-            result,
-            max_abs=args.max_abs,
-            mean_abs=args.mean_abs,
-            max_rel=args.max_rel,
-            energy_rel=args.energy_rel,
-        )
-
-        print("-----------------------------------")
-        print(f"Validator elapsed: {compare_elapsed:.6f} s")
-        total_elapsed = time.perf_counter() - total_start
-        print(f"Total harness time: {total_elapsed:.6f} s")
-        print("===================================")
-
-        if ok:
-            print(f"[PASS] FFT round-trip ({args.kind}, {args.size}x{args.size})")
-            return 0
-
-        print(f"[FAIL] FFT round-trip ({args.kind}, {args.size}x{args.size})")
-        for reason in reasons:
-            print(" -", reason)
-        return 1
-
-    finally:
-        if temp_ctx is not None:
-            temp_ctx.cleanup()
+        for run in range(args.repeat):
+            started = time.perf_counter()
+            process = subprocess.run([str(exe), '--batch'], input=script, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, encoding='utf-8', errors='replace', timeout=args.timeout)
+            elapsed.append(time.perf_counter() - started)
+            if process.returncode:
+                print(process.stderr.strip(), file=sys.stderr)
+                return 2
+            actual = parse_vector(process.stdout, args.size)
+            errors = [abs(a - b) for a, b in zip(actual, expected)]
+            relative = [error / max(abs(value), 1e-15) for error, value in zip(errors, expected)]
+            energy_a = sum(abs(v) ** 2 for v in actual)
+            energy_e = sum(abs(v) ** 2 for v in expected)
+            energy_error = abs(energy_a - energy_e) / max(energy_e, 1e-15)
+            passed = max(errors) <= args.max_abs and statistics.mean(errors) <= args.mean_abs \
+                and max(relative) <= args.max_rel and energy_error <= args.energy_rel
+            print('[{}] FFT round trip: {} length={} run={}/{} max_abs={:.3e} mean_abs={:.3e} '
+                  'max_rel={:.3e} energy_rel={:.3e} seconds={:.6f}'.format(
+                      'PASS' if passed else 'FAIL', args.kind, args.size, run + 1, args.repeat,
+                      max(errors), statistics.mean(errors), max(relative), energy_error, elapsed[-1]))
+            if args.keep_files:
+                destination = Path('test_results/fft_{}_{}'.format(args.kind, args.size))
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / 'input.txt').write_text(source + '\n', encoding='utf-8')
+                (destination / 'output.txt').write_text(process.stdout, encoding='utf-8')
+            if not passed:
+                return 1
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        print('FFT runner error: {}'.format(error), file=sys.stderr)
+        return 2
+    print('median seconds: {:.6f}'.format(statistics.median(elapsed)))
+    return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == '__main__':
+    sys.exit(main())

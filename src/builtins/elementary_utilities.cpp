@@ -3,6 +3,8 @@
 #include "builtin_helpers.hpp"
 
 #include "builtins/names.hpp"
+#include "builtins/comparison.hpp"
+#include "mathematics/value_facts.hpp"
 #include "approximation/expression_interval.hpp"
 #include "error/error_message.hpp"
 #include "mathematics/exact_roots.hpp"
@@ -142,14 +144,31 @@ Expr evaluateClamp(
         return arguments[0];
     }
 
-    const Expr expression = Expr::call(registry.symbol(BuiltinId::Min), {
-        Expr::call(registry.symbol(BuiltinId::Max), {arguments[0], arguments[1]}),
-        arguments[2]});
+    for (const Expr& argument : arguments) {
+        if (mathematics::inferValueFacts(argument, registry, mathematics).provablyNonReal)
+            error::throwCalcError(error::CalcErrorType::Type, "clamp requires real arguments");
+    }
+    const Expr& x = arguments[0];
+    const Expr& lo = arguments[1];
+    const Expr& hi = arguments[2];
+    const auto lessEqual = [&](const Expr& a, const Expr& b) {
+        return proveNumericComparison(BuiltinId::LessEqual, a, b, registry, mathematics, angles);
+    };
+    const bool sameExactBounds = lo == hi && !approximation::inferredApproximationContext(arguments.subspan(1))
+        && mathematics::inferValueFacts(lo, registry, mathematics).isProvablyReal();
+    const auto ordered = sameExactBounds ? std::optional<bool>{true} : lessEqual(lo, hi);
+    if (ordered == false)
+        error::throwCalcError(error::CalcErrorType::Domain, "clamp requires lower bound <= upper bound");
+    if (ordered == true) {
+        if (lessEqual(x, lo) == true) return lo;
+        if (lessEqual(hi, x) == true) return hi;
+        if (lessEqual(lo, x) == true && lessEqual(x, hi) == true) return x;
+    }
+    const Expr expression = Expr::call(registry.symbol(BuiltinId::Clamp), {x, lo, hi});
     if (const auto approximate = approximation::evaluateApproximateExpression(
             expression, registry, mathematics, angles))
         return *approximate;
-    return Expr::call(registry.symbol(BuiltinId::Clamp),
-        {arguments[0], arguments[1], arguments[2]});
+    return expression;
 }
 
 Expr evaluateProj(

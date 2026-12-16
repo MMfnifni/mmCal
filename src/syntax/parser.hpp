@@ -44,6 +44,12 @@ private:
     ParseBudget* budget_ = nullptr;
     std::size_t index_ = 0;
     bool casesIfDelimiter_ = false;
+    bool branchDelimiters_ = false;
+    [[nodiscard]] bool wordAt(std::size_t offset, std::string_view word) const noexcept;
+    [[nodiscard]] bool domainAt(std::size_t offset) const noexcept;
+    [[nodiscard]] bool multiplicityAhead() const noexcept;
+    [[nodiscard]] bool conditionAhead() const noexcept;
+    [[nodiscard]] SyntaxNodePtr parseConjunction();
 
     [[nodiscard]] const Token& current() const noexcept;
     [[nodiscard]] const Token& previous() const noexcept;

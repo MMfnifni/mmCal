@@ -1,4 +1,4 @@
-// 構文解析の回帰テスト
+// Regression tests for parser.
 #include "parser_tests.hpp"
 
 #include "error/error_message.hpp"
@@ -199,11 +199,23 @@ void runParserTests(TestRunner& tests) {
         [] { static_cast<void>(parse("f(x) := x")); },
         "parser rejects parenthesized function definition syntax");
     tests.expect(
-        std::holds_alternative<syntax::UnitAppliedSyntax>(parse("(30)rad").root().data),
+        std::holds_alternative<syntax::UnitAppliedSyntax>(parse("(30)Rad").root().data),
         "parser accepts an angle-unit suffix on a grouped expression");
     tests.expect(
         std::holds_alternative<syntax::UnitAppliedSyntax>(parse("Pi/6 Rad").root().data),
         "parser applies a unit suffix to the complete preceding term");
+
+    for (const std::string_view name : {"m", "mm", "cm", "inch", "deg", "rad", "grad"}) {
+        const auto tree = parse("2" + std::string{name} + "^2");
+        const auto* multiply = std::get_if<syntax::BinarySyntax>(&tree.root().data);
+        const auto* power = multiply
+            ? std::get_if<syntax::BinarySyntax>(&multiply->right->data)
+            : nullptr;
+        tests.expect(
+            multiply && multiply->operation == syntax::BinaryOperator::ImplicitMultiply
+                && power && power->operation == syntax::BinaryOperator::Power,
+            "parser treats retired unit suffixes as symbol powers under implicit multiplication");
+    }
 
     {
         syntax::ParseLimits limits;
@@ -258,7 +270,7 @@ void runParserTests(TestRunner& tests) {
             "parser enforces its nesting budget with a source-spanned error");
     }
 
-    // 旧実装がC++再帰で落ち得た形を，十分大きい動的corpusとして固定する。
+    // Use a sufficiently large dynamic corpus to preserve shapes that could overflow the former C++ recursive implementation.
     const auto expectHostileResourceLimit = [&](std::string input, std::string_view name) {
         tests.expect(
             parseError(std::move(input)).type() == error::CalcErrorType::ResourceLimit,

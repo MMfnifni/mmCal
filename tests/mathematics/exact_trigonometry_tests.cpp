@@ -1,4 +1,4 @@
-// 三角函数のexact特殊値の回帰テスト
+// Regression tests for exact trigonometry.
 #include "exact_trigonometry_tests.hpp"
 
 #include "builtins/names.hpp"

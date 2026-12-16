@@ -2,6 +2,7 @@
 #include "evaluator.hpp"
 
 #include "expression/array_utils.hpp"
+#include "formatting/expr_formatter.hpp"
 
 #include "approximation/approximation_context.hpp"
 #include "approximation/certification_error.hpp"
@@ -11,6 +12,8 @@
 #include "builtins/iteration.hpp"
 #include "error/error_message.hpp"
 #include "evaluation/iterator_spec.hpp"
+#include "evaluation/binder_scope.hpp"
+#include "mathematics/exact_trigonometry.hpp"
 #include "numeric/complex_decimal_approximation.hpp"
 #include "numeric/decimal_approximation.hpp"
 #include "numeric/approximation_quality.hpp"
@@ -38,6 +41,28 @@
 
 namespace mmcal::evaluation {
 namespace {
+
+std::optional<mathematics::AngleUnit> requestedPlotAngle(
+    const expression::CallExpr& call, BuiltinId id, const BuiltinRegistry& builtins) {
+    if (id != BuiltinId::Plot && id != BuiltinId::ParametricPlot && id != BuiltinId::ListPlot)
+        return std::nullopt;
+    if (call.plotAngleUnit) return call.plotAngleUnit;
+    std::optional<mathematics::AngleUnit> requested;
+    for (std::size_t i = id == BuiltinId::ListPlot ? 1 : 2; i < call.arguments.size(); ++i) {
+        const auto& option = call.arguments[i];
+        if (!builtins.isCallTo(option, BuiltinId::Rule)) continue;
+        const auto& rule = option.asCall().arguments;
+        if (rule.size() != 2 || !rule[0].isSymbol() || rule[0].asSymbol().view() != "AngleUnit")
+            continue;
+        if (requested)
+            error::throwCalcError(error::CalcErrorType::Domain, "Duplicate option 'AngleUnit'");
+        if (rule[1].isSymbol())
+            requested = mathematics::AngleSemantics::parseUnit(rule[1].asSymbol().view());
+        if (!requested)
+            error::throwCalcError(error::CalcErrorType::Type, "AngleUnit expects Rad, Deg or Grad");
+    }
+    return requested;
+}
 
 struct EvaluateTask final {
     expression::Expr expression;
@@ -93,13 +118,47 @@ struct EnterUserFunctionTask final {
 };
 
 struct FinishUserFunctionTask final {};
+struct RestoreBinderNamesTask final {
+    std::vector<std::pair<expression::Symbol, expression::Symbol>> renamings;
+    std::optional<source::SourceReference> origin;
+};
+struct FinishInputReplayTask final {};
+
+struct EvaluateAtSelectorsTask final {
+    expression::Expr expression;
+    const expression::OriginMap* origins;
+    std::size_t depth;
+};
 
 struct BeginLocalScopeTask final {
     expression::Symbol symbol;
     expression::Expr value;
+    EvaluateTask body;
+    std::optional<source::SourceReference> origin;
+    std::size_t index;
 };
 
-struct EndLocalScopeTask final {};
+struct EndLocalScopeTask final {
+    expression::Symbol symbol;
+    expression::Expr value;
+    std::optional<source::SourceReference> origin;
+    std::size_t index;
+};
+
+struct MapEntryTask final {
+    EvaluateTask call;
+    std::vector<std::size_t> path;
+    std::optional<source::SourceReference> origin;
+};
+
+struct FinishTableSequenceTask final {
+    std::shared_ptr<const expression::OriginMap> origins;
+};
+
+struct EndMapEntryTask final {
+    std::vector<std::size_t> path;
+    std::optional<source::SourceReference> origin;
+};
 
 struct BuildTableTask final {
     std::size_t elementCount = 0;
@@ -129,6 +188,12 @@ using EvaluationTask = std::variant<
     CasesConditionTask,
     EnterUserFunctionTask,
     FinishUserFunctionTask,
+    RestoreBinderNamesTask,
+    FinishInputReplayTask,
+    EvaluateAtSelectorsTask,
+    MapEntryTask,
+    EndMapEntryTask,
+    FinishTableSequenceTask,
     BeginLocalScopeTask,
     EndLocalScopeTask,
     BuildTableTask,
@@ -312,11 +377,13 @@ void scheduleTableIteratorSpecArgument(
     return expression::Expr::call(registry.symbol(BuiltinId::Sum), {std::move(table)});
 }
 
-[[nodiscard]] expression::Expr mapCalls(
+void scheduleMapCalls(std::vector<EvaluationTask>& tasks,
     const expression::Expr& value, const expression::Symbol& function,
     std::span<const expression::Expr> extraArguments,
-    std::optional<std::size_t> level, std::size_t depth,
-    std::size_t evaluationDepth) {
+    std::optional<std::size_t> level, std::vector<std::size_t>& path,
+    std::size_t evaluationDepth, const expression::OriginMap* origins,
+    const std::optional<source::SourceReference>& origin) {
+    const auto depth = path.size();
     if (auto* budget = currentEvaluationBudget())
         budget->checkDepth(evaluationDepth + depth + 1);
     consumeEvaluationBudget(EvaluationResource::EvaluationStep);
@@ -325,22 +392,35 @@ void scheduleTableIteratorSpecArgument(
         consumeEvaluationBudget(EvaluationResource::GeneratedNode, 2 + extraArguments.size());
         std::vector<expression::Expr> arguments{value};
         arguments.insert(arguments.end(), extraArguments.begin(), extraArguments.end());
-        return expression::Expr::call(function, std::move(arguments));
+        tasks.emplace_back(MapEntryTask{
+            {expression::Expr::call(function, std::move(arguments)), origins, evaluationDepth + depth + 1},
+            path, origin});
+        return;
     }
-    if (!container)
-        return value; // 指定levelまで届かない短いragged枝は変更しない。
+    if (!container) {
+        tasks.emplace_back(PushResultTask{value});
+        return;
+    } // 指定levelまで届かない短いragged枝は変更しない。
     if (value.isArray() && value.asArray().empty()) {
         // 空配列にはスカラーの末端成分がない。選択可能な行やブロックは最初の零次元の軸までに限られ，
         // それ以外では後続の形状を保つ。
         const auto& shape = value.asArray().shape;
         const auto zeroAxis = static_cast<std::size_t>(std::find(shape.begin(), shape.end(), 0) - shape.begin());
-        if (!level || (*level > depth && *level - depth > zeroAxis)) return value;
+        if (!level || (*level > depth && *level - depth > zeroAxis)) {
+            tasks.emplace_back(PushResultTask{value});
+            return;
+        }
     }
     auto children = expression::braceChildren(value);
-    for (auto& child : children)
-        child = mapCalls(child, function, extraArguments, level, depth + 1, evaluationDepth);
+    tasks.emplace_back(BuildTableTask{children.size()});
+    path.push_back(0);
+    for (std::size_t i = children.size(); i-- > 0;) {
+        path.back() = i;
+        scheduleMapCalls(tasks, children[i], function, extraArguments, level, path,
+            evaluationDepth, origins, origin);
+    }
+    path.pop_back();
     // 各適用結果のrank/shapeが異なっても，評価後の一般braceとして保持する。
-    return expression::Expr::list(std::move(children));
 }
 
 [[nodiscard]] std::vector<expression::Expr> takeResults(
@@ -661,16 +741,90 @@ bool Evaluator::isMaterializationProtected(
     return false;
 }
 
+std::optional<Evaluator::PreparedBinder> Evaluator::prepareUserFunctionBinder(
+    const expression::Expr& source, BuiltinId id) const {
+    if (activeUserFunctions_.empty())
+        return std::nullopt;
+    const auto& call = source.asCall();
+    const auto scope = detail::binderScope(call, id, registry_);
+    if (scope.declarations.empty())
+        return std::nullopt;
+    PreparedBinder prepared{source, {}};
+    for (const auto& position : scope.declarations) {
+        const auto& variable = position.variable;
+        const auto alreadyRenamed = std::any_of(
+            prepared.names.begin(), prepared.names.end(),
+            [&](const auto& pair) { return pair.first.sameIdentity(variable); });
+        if (alreadyRenamed || symbolRegistry_.isProtected(variable))
+            continue;
+        bool captures = false;
+        for (const auto& frame : activeUserFunctions_) {
+            for (const auto& parameter : frame.definition->parameters) {
+                const auto* value = environment_.find(parameter);
+                if (!value || isMaterializationProtected(parameter)
+                    || std::any_of(scope.declarations.begin(), scope.declarations.end(),
+                        [&](const auto& slot) { return slot.variable.sameIdentity(parameter); }))
+                    continue;
+                if (std::any_of(scope.bodies.begin(), scope.bodies.end(),
+                        [&](std::size_t i) { return detail::mentionsSymbol(call.arguments[i], parameter); })
+                    && detail::mentionsSymbol(*value, variable)) {
+                    captures = true;
+                    break;
+                }
+            }
+            if (captures)
+                break;
+        }
+        if (!captures)
+            continue;
+        expression::Symbol fresh;
+        for (std::size_t i = 1; ; ++i) {
+            fresh = symbolRegistry_.internLocalVariable(variable.name() + "Local" + std::to_string(i));
+            if (environment_.contains(fresh)
+                || detail::mentionsSymbol(prepared.expression, fresh, &environment_, userFunctions_))
+                continue;
+            const bool used = std::any_of(activeUserFunctions_.begin(), activeUserFunctions_.end(),
+                [&](const auto& frame) {
+                    return std::any_of(frame.call.arguments.begin(), frame.call.arguments.end(),
+                        [&](const auto& value) { return detail::mentionsSymbol(value, fresh); });
+                });
+            if (!used)
+                break;
+        }
+        auto args = prepared.expression.asCall().arguments;
+        detail::renameBinder(args, scope, variable, fresh);
+        prepared.expression = expression::Expr::rebuildCall(call, std::move(args));
+        prepared.names.emplace_back(variable, fresh);
+    }
+    if (prepared.names.empty())
+        return std::nullopt;
+    return prepared;
+}
+
+void Evaluator::restoreUserFunctionBinderNames(
+    expression::Expr& value, std::span<const BinderName> names) const {
+    for (const auto& [original, fresh] : names) {
+        if (!detail::mentionsSymbol(value, fresh))
+            continue;
+        value = detail::restoreBinderVariable(value, fresh, original, registry_);
+        simplification::SimplificationContext context{registry_, mathematics_, angleSemantics_};
+        context.predefinedSymbols = &symbolRegistry_;
+        value = simplification::Simplifier{}.simplify(value, context);
+    }
+}
+
 expression::Expr Evaluator::evaluateMachine(
     const expression::Expr& expression,
     const expression::OriginMap* origins,
-    const EvaluationContext* context) {
+    const EvaluationContext* context,
+    const mathematics::AngleSemantics* plotAngles) {
     const std::size_t initialLocalDepth = environment_.localDepth();
     EvaluationBudgetScope budgetScope{context ? context->budget : nullptr};
     const EvaluationContext* previousContext = context_;
     const expression::OriginMap* previousOrigins = origins_;
     const std::size_t previousResolvingSize = resolvingSymbols_.size();
     const std::size_t previousFunctionSize = activeUserFunctions_.size();
+    const std::size_t previousReplayDepth = replayedInputs_.size();
     const std::size_t previousApproximationSize = approximationContexts_.size();
     const std::size_t previousDepth = activeEvaluationDepth_;
     context_ = context;
@@ -682,11 +836,16 @@ expression::Expr Evaluator::evaluateMachine(
     results.reserve(64);
     tasks.emplace_back(EvaluateTask{expression, origins, previousDepth + 1});
 
+    const auto previousAngles = angleSemantics_;
+    if (plotAngles)
+        angleSemantics_ = std::cref(*plotAngles);
     auto cleanup = [&] {
+        angleSemantics_ = previousAngles;
         while (environment_.localDepth() > initialLocalDepth)
             environment_.popScope();
         resolvingSymbols_.resize(previousResolvingSize);
         activeUserFunctions_.resize(previousFunctionSize);
+        replayedInputs_.resize(previousReplayDepth);
         approximationContexts_.resize(previousApproximationSize);
         activeEvaluationDepth_ = previousDepth;
         origins_ = previousOrigins;
@@ -802,6 +961,23 @@ expression::Expr Evaluator::evaluateMachine(
                                         error::CalcErrorType::Type,
                                         arityMessage(*definition));
 
+                                const auto plotAngle = requestedPlotAngle(call, definition->id, registry_);
+                                if (plotAngle && *plotAngle != angleSemantics_.get().defaultUnit()) {
+                                    // Evaluate constants, iterator bounds and options in the same
+                                    // angle unit that will later be used for sampling the curve.
+                                    const mathematics::AngleSemantics captured{*plotAngle};
+                                    results.push_back(evaluateMachine(current.expression, current.origins, context_, &captured));
+                                    return;
+                                }
+
+                                if (auto prepared = prepareUserFunctionBinder(current.expression, definition->id)) {
+                                    tasks.emplace_back(RestoreBinderNamesTask{
+                                        std::move(prepared->names), findOrigin({&current.expression, current.origins})});
+                                    tasks.emplace_back(EvaluateTask{
+                                        std::move(prepared->expression), current.origins, current.depth});
+                                    return;
+                                }
+
                                 // リテラルRootからなる実代数式は，同一体の座標で最後まで計算する。
                                 // 入力が対象外なら従来の逐次評価へ戻る。
                                 if (current.depth == 1
@@ -897,6 +1073,14 @@ expression::Expr Evaluator::evaluateMachine(
                                     current.depth
                                 });
 
+                                if (definition->id == BuiltinId::ArrayGet
+                                    && call.arguments.size() <= 3 && call.arguments.back().isSymbol()) {
+                                    tasks.emplace_back(EvaluateAtSelectorsTask{
+                                        current.expression, current.origins, current.depth + 1});
+                                    tasks.emplace_back(EvaluateTask{
+                                        call.arguments.front(), current.origins, current.depth + 1});
+                                    return;
+                                }
                                 for (std::size_t index = call.arguments.size(); index-- > 0;) {
                                     // 追加引数は適用先のHold規則で評価する。特にD/solveの
                                     // 制御変数をmap自身がsession値へ変換してはならない。
@@ -980,15 +1164,30 @@ expression::Expr Evaluator::evaluateMachine(
                                         userFunctionArityMessage(*userFunctions_, call.head, call.arguments.size()));
                             }
 
-                            error::throwCalcError(
-                                error::CalcErrorType::Name,
-                                "Unknown function: " + call.head.name());
+                            std::string message = "Unknown function: " + call.head.name();
+                            if (const auto suggestion = registry_.suggestSpelling(call.head.view());
+                                !suggestion.empty())
+                                message += ". Did you mean '" + suggestion + "'?";
+                            error::throwCalcError(error::CalcErrorType::Name, std::move(message));
                         }
                         }
 
                         error::throwCalcError(
                             error::CalcErrorType::Internal,
                             "Unknown expression kind");
+                    },
+                    [&](const EvaluateAtSelectorsTask& current) {
+                        const auto& args = current.expression.asCall().arguments;
+                        bool holdLast = false;
+                        if (results.back().isSolutionSet()) {
+                            const auto& variables = results.back().asSolutionSet().variables();
+                            holdLast = args.size() == 3 || std::any_of(variables.begin(), variables.end(),
+                                [&](const auto& v) { return v.symbol.sameIdentity(args.back().asSymbol()); });
+                        }
+                        for (std::size_t i = args.size(); i-- > 1;) {
+                            if (holdLast && i + 1 == args.size()) tasks.emplace_back(PushResultTask{args[i]});
+                            else tasks.emplace_back(EvaluateTask{args[i], current.origins, current.depth});
+                        }
                     },
                     [&](const PushResultTask& current) {
                         results.push_back(current.expression);
@@ -1020,6 +1219,15 @@ expression::Expr Evaluator::evaluateMachine(
                         const expression::CallExpr& call = current.expression.asCall();
                         std::vector<expression::Expr> arguments = takeResults(results, call.arguments.size());
 
+                        if (current.definition->id == BuiltinId::InputHistory) {
+                            const auto number = inputHistoryNumber(arguments.front());
+                            const auto& input = *context_->inputs[number - 1];
+                            consumeGeneratedExpression(input);
+                            replayedInputs_.push_back(number);
+                            tasks.emplace_back(FinishInputReplayTask{});
+                            tasks.emplace_back(EvaluateTask{input, nullptr, current.depth + 1});
+                            return;
+                        }
                         if (current.definition->id == BuiltinId::Map) {
                             if (!arguments[0].isSymbol())
                                 error::throwCalcError(
@@ -1061,11 +1269,9 @@ expression::Expr Evaluator::evaluateMachine(
                                     }
                                 }
                             }
-                            expression::Expr mapped = mapCalls(
-                                arguments[1], arguments[0].asSymbol(), extraArguments,
-                                level, 0, current.depth);
-                            tasks.emplace_back(EvaluateTask{
-                                std::move(mapped), current.origins, current.depth + 1});
+                            std::vector<std::size_t> path;
+                            scheduleMapCalls(tasks, arguments[1], arguments[0].asSymbol(), extraArguments,
+                                level, path, current.depth, current.origins, findOrigin(source));
                             return;
                         }
 
@@ -1186,10 +1392,16 @@ expression::Expr Evaluator::evaluateMachine(
                             // scope・range・budget semanticsを二重実装しない。
                             if (const auto sequence = tableIteratorSequence(arguments[1])) {
                                 expression::Expr nested = arguments[0];
-                                for (auto iterator = sequence->rbegin(); iterator != sequence->rend(); ++iterator)
+                                const auto origin = findOrigin(source);
+                                auto sequenceOrigins = origin
+                                    ? std::make_shared<expression::OriginMap>(*current.origins) : nullptr;
+                                for (auto iterator = sequence->rbegin(); iterator != sequence->rend(); ++iterator) {
                                     nested = expression::Expr::call(call.head, {std::move(nested), *iterator});
-                                tasks.emplace_back(EvaluateTask{
-                                    std::move(nested), current.origins, current.depth + 1});
+                                    if (sequenceOrigins) sequenceOrigins->record(nested, origin->span);
+                                }
+                                tasks.emplace_back(FinishTableSequenceTask{sequenceOrigins});
+                                tasks.emplace_back(EvaluateTask{std::move(nested),
+                                    sequenceOrigins ? sequenceOrigins.get() : current.origins, current.depth + 1});
                                 return;
                             }
 
@@ -1203,11 +1415,8 @@ expression::Expr Evaluator::evaluateMachine(
                                 : builtins::exactRangeValues(spec->rangeArguments, "table");
                             tasks.emplace_back(BuildTableTask{values.size()});
                             for (std::size_t i = values.size(); i-- > 0;) {
-                                tasks.emplace_back(EndLocalScopeTask{});
-                                tasks.emplace_back(EvaluateTask{
-                                    arguments[0], current.origins, current.depth + 1});
-                                tasks.emplace_back(BeginLocalScopeTask{
-                                    spec->variable, std::move(values[i])});
+                                tasks.emplace_back(BeginLocalScopeTask{spec->variable, std::move(values[i]),
+                                    {arguments[0], current.origins, current.depth + 1}, findOrigin(source), i});
                             }
                             return;
                         }
@@ -1250,7 +1459,6 @@ expression::Expr Evaluator::evaluateMachine(
                             && current.definition->id != BuiltinId::Cases
                             && current.definition->id != BuiltinId::CaseBranch
                             && current.definition->id != BuiltinId::History
-                            && current.definition->id != BuiltinId::InputHistory
                             && current.definition->id != BuiltinId::OutputHistory
                             && current.definition->id != BuiltinId::Explain
                             && current.definition->id != BuiltinId::Exit
@@ -1277,15 +1485,11 @@ expression::Expr Evaluator::evaluateMachine(
                                 dispatched, simplificationContext);
                         }
 
-                        // In[n]は保存した入力Exprを「貼り戻す」意味とし、取得したExprを現在の環境で通常評価する。Out[n]は保存済み結果なので再評価しない。
-                        if (current.definition->id == BuiltinId::InputHistory) {
-                            consumeGeneratedExpression(dispatched);
-                            tasks.emplace_back(EvaluateTask{
-                                std::move(dispatched), nullptr, current.depth + 1});
-                            return;
-                        }
                         consumeGeneratedExpression(dispatched);
                         results.push_back(std::move(dispatched));
+                    },
+                    [&](const FinishInputReplayTask&) {
+                        replayedInputs_.pop_back();
                     },
                     [&](const IfConditionTask& current) {
                         std::vector<expression::Expr> conditionResult = takeResults(results, 1);
@@ -1424,7 +1628,7 @@ expression::Expr Evaluator::evaluateMachine(
                         activeUserFunctions_.push_back(ActiveUserFunctionFrame{
                             activeCall,
                             current.definition,
-                            std::move(callOrigin)
+                            std::move(callOrigin), {}
                         });
 
                         tasks.emplace_back(FinishUserFunctionTask{});
@@ -1440,12 +1644,24 @@ expression::Expr Evaluator::evaluateMachine(
                                 error::CalcErrorType::Internal,
                                 "User-function evaluation stack is inconsistent");
 
+                        restoreUserFunctionBinderNames(results.back(), activeUserFunctions_.back().heldBinderNames);
                         environment_.popScope();
                         activeUserFunctions_.pop_back();
                     },
+                    [&](const RestoreBinderNamesTask& current) {
+                        restoreUserFunctionBinderNames(results.back(), current.renamings);
+                    },
+                    [&](MapEntryTask& current) {
+                        tasks.emplace_back(EndMapEntryTask{std::move(current.path), std::move(current.origin)});
+                        tasks.emplace_back(std::move(current.call));
+                    },
+                    [&](const EndMapEntryTask&) {},
+                    [&](const FinishTableSequenceTask&) {},
                     [&](const BeginLocalScopeTask& current) {
                         environment_.pushScope();
                         environment_.setLocal(current.symbol, current.value);
+                        tasks.emplace_back(EndLocalScopeTask{current.symbol, current.value, current.origin, current.index});
+                        tasks.emplace_back(current.body);
                     },
                     [&](const EndLocalScopeTask&) {
                         if (environment_.localDepth() <= initialLocalDepth)
@@ -1567,6 +1783,22 @@ expression::Expr Evaluator::evaluateMachine(
         return result;
     }
     catch (error::CalcError& exception) {
+        for (auto it = tasks.rbegin(); it != tasks.rend(); ++it) {
+            if (const auto* binder = std::get_if<RestoreBinderNamesTask>(&*it); binder && binder->origin)
+                exception.attachSourceIfMissing(*binder->origin);
+            if (const auto* entry = std::get_if<EndMapEntryTask>(&*it); entry && entry->origin) {
+                std::string path;
+                for (const auto i : entry->path)
+                    path += (path.empty() ? "" : ",") + std::to_string(i);
+                exception.addTrace("While mapping at zero-based index {" + path + "}", *entry->origin);
+            }
+            if (const auto* entry = std::get_if<EndLocalScopeTask>(&*it); entry && entry->origin) {
+                const auto binding = entry->value.isNumber()
+                    ? " (" + entry->symbol.name() + "=" + formatting::formatExpr(entry->value) + ")" : "";
+                exception.addTrace("While evaluating table entry " + std::to_string(entry->index)
+                    + binding, *entry->origin);
+            }
+        }
         // 函数本体由来のエラーへ、内側から外側の呼出元を付加する。
         if (!activeUserFunctions_.empty()) {
             if (exception.document())
@@ -1710,63 +1942,47 @@ expression::Expr Evaluator::evaluateHistory(
     return context_->history[context_->history.size() - *depth];
 }
 
-expression::Expr Evaluator::evaluateIndexedHistory(
-    std::span<const expression::Expr> arguments,
-    bool input) {
-    const auto index = historyIndexValue(arguments.front());
+std::size_t Evaluator::inputHistoryNumber(const expression::Expr& argument) const {
+    const auto index = historyIndexValue(argument);
     if (!index)
-        error::throwCalcError(
-            error::CalcErrorType::Type,
-            input ? "In index must be a non-zero integer" : "Out index must be a non-zero integer");
-
+        error::throwCalcError(error::CalcErrorType::Type, "In index must be a non-zero integer");
     if (!context_)
         error::throwCalcError(error::CalcErrorType::Evaluation, "Session history is not available");
 
+    // Relative references inside a replay point to the input preceding that saved line.
+    const auto current = replayedInputs_.empty() ? context_->inputs.size() : replayedInputs_.back();
+    if (index->relative && index->magnitude >= current)
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            "Input entry is not available at relative index -" + std::to_string(index->magnitude));
+    const auto number = index->relative ? current - index->magnitude : index->magnitude;
+    if (number == context_->inputs.size())
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            "In cannot reference the input currently being evaluated");
+    if (number > context_->inputs.size() || !context_->inputs[number - 1])
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            "Input entry is not available at index " + std::to_string(number));
+    if (std::find(replayedInputs_.begin(), replayedInputs_.end(), number) != replayedInputs_.end())
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            "Cyclic input history reference: In[" + std::to_string(number) + "]");
+    return number;
+}
+
+expression::Expr Evaluator::evaluateOutputHistory(const expression::Expr& argument) const {
+    const auto index = historyIndexValue(argument);
+    if (!index)
+        error::throwCalcError(error::CalcErrorType::Type, "Out index must be a non-zero integer");
+    if (!context_)
+        error::throwCalcError(error::CalcErrorType::Evaluation, "Session history is not available");
     if (index->relative) {
-        // In[-n]は入力履歴そのものを相対参照する。現在評価中の入力slotは除外するため、
-        // In[-1] / @ は必ず直前の入力を指す。評価失敗した入力でもlower済みExprがあれば再評価できる。
-        if (input) {
-            const std::size_t previousInputCount = context_->inputs.empty()
-                ? 0
-                : context_->inputs.size() - 1;
-            if (index->magnitude > previousInputCount)
-                error::throwCalcError(
-                    error::CalcErrorType::Evaluation,
-                    "Input entry is not available at relative index -"
-                        + std::to_string(index->magnitude));
-
-            const std::size_t entryIndex = previousInputCount - index->magnitude;
-            if (!context_->inputs[entryIndex])
-                error::throwCalcError(
-                    error::CalcErrorType::Evaluation,
-                    "Input entry is not available at relative index -"
-                        + std::to_string(index->magnitude));
-            return *context_->inputs[entryIndex];
-        }
-
-        // Out[-n]は%/%%と同じく「成功した出力」の相対履歴を参照する。
-        // これにより評価失敗した入力slotを挟んでも % == Out[-1] が常に成立する。
         if (index->magnitude > context_->history.size())
-            error::throwCalcError(
-                error::CalcErrorType::Evaluation,
-                "Output entry is not available at relative index -"
-                    + std::to_string(index->magnitude));
+            error::throwCalcError(error::CalcErrorType::Evaluation,
+                "Output entry is not available at relative index -" + std::to_string(index->magnitude));
         return context_->history[context_->history.size() - index->magnitude];
     }
-
-    const std::size_t number = index->magnitude;
-    const auto& entries = input ? context_->inputs : context_->outputs;
-    if (input && number == context_->inputs.size()
-        && number <= context_->outputs.size() && !context_->outputs[number - 1])
-        error::throwCalcError(
-            error::CalcErrorType::Evaluation,
-            "In cannot reference the input currently being evaluated");
-    if (number > entries.size() || !entries[number - 1])
-        error::throwCalcError(
-            error::CalcErrorType::Evaluation,
-            std::string{input ? "Input" : "Output"} + " entry is not available at index "
-                + std::to_string(number));
-    return *entries[number - 1];
+    if (index->magnitude > context_->outputs.size() || !context_->outputs[index->magnitude - 1])
+        error::throwCalcError(error::CalcErrorType::Evaluation,
+            "Output entry is not available at index " + std::to_string(index->magnitude));
+    return *context_->outputs[index->magnitude - 1];
 }
 
 void Evaluator::emitWarning(std::string_view code, std::string message) {
@@ -1824,7 +2040,6 @@ expression::Expr Evaluator::evaluateDefinitions() const {
 }
 
 expression::Expr Evaluator::evaluateUndefine(std::span<const expression::Expr> arguments) {
-    std::size_t changed = 0;
     for (const expression::Expr& argument : arguments) {
         if (!argument.isSymbol())
             error::throwCalcError(error::CalcErrorType::Type, "UnDef expects symbol arguments");
@@ -1833,7 +2048,11 @@ expression::Expr Evaluator::evaluateUndefine(std::span<const expression::Expr> a
             error::throwCalcError(
                 error::CalcErrorType::Name,
                 "Cannot undefine protected symbol: " + symbol.name());
+    }
 
+    std::size_t changed = 0;
+    for (const expression::Expr& argument : arguments) {
+        const auto& symbol = argument.asSymbol();
         const bool removedVariable = environment_.erase(symbol);
         const bool removedFunction = userFunctions_ && userFunctions_->erase(symbol);
         if (removedVariable || removedFunction)
@@ -1913,7 +2132,7 @@ expression::Expr Evaluator::finalizeNumericalApproximation(
     // Nはscalarだけでなく配列・SolutionSet・一般symbolic expressionへ部分的に作用する。
     // whole-expressionのcertificationを最優先し，失敗したときだけnumeric subpart traversalへ落とす。
     std::function<expression::Expr(const expression::Expr&, bool, bool)> approximate;
-    approximate = [&](
+    const auto approximateScalar = [&](
         const expression::Expr& current,
         bool allowWarning,
         bool preserveExactInteger) -> expression::Expr {
@@ -2151,8 +2370,10 @@ expression::Expr Evaluator::finalizeNumericalApproximation(
                             "N could not certify a numerical value for part of the expression; it remains unevaluated");
                     return current;
                 }
-                if (const auto decimal = approximation::finalizeCertifiedApproximation(
-                        *enclosed, *information, precisionDigits)) {
+                const auto decimal = finitePrecisionInput
+                    ? approximation::finalizeCertifiedApproximation(*enclosed, *information, precisionDigits)
+                    : approximation::finalizeExactInputApproximation(*enclosed, precisionDigits);
+                if (decimal) {
                     // 大きい項の相殺により，厳密な式の区間が一時的に零をまたぐことがある。
                     // 零中心の表示だけでは不十分なので，要求された絶対精度に達するまで精密化する。
                     // 有限精度の入力情報は精密化できない。
@@ -2198,6 +2419,16 @@ expression::Expr Evaluator::finalizeNumericalApproximation(
         return current;
     };
 
+    approximate = [&](const expression::Expr& current, bool allowWarning, bool preserveInteger) {
+        const auto operand = mathematics::splitAngleOperand(current, registry_, angleSemantics_);
+        if (!operand || !operand->hasUnit)
+            return approximateScalar(current, allowWarning, preserveInteger);
+        const bool explicitUnit = current.asCall().head.sameIdentity(registry_.symbol(BuiltinId::UnitApplied));
+        auto magnitude = approximateScalar(operand->value, allowWarning, false);
+        if (explicitUnit || magnitude.isDecimalApproximation() || magnitude.isComplexDecimalApproximation())
+            return operand->withUnit(std::move(magnitude), registry_);
+        return current;
+    };
     return approximate(value, warnOnFailure, false);
 }
 

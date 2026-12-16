@@ -1,4 +1,4 @@
-// Risch core の exact certificate 回帰テスト
+// Regression tests for risch core.
 #include "risch_core_tests.hpp"
 
 #include "expression/expr.hpp"
@@ -217,7 +217,7 @@ void runNestedAndQuadraticFieldTests(TestRunner& tests) {
     RischOptions options;
     options.maximumHermiteDegree = 32;
     options.maximumRdeSteps = 262144;
-    options.maximumDifferentialOperations = 262144; // 独立した複数の求解と検証の呼出しで共有する。
+    options.maximumDifferentialOperations = 262144; // Share the budget across independent solver and verification calls.
     RationalTowerField field{{xSymbol, logSymbol, expSymbol}, options};
     const auto one = field.constant(Rational{BigInt{1}}), zero = field.constant(Rational{BigInt{0}});
     const auto x = field.variable(0), l = field.variable(1), e = field.variable(2);
@@ -338,7 +338,7 @@ void runGeneralTowerAndAlgebraicTests(TestRunner& tests) {
     tests.expect(highRde && field.equivalent(highRde.value->solution,field.power(l,8)),
         "tower polynomial RDE: degree-eight Log coefficients recurse into complete Q(x) equations");
 
-    // 独立した各証明の種類ごとに，新しい予算を使う。
+    // Use a fresh budget for each independent certificate type.
     RationalTowerField bounds{{xs,ls},options};
     const auto bOne=bounds.constant(Rational{BigInt{1}}),bX=bounds.variable(0),bL=bounds.variable(1);
     bounds.setDerivative(1,bounds.divide(bOne,bX));
@@ -377,7 +377,7 @@ void runGeneralTowerAndAlgebraicTests(TestRunner& tests) {
     }
     tests.expect(radicalGrid,"algebraic RDE: twenty-seven independent pure-radical coordinates of degrees three through eight close exactly");
 
-    // 二項式y^m=P(x)だけでなく，非二項式p(x,y)=y^3-x*y-1を扱う。
+    // Handle nonbinomial p(x,y)=y^3-x*y-1 in addition to binomial y^m=P(x).
     AlgebraicDifferentialField cubic{{rationalFunction({-1}),rationalFunction({0,-1}),{},rationalFunction({1})},options};
     const auto y=cubic.generator(),cx=cubic.constant(rationalFunction({0,1})),cOne=cubic.constant(rationalFunction({1}));
     const auto y2=cubic.multiply(y,y),y3=cubic.multiply(y2,y);
@@ -511,7 +511,7 @@ void runLrtTests(TestRunner& tests) {
                 polynomial({-3, 1})),
         "Risch LRT: handles a constant residue equation for a linear pole");
 
-    // D=(x^2-1)(x^2-4)で，+/-1の留数は1，+/-2の留数は2。
+    // For D=(x^2-1)(x^2-4), residues at +/-1 are 1 and residues at +/-2 are 2.
     const symbolic::risch::RationalFunction grouped{
         polynomial({0, -12, 0, 6}),
         polynomial({4, 0, -5, 0, 1})};
@@ -561,7 +561,7 @@ void runLrtTests(TestRunner& tests) {
         generatedFamiliesVerified,
         "Risch LRT: certifies generated equal-residue families through degree six");
 
-    // Bronstein の LRT 例。resultant は monic 化後 (z^2+1/4)^3。
+    // Bronstein's LRT example has monic resultant (z^2+1/4)^3.
     const symbolic::risch::RationalFunction bronstein{
         polynomial({6, 0, -3, 0, 1}),
         polynomial({4, 0, 5, 0, -5, 0, 1})};
@@ -771,7 +771,7 @@ void runExponentialRationalTests(TestRunner& tests) {
             for (std::size_t multiplicity = 1; multiplicity <= 3; ++multiplicity) {
                 power = multiplyDifferentialForTest(power, denominator);
                 for (const DifferentialPolynomial& numerator : numerators) {
-                    // 入力は，有理簡約の検証器を使わず，独立した公開の微分演算で生成する。
+                    // Generate inputs using independent public differentiation rather than the rational-reduction verifier.
                     const auto dn = differentiateDifferentialPolynomial(numerator, derivation);
                     const auto dd = differentiateDifferentialPolynomial(power, derivation);
                     if (!dn || !dd) {
@@ -812,8 +812,8 @@ void runExponentialRationalTests(TestRunner& tests) {
         && quadraticShift.value->constantFieldIntegrals.size() == 1,
         "Risch exponential rational: recognizes a shifted quadratic in expanded x-dependent form");
 
-    // x依存の因子の中の，異なる有理対数留数。標本化は定数を候補にし，
-    // 係数体の最大公約数が各候補を証明する。
+    // Distinct rational logarithmic residues occur in x-dependent factors. Sampling proposes constants,
+    // and a coefficient-field gcd certifies each candidate.
     const DifferentialPolynomial other{{rationalFunction({1, 2}), rationalFunction({1})}};
     const DifferentialDerivation derivation{DifferentialExtensionKind::Exponential, rationalFunction({1})};
     const auto dFirst = differentiateDifferentialPolynomial(shifted, derivation);

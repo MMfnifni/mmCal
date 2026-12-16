@@ -1,4 +1,4 @@
-// 記述統計の回帰テスト
+// Regression tests for statistics.
 #include "statistics_tests.hpp"
 #include "builtins/statistics.hpp"
 
@@ -40,6 +40,12 @@ void runStatisticsTests(TestRunner& tests) {
         "tied modes are represented explicitly");
     tests.expectEqual(eval(session, "mode[1,2,3]"), std::string{"{}"},
         "a sample with no repeated value has no mode");
+    tests.expectEqual(eval(session, "mode[{9,3,3,9,1}]"), std::string{"{9, 3}"},
+        "mode reports tied values in order of first occurrence");
+    tests.expectEqual(eval(session, "mode[{1/2,x,0.50,x,3}]"), std::string{"{1/2, x}"},
+        "mode combines equal rational forms and preserves symbolic data");
+    tests.expectEqual(eval(session, "mode[range[10000]]"), std::string{"{}"},
+        "mode counts a large sample of distinct observations");
 
     tests.expectEqual(eval(session, "quantile[1/4,1,2,3,4,5,6,7]"), std::string{"5/2"},
         "quantile uses exact Type-7 linear interpolation");
@@ -92,6 +98,16 @@ void runStatisticsTests(TestRunner& tests) {
         "population covariance is exact");
     tests.expectEqual(eval(session, "cov[1,2,3,2,4,6]"), std::string{"4/3"},
         "legacy even scalar covariance syntax splits observations in half");
+    for (const std::string name : {"cov", "corr", "corrspearman"}) {
+        for (const auto* arguments : {"[{1,2,3},5]", "[5,{1,2,3}]", "[{1},5]", "[5,{1}]"}) {
+            tests.expect(evalError(session, name + arguments).type() == error::CalcErrorType::Type,
+                name + " rejects mixed vector and scalar samples before indexing either sample");
+        }
+        tests.expect(evalError(session, name + "[{1,2},{3}]").type() == error::CalcErrorType::Domain,
+            name + " rejects unequal vector lengths");
+    }
+    tests.expectEqual(eval(session, "cov[3,5]"), std::string{"0"},
+        "two scalar arguments are valid singleton observations");
     tests.expectEqual(eval(session, "corr[{1,2,3},{2,4,6}]"), std::string{"1"},
         "Pearson correlation simplifies exactly");
     tests.expectEqual(eval(session, "corrspearman[{1,2,3},{10,20,30}]"), std::string{"1"},
@@ -174,7 +190,7 @@ void runStatisticsTests(TestRunner& tests) {
     tests.expectEqual(eval(session, "var[{3*sqrt[2],-3*sqrt[2]}]"),
         std::string{"18"}, "variance scales quadratically for algebraic observations");
 
-    // 有限精度の生成データを通じて，全ての数値統計函数を検査する。
+    // Check every numerical statistics function using generated finite-precision data.
     for (const std::string_view source : {
             "vars[N[range[5],12]]", "stddev[N[range[5],12]]", "stddevs[N[range[5],12]]",
             "geomean[N[range[5],12]]", "harmmean[N[range[5],12]]", "rms[N[range[5],12]]",

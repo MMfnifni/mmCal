@@ -1,4 +1,4 @@
-// 予約定数・domain Symbolの登録の回帰テスト
+// Regression tests for symbol registry.
 #include "symbol_registry_tests.hpp"
 
 #include "symbols/symbol_registry.hpp"

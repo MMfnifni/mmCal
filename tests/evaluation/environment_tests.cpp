@@ -1,4 +1,4 @@
-// ユーザー変数環境の回帰テスト
+// Regression tests for environment.
 #include "environment_tests.hpp"
 
 #include "evaluation/environment.hpp"

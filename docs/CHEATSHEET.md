@@ -370,10 +370,11 @@ solve[{2x+3y==5,x-2y==9},{x,y}]
 
 For equation systems, the default ambient domain is `Complex`. Ordered inequalities use the `Real` domain family.
 
-Solution and conditional-branch selection is **0-based**. The two-argument `at` form preserves condition metadata.
+Use `at[s,x]` for all values of `x` in a finite solution set of unconditional isolated roots. A single root still gives a one-element array. Use a **zero-based** branch index to inspect a branch with its conditions.
 
 ```text
 s:=solve[x^2==1,x]
+at[s,x]     -> {1, -1}
 at[s,0]     -> {x == 1}
 at[s,1]     -> {x == -1}
 at[s,1,x]   -> -1
@@ -637,9 +638,9 @@ Export[ParametricPlot[{cos[t],sin[t]},{t,0,2Pi}],"circle.pdf","PDF"]
 ## 19. CLI quick reference
 
 ```text
-mmCal --angle rad
-mmCal --angle deg
-mmCal --angle grad
+mmCal --angle Rad
+mmCal --angle Deg
+mmCal --angle Grad
 mmCal --fix 16
 mmCal --layout auto
 mmCal --layout single

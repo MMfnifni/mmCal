@@ -26,8 +26,10 @@ rule           ::= "->" ;
 
 Input          ::= Assignment ;
 Assignment     ::= RuleExpr , [ assign , Assignment ] ;
-RuleExpr       ::= Compare , [ rule , RuleExpr ] ;
-Compare        ::= Expression , { CompareOp , Expression } ;
+RuleExpr       ::= Conjunction , [ rule , RuleExpr ] ;
+Conjunction    ::= Compare , { "&&" , Compare } ;
+Compare        ::= Expression , ( { CompareOp , Expression } | "in" , Domain ) ;
+Domain         ::= "Integer" | "Rational" | "Real" | "Complex" ;
 CompareOp      ::= "<" | "<=" | ">" | ">=" | "==" | "!=" ;
 Expression     ::= Term , { ( "+" | "-" ) , Term } ;
 Term           ::= Unary , { ( "*" | "/" | ImplicitMul ) , Unary } ;
@@ -44,7 +46,10 @@ Primary        ::= number
                  | Group ;
 
 HistoryRef     ::= "%" , { "%" } | "@" , { "@" } ;
-ArrayLiteral   ::= "{" , [ Assignment , { "," , Assignment } ] , "}" ;
+ArrayLiteral   ::= "{" , [ BraceItem , { "," , BraceItem } ] , "}" ;
+BraceItem      ::= Assignment , [ "where" , FreeVariable , { "," , FreeVariable } ] ,
+                   [ "if" , Conjunction ] , [ "(" , "multiplicity" , integer , ")" ] ;
+FreeVariable   ::= identifier , "in" , Domain ;
 IdentifierExpr ::= identifier , [ CallSuffix ] ;
 CallSuffix     ::= "[" , [ Assignment , { "," , Assignment } ] , "]" ;
 CasesExpr      ::= "cases" , "[" , CaseBranch , { ";" , CaseBranch } , "]" ;

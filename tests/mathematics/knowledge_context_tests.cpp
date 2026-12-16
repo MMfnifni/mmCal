@@ -1,4 +1,4 @@
-// 局所仮定を含む数学知識コンテキストの回帰テスト
+// Regression tests for knowledge context.
 #include "knowledge_context_tests.hpp"
 
 #include "evaluation/builtin_registry.hpp"

@@ -1,4 +1,4 @@
-// certified・transcendentalの回帰テスト
+// Regression tests for certified transcendental.
 #include "certified_transcendental_tests.hpp"
 
 #include "approximation/certified_exponential.hpp"
@@ -59,8 +59,8 @@ void runCertifiedTranscendentalTests(TestRunner& tests) {
             "Certified Trig: moderate exact argument and reduction cutoff agree with independent decimal bounds");
     }
 
-    // 非常に小さい増分ではTaylorの初期項だけで足りる場合がある。
-    // 隣り合う厳密な部分和で包含を証明し，停止性を検査する。
+    // A tiny increment may require only the first few Taylor terms.
+    // Prove enclosure using adjacent exact partial sums and check termination.
     const numeric::Rational tiny{numeric::BigInt{1}, numeric::BigInt{1} << 2048};
     const auto tinySin = approximation::encloseSinRadian(tiny, 1100);
     const auto tinyCos = approximation::encloseCosRadian(tiny, 1100);
@@ -161,7 +161,7 @@ void runCertifiedTranscendentalTests(TestRunner& tests) {
         "Certified Log: binary-splitting series certifies 100 fractional digits");
 
 
-    // 極端な大きさでも、単発のdecimal文字列ではなく包含不変量を検証する。
+    // Check enclosure invariants rather than a single decimal string, even at extreme magnitudes.
     const numeric::Rational hugePositive{numeric::BigInt{600}};
     const numeric::Rational hugeNegative{numeric::BigInt{-600}};
     const auto expPositive = approximation::encloseExp(
